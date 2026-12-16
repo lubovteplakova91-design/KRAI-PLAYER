@@ -16,6 +16,19 @@ def apply_neon_glow(widget: QWidget, color: str = "#C7D2DC", blur: int = 24):
     widget.setGraphicsEffect(effect)
 
 
+class ClickableLabel(QLabel):
+    """A QLabel that emits clicked for left-button presses."""
+
+    clicked = Signal()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 def format_ms(ms: int) -> str:
     if ms <= 0:
         return "00:00"
@@ -24,6 +37,15 @@ def format_ms(ms: int) -> str:
     m = (total_sec % 3600) // 60
     s = total_sec % 60
     return f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+
+def format_track_position(position_ms: int, duration_ms: int, show_remaining: bool = False) -> str:
+    position_ms = max(0, int(position_ms))
+    duration_ms = max(0, int(duration_ms))
+    if show_remaining:
+        remaining_ms = max(0, duration_ms - position_ms)
+        return f"−{format_ms(remaining_ms)}" if duration_ms > 0 else "−00:00"
+    return format_ms(position_ms)
 
 
 class PremiumIconButton(QPushButton):
