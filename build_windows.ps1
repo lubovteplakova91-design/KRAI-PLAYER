@@ -119,6 +119,13 @@ try {
             20000000 `
             "https://download.videolan.org/pub/videolan/vlc/$VlcVersion/win64/vlc-$VlcVersion-win64.zip"
 
+        $expectedVlcSha256 = "899044c126b2a3a46dc26ad9a268037417a57fdcdb423f7215b448ee668708f8"
+        $actualVlcSha256 = (Get-FileHash -LiteralPath $vlcZip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualVlcSha256 -ne $expectedVlcSha256) {
+            throw "VLC archive SHA-256 mismatch. Expected $expectedVlcSha256, received $actualVlcSha256."
+        }
+        Write-Host "VLC archive SHA-256 verified." -ForegroundColor Green
+
         $extract = Join-Path $Tools "vlc_extract"
         if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
         Expand-Archive -LiteralPath $vlcZip -DestinationPath $extract -Force
@@ -135,6 +142,12 @@ try {
     Download-File "https://aka.ms/vs/17/release/vc_redist.x64.exe" $vcRedist 5000000
 
     Write-Host "`n[4/7] Installing build dependencies into the temporary build environment..." -ForegroundColor Yellow
+    # Some Windows runner images leave the per-user Python installation without
+    # pip even when Include_pip=1 was requested. Bootstrap it from ensurepip.
+    & $PythonExe -m ensurepip --upgrade
+    if ($LASTEXITCODE -ne 0) { throw "Bootstrapping pip with ensurepip failed." }
+    & $PythonExe -m pip --version
+    if ($LASTEXITCODE -ne 0) { throw "pip is unavailable in the temporary build Python." }
     & $PythonExe -m pip install --disable-pip-version-check --upgrade pip
     if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed." }
     & $PythonExe -m pip install --disable-pip-version-check -r (Join-Path $Root "requirements.txt")
