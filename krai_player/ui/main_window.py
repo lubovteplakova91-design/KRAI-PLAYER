@@ -5,6 +5,7 @@ import random
 import re
 import sys
 import platform
+import logging
 
 try:
     import comtypes
@@ -29,6 +30,8 @@ from ..core.online_music import create_online_providers
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
 from .online_worker import OnlineSearchWorker
+
+logger = logging.getLogger(__name__)
 
 
 def _read_native_message(message):
@@ -3794,6 +3797,16 @@ class KraiMainWindow(QMainWindow):
 
         # Invalidate callbacks queued before the fullscreen layout transition.
         self._invalidate_video_output_rebind()
+        logger.info(
+            "Video fullscreen enter requested: main_hwnd=%s surface_hwnd=%s "
+            "surface_geometry=%s parent_geometry=%s current_path=%r",
+            hex(int(self.winId())),
+            (hex(int(self.video_surface.winId())) if self.video_surface else None),
+            (self.video_surface.geometry().getRect() if self.video_surface else None),
+            (self.video_surface.parentWidget().geometry().getRect()
+             if self.video_surface and self.video_surface.parentWidget() else None),
+            self.engine.current_path,
+        )
 
         # Preserve LibVLC's native HWND: never reparent VideoSurface into a
         # second top-level window. On Windows, SetParent can leave VLC's child
@@ -3885,8 +3898,16 @@ class KraiMainWindow(QMainWindow):
             if self._video_page_layout is not None:
                 self._video_page_layout.activate()
 
-            target_rect = page.contentsRect()
+            # VideoSurface is a direct child of _video_page. Use that
+            # parent's full client rectangle, not a screen/global rectangle;
+            # mixing these coordinate spaces can leave the native VLC child
+            # clipped to the old windowed area after a fullscreen transition.
+            target_rect = page.rect()
             if target_rect.width() <= 0 or target_rect.height() <= 0:
+                logger.warning(
+                    "Fullscreen video bind skipped: empty page rect=%s",
+                    target_rect.getRect(),
+                )
                 return
 
             self.video_surface.setGeometry(target_rect)
@@ -3897,6 +3918,25 @@ class KraiMainWindow(QMainWindow):
                 # VideoSurface or create a second VLC video target.
                 self.engine.set_video_output(win_id)
             self.video_surface.raise_()
+            screen = self.screen()
+            try:
+                has_vout = bool(self.engine.player.has_vout())
+            except Exception:
+                has_vout = None
+            logger.info(
+                "Fullscreen video geometry settled: main_hwnd=%s surface_hwnd=%s "
+                "libvlc_hwnd=%s page_rect=%s surface_rect=%s screen_geometry=%s "
+                "dpr=%s logical_dpi=%s physical_dpi=%s has_vout=%s",
+                hex(int(self.winId())), hex(win_id) if win_id else None,
+                (hex(int(getattr(self.engine, "video_widget_id", 0)))
+                 if getattr(self.engine, "video_widget_id", None) else None),
+                page.rect().getRect(), self.video_surface.geometry().getRect(),
+                (screen.geometry().getRect() if screen else None),
+                (screen.devicePixelRatio() if screen else None),
+                (screen.logicalDotsPerInch() if screen else None),
+                (screen.physicalDotsPerInch() if screen else None),
+                has_vout,
+            )
         except (RuntimeError, TypeError, ValueError):
             return
 
@@ -3904,6 +3944,16 @@ class KraiMainWindow(QMainWindow):
         if not self._is_fullscreen:
             return
 
+        logger.info(
+            "Video fullscreen exit requested: main_hwnd=%s surface_hwnd=%s "
+            "surface_geometry=%s libvlc_hwnd=%s current_path=%r",
+            hex(int(self.winId())),
+            (hex(int(self.video_surface.winId())) if self.video_surface else None),
+            (self.video_surface.geometry().getRect() if self.video_surface else None),
+            (hex(int(self.engine.video_widget_id))
+             if getattr(self.engine, "video_widget_id", None) else None),
+            self.engine.current_path,
+        )
         self._is_fullscreen = False
         window = getattr(self, "_fullscreen_window", None)
         controls = getattr(self, "_fullscreen_controls", None)
