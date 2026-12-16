@@ -92,6 +92,35 @@ def _wheel_notches(delta):
     return int(int(delta) / 120)
 
 
+def _set_fullscreen_video_layout_stretch(layout, surface, lists_layout, fullscreen, saved=None):
+    """Collapse the now-empty video library row and restore windowed proportions."""
+    surface_index = layout.indexOf(surface)
+    lists_index = next(
+        (
+            index for index in range(layout.count())
+            if layout.itemAt(index).layout() is lists_layout
+        ),
+        -1,
+    )
+    if surface_index < 0 or lists_index < 0:
+        return saved
+
+    if fullscreen:
+        original = (layout.stretch(surface_index), layout.stretch(lists_index))
+        layout.setStretch(surface_index, 1)
+        layout.setStretch(lists_index, 0)
+        layout.invalidate()
+        layout.activate()
+        return original
+
+    if saved is not None:
+        layout.setStretch(surface_index, int(saved[0]))
+        layout.setStretch(lists_index, int(saved[1]))
+        layout.invalidate()
+        layout.activate()
+    return saved
+
+
 def _natural_sort_key(value: str):
     """Sort episode names naturally (S01E2 before S01E10)."""
     parts = re.split(r"(\d+)", str(value).casefold())
@@ -3883,15 +3912,7 @@ class KraiMainWindow(QMainWindow):
             "page_spacing": self._video_page_layout.spacing(),
             "surface_minimum_size": self.video_surface.minimumSize(),
             "surface_maximum_size": self.video_surface.maximumSize(),
-            "surface_stretch": self._video_page_layout.stretch(
-                self._video_page_layout.indexOf(self.video_surface)
-            ),
-            "lists_stretch": self._video_page_layout.stretch(
-                next(
-                    i for i in range(self._video_page_layout.count())
-                    if self._video_page_layout.itemAt(i).layout() is self._video_lists_layout
-                )
-            ),
+            "layout_stretch": None,
             "widgets": [],
         }
         chrome = [
@@ -3920,20 +3941,12 @@ class KraiMainWindow(QMainWindow):
         # nested layout remains in the QVBoxLayout. A non-zero stretch on that
         # now-empty layout reserves a blank/grey band at the bottom of the
         # monitor. Give all available vertical space to VideoSurface instead.
-        surface_index = self._video_page_layout.indexOf(self.video_surface)
-        lists_index = next(
-            (
-                i for i in range(self._video_page_layout.count())
-                if self._video_page_layout.itemAt(i).layout() is self._video_lists_layout
-            ),
-            -1,
+        self._video_fullscreen_saved["layout_stretch"] = (
+            _set_fullscreen_video_layout_stretch(
+                self._video_page_layout, self.video_surface,
+                self._video_lists_layout, True,
+            )
         )
-        if surface_index >= 0:
-            self._video_page_layout.setStretch(surface_index, 1)
-        if lists_index >= 0:
-            self._video_page_layout.setStretch(lists_index, 0)
-        self._video_page_layout.invalidate()
-        self._video_page_layout.activate()
         # Remove stale windowed minimum constraints from the native child surface.
         # The layout remains its sole geometry owner; no second VLC surface/window
         # is created and the original size constraints are restored on exit.
@@ -4101,27 +4114,11 @@ class KraiMainWindow(QMainWindow):
             *saved.get("page_margins", (9, 9, 9, 9))
         )
         self._video_page_layout.setSpacing(saved.get("page_spacing", 6))
-        surface_index = self._video_page_layout.indexOf(self.video_surface)
-        lists_layout = getattr(self, "_video_lists_layout", None)
-        lists_index = (
-            next(
-                (
-                    i for i in range(self._video_page_layout.count())
-                    if self._video_page_layout.itemAt(i).layout() is lists_layout
-                ),
-                -1,
-            )
-            if lists_layout is not None else -1
+        _set_fullscreen_video_layout_stretch(
+            self._video_page_layout, self.video_surface,
+            self._video_lists_layout, False,
+            saved=saved.get("layout_stretch"),
         )
-        if surface_index >= 0:
-            self._video_page_layout.setStretch(
-                surface_index, saved.get("surface_stretch", 3)
-            )
-        if lists_index >= 0:
-            self._video_page_layout.setStretch(
-                lists_index, saved.get("lists_stretch", 2)
-            )
-        self._video_page_layout.invalidate()
         if self.video_surface:
             minimum = saved.get("surface_minimum_size")
             maximum = saved.get("surface_maximum_size")
