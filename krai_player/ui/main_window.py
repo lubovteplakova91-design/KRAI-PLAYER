@@ -4599,6 +4599,8 @@ class KraiMainWindow(QMainWindow):
             self.open_external_paths(files)
 
     def open_external_paths(self, paths: list[str]):
+        if self._shutdown_requested:
+            return
         added = []
         for p in paths:
             if os.path.isfile(p) and classify_file(p):
@@ -4851,6 +4853,10 @@ class KraiMainWindow(QMainWindow):
         if self._request_background_worker_shutdown():
             event.ignore()
             return
+        # Prevent delayed startup file/folder callbacks from touching a closed
+        # window after a close request that had no active worker to wait for.
+        self._shutdown_requested = True
+        self._pending_folder_scans.clear()
         self.save_current_progress()
         app = QCoreApplication.instance()
         if app is not None and getattr(self, "_fullscreen_input_filter", None):
