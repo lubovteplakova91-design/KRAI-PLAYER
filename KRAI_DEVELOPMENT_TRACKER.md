@@ -396,3 +396,12 @@ GitHub API вернул 0 pull requests для репозитория в тек�
 - Windows workflow устанавливает pytest отдельно, выполняет compileall и запускает тесты через python -m pytest.
 - Изменения ещё не приняты: workflow run 49823577534 находится в очереди; локальная Windows 11 x64 среда и аудиоустройства недоступны. Ни один из 286 пунктов не переведён в DONE.
 - Канонические исходники для дальнейшей реализации находятся в krai_player/core и krai_player/ui. Root-level копии оставлены для истории/совместимости до отдельного решения по миграции.
+
+
+### Evidence update — Windows workflow 49823577534
+
+- Dependency installation: PASS.
+- `python -m compileall -q main.py krai_player`: PASS.
+- `python -m pytest -q`: PASS (3 tests).
+- PyInstaller step: IN PROGRESS at the time of this update.
+- This is CI evidence for package importability and the three smoke tests only. It does not prove Windows GUI startup, audible playback, fullscreen video, RTSS export, or installer behavior.
