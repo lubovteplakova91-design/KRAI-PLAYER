@@ -2504,7 +2504,7 @@ class KraiMainWindow(QMainWindow):
         if any(not value for value in values.values()):
             QMessageBox.warning(self, "Горячие клавиши", "Каждому действию нужно назначить сочетание.")
             return
-        if any(not re.fullmatch(r"(?:(?:Ctrl|Alt|Shift)\\+)*[A-Z0-9]", value, flags=re.IGNORECASE) for value in values.values()):
+        if any(not re.fullmatch(r"(?:(?:Ctrl|Alt|Shift)\+)*[A-Z0-9]", value, flags=re.IGNORECASE) for value in values.values()):
             QMessageBox.warning(self, "Горячие клавиши", "Используйте букву/цифру с необязательными Ctrl, Alt или Shift.")
             return
         normalized = [value.casefold() for value in values.values()]
