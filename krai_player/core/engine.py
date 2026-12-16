@@ -1,0 +1,1077 @@
+import os
+import sys
+import json
+import math
+import time
+from pathlib import Path
+from PySide6.QtCore import QObject, Signal, QTimer, Qt
+from .audio_visualizer import AudioSpectrumWorker
+
+
+def setup_vlc_environment() -> str | None:
+    """Locate bundled LibVLC runtime on Windows (PyInstaller frozen or local directory)."""
+    candidates = []
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        exe_dir = Path(sys.executable).parent
+        candidates.extend([exe_dir / "vlc", base / "vlc", exe_dir, base])
+    else:
+        root = Path(__file__).resolve().parents[2]
+        candidates.extend([
+            root / "vlc_runtime",
+            root / "vlc",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "VideoLAN" / "VLC",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "VideoLAN" / "VLC",
+        ])
+
+    for cand in candidates:
+        libvlc = cand / "libvlc.dll"
+        if libvlc.is_file():
+            os.environ["PYTHON_VLC_MODULE_PATH"] = str(cand)
+            os.environ["PYTHON_VLC_LIB_PATH"] = str(libvlc)
+            os.environ["VLC_PLUGIN_PATH"] = str(cand / "plugins")
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(str(cand))
+                except Exception:
+                    pass
+            os.environ["PATH"] = str(cand) + os.pathsep + os.environ.get("PATH", "")
+            return str(cand)
+    return None
+
+
+EQ_FREQUENCIES = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000]
+
+EQ_PRESETS: dict[str, tuple[float, list[float]]] = {
+    "Flat": (0.0, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    "Bass": (2.0, [8.5, 7.0, 4.5, 1.5, 0.0, -1.0, -1.5, 0.0, 1.0, 1.5]),
+    "Rock": (1.5, [5.5, 4.0, -1.5, -3.0, -1.0, 2.5, 5.0, 6.5, 7.0, 7.0]),
+    "Pop": (1.0, [-1.5, 2.5, 4.5, 5.0, 3.0, -1.0, -2.0, -1.5, 1.5, 2.5]),
+    "Jazz": (1.5, [4.0, 3.0, 1.5, 2.0, -1.5, -1.5, 0.0, 2.0, 3.5, 4.0]),
+    "Classical": (1.0, [5.0, 4.0, 3.0, 2.0, -1.5, -1.5, 0.0, 2.5, 4.0, 5.0]),
+    "Electronic": (2.0, [6.5, 5.5, 1.5, 0.0, -2.0, 2.0, 1.5, 4.5, 6.0, 6.5]),
+}
+
+
+class KraiPlaybackEngine(QObject):
+    state_changed = Signal(str)          # playing, paused, stopped, ended
+    media_ended = Signal(str)             # ended media path from LibVLC EndReached event
+    position_changed = Signal(int, int)  # current_ms, duration_ms
+    media_loaded = Signal(dict)          # metadata / track info
+    tracks_updated = Signal(list, list)  # audio_tracks [(id, name)], sub_tracks [(id, name)]
+    error_occurred = Signal(str)
+    crossfade_cancelled = Signal()
+    spectrum_updated = Signal(list)      # 32 visualizer bars [0.0..1.0]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.vlc_dir = setup_vlc_environment()
+        self.vlc = None
+        self.instance = None
+        self.player = None
+        self.equalizer = None
+        self.current_path: str = ""
+        self.current_media_info: dict = {}
+        self.video_widget_id: int | None = None
+        self._pending_seek_ms: int = 0
+        self._pending_start_paused: bool = False
+        self._last_state: str = "stopped"
+        self._eq_preamp: float = 0.0
+        self._eq_bands: list[float] = [0.0] * 10
+        self._spectrum_worker: AudioSpectrumWorker | None = None
+        self._spectrum_error_reported = False
+        self._volume = 80
+        self._crossfade_player = None
+        self._crossfade_target_path = ""
+        self._crossfade_target_info = {}
+        self._crossfade_resume_ms = 0
+        self._crossfade_duration_ms = 0
+        self._crossfade_elapsed_ms = 0.0
+        self._crossfade_wait_elapsed_ms = 0.0
+        self._crossfade_started_playing = False
+        self._crossfade_started_at = 0.0
+        self._crossfade_last_tick_at = 0.0
+        self._crossfade_audio_ready = False
+        self._crossfade_muted = False
+        self._crossfade_profile = "standard"
+        self._crossfade_last_progress = 0.0
+        self._crossfade_last_old_volume = None
+        self._crossfade_last_new_volume = None
+        self._crossfade_completion_started_at = 0.0
+        self._event_manager = None
+        self._last_media_position_ms = 0
+        self._last_media_duration_ms = 0
+        self._position_clock_base_ms = 0
+        self._position_clock_started_at = time.monotonic()
+        self._crossfade_timer = QTimer(self)
+        self._crossfade_timer.setInterval(20)
+        self._crossfade_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._crossfade_timer.timeout.connect(self._tick_crossfade)
+
+        self._init_vlc()
+
+        self.poll_timer = QTimer(self)
+        self.poll_timer.setInterval(80)
+        self.poll_timer.timeout.connect(self._on_poll)
+        self.poll_timer.start()
+
+    def _init_vlc(self):
+        try:
+            import vlc
+            self.vlc = vlc
+            args = [
+                "--no-video-title-show",
+                "--quiet",
+                "--avcodec-hw=any",
+                "--sub-autodetect-file",
+                "--sub-autodetect-fuzzy=3",
+                "--freetype-rel-fontsize=18",
+                "--freetype-color=16777215",
+                "--freetype-outline-thickness=2",
+            ]
+            self.instance = vlc.Instance(args)
+            self.player = self.instance.media_player_new()
+            self._attach_end_event()
+            # The video surface is embedded in Qt. Let Qt receive mouse and
+            # keyboard events so double-click, right-click menus and shortcuts
+            # work instead of being consumed by LibVLC's native video input.
+            self.player.video_set_mouse_input(False)
+            self.player.video_set_key_input(False)
+            self.equalizer = vlc.libvlc_audio_equalizer_new()
+            self._apply_equalizer()
+        except Exception as exc:
+            self.error_occurred.emit(
+                f"Ошибка инициализации мультимедийного движка LibVLC: {exc}. "
+                "Убедитесь, что библиотеки VLC находятся в папке приложения."
+            )
+
+    def _attach_end_event(self):
+        """Attach the natural-end event to whichever LibVLC player is active."""
+        self._event_manager = None
+        if self.player is None or self.vlc is None:
+            return
+        try:
+            self._event_manager = self.player.event_manager()
+            self._event_manager.event_attach(
+                self.vlc.EventType.MediaPlayerEndReached,
+                self._on_media_end_reached,
+            )
+        except Exception:
+            self._event_manager = None
+
+    def _on_media_end_reached(self, _event):
+        # LibVLC can invoke callbacks outside the Qt GUI thread. Emitting a Qt
+        # signal marshals the slot safely to the receiver's thread.
+        self.media_ended.emit(self.current_path or "")
+
+    def set_video_output(self, win_id: int):
+        self.video_widget_id = win_id
+        if self.player is not None and win_id:
+            if sys.platform.startswith("win"):
+                self.player.set_hwnd(int(win_id))
+            elif sys.platform == "darwin":
+                self.player.set_nsobject(int(win_id))
+            else:
+                self.player.set_xwindow(int(win_id))
+
+    @property
+    def crossfade_active(self) -> bool:
+        return self._crossfade_player is not None
+
+    def _reset_crossfade_state(self):
+        self._crossfade_player = None
+        self._crossfade_target_path = ""
+        self._crossfade_target_info = {}
+        self._crossfade_resume_ms = 0
+        self._crossfade_duration_ms = 0
+        self._crossfade_elapsed_ms = 0.0
+        self._crossfade_wait_elapsed_ms = 0.0
+        self._crossfade_started_playing = False
+        self._crossfade_started_at = 0.0
+        self._crossfade_last_tick_at = 0.0
+        self._crossfade_audio_ready = False
+        self._crossfade_muted = False
+        self._crossfade_profile = "standard"
+        self._crossfade_last_progress = 0.0
+        self._crossfade_last_old_volume = None
+        self._crossfade_last_new_volume = None
+        self._crossfade_completion_started_at = 0.0
+
+    def _cancel_crossfade(self):
+        self._crossfade_timer.stop()
+        incoming = self._crossfade_player
+        self._reset_crossfade_state()
+        if incoming is not None:
+            try:
+                incoming.stop()
+            except Exception:
+                pass
+            try:
+                incoming.release()
+            except Exception:
+                pass
+        if self.player is not None:
+            try:
+                self.player.audio_set_volume(self._volume)
+            except Exception:
+                pass
+        if incoming is not None:
+            self.crossfade_cancelled.emit()
+
+    def _settle_crossfade_for_new_target(self):
+        """Keep whichever stream is currently dominant before a manual skip."""
+        incoming = self._crossfade_player
+        if incoming is None:
+            return
+
+        promote_incoming = False
+        try:
+            promote_incoming = (
+                self._crossfade_audio_ready
+                and self._crossfade_last_progress >= 0.5
+                and incoming.get_state() == self.vlc.State.Playing
+            )
+        except Exception:
+            promote_incoming = False
+
+        if not promote_incoming:
+            self._cancel_crossfade()
+            return
+
+        outgoing = self.player
+        target_path = self._crossfade_target_path
+        target_info = self._crossfade_target_info
+        target_muted = self._crossfade_muted
+        self._crossfade_timer.stop()
+        self.player = incoming
+        self.current_path = target_path
+        self.current_media_info = target_info
+        self._last_media_position_ms = 0
+        self._last_media_duration_ms = 0
+        self._reset_position_fallback_clock(0)
+        self._pending_seek_ms = 0
+        self._pending_start_paused = False
+        self._reset_crossfade_state()
+        try:
+            self.player.audio_set_volume(self._volume)
+            self.player.audio_set_mute(target_muted)
+        except Exception:
+            pass
+        if outgoing is not None:
+            try:
+                outgoing.stop()
+                outgoing.release()
+            except Exception:
+                pass
+        self._last_state = "playing"
+        self._set_audio_spectrum_active(True)
+        self.media_loaded.emit(self.current_media_info)
+        self.state_changed.emit("playing")
+
+    def crossfade_to(
+        self,
+        file_path: str,
+        media_info: dict | None = None,
+        resume_ms: int = 0,
+        duration_ms: int = 4000,
+        profile: str = "standard",
+    ) -> bool:
+        """Overlap two audio-only VLC players with a clocked, equal-power fade."""
+        if self._crossfade_player is not None:
+            self._settle_crossfade_for_new_target()
+
+        if (
+            self.player is None
+            or self.instance is None
+            or self.vlc is None
+            or not os.path.isfile(file_path)
+            or (self.current_media_info or {}).get("media_type") != "audio"
+            or (media_info or {}).get("media_type") != "audio"
+            or self._last_state != "playing"
+            or self.player.get_state() != self.vlc.State.Playing
+        ):
+            return False
+
+        incoming = None
+        desired_mute = self.is_muted()
+        volume_ready = False
+        try:
+            incoming = self.instance.media_player_new()
+            incoming.video_set_mouse_input(False)
+            incoming.video_set_key_input(False)
+            incoming.set_media(self.instance.media_new(os.path.normpath(file_path)))
+            if self.equalizer is not None:
+                incoming.set_equalizer(self.equalizer)
+
+            # Arm mute before starting. Some VLC audio outputs do not exist until
+            # playback opens, so volume=0 is retried as soon as the stream is ready.
+            try:
+                incoming.audio_set_mute(True)
+            except Exception:
+                pass
+            try:
+                volume_ready = incoming.audio_set_volume(0) == 0
+            except Exception:
+                volume_ready = False
+
+            result = incoming.play()
+            if result == -1:
+                incoming.release()
+                return False
+
+            try:
+                incoming.audio_set_mute(True)
+                # Re-check after play(): opening a new media can replace the
+                # audio output, so a pre-play success alone is not sufficient.
+                volume_ready = incoming.audio_set_volume(0) == 0
+            except Exception:
+                volume_ready = False
+        except Exception as exc:
+            if incoming is not None:
+                try:
+                    incoming.stop()
+                    incoming.release()
+                except Exception:
+                    pass
+            self.error_occurred.emit(f"Не удалось подготовить плавный переход: {exc}")
+            return False
+
+        self._crossfade_player = incoming
+        self._crossfade_target_path = os.path.normpath(file_path)
+        self._crossfade_target_info = media_info or {
+            "file_path": self._crossfade_target_path,
+            "title": Path(file_path).stem,
+            "media_type": "audio",
+        }
+        self._crossfade_resume_ms = max(0, int(resume_ms))
+        self._crossfade_duration_ms = max(600, int(duration_ms))
+        self._crossfade_elapsed_ms = 0.0
+        self._crossfade_wait_elapsed_ms = 0.0
+        self._crossfade_started_playing = False
+        self._crossfade_started_at = 0.0
+        self._crossfade_last_tick_at = time.monotonic()
+        self._crossfade_audio_ready = volume_ready
+        self._crossfade_muted = desired_mute
+        self._crossfade_profile = profile if profile in ("soft", "standard", "dj") else "standard"
+        self._crossfade_last_progress = 0.0
+
+        # Keep the new stream muted until the fade clock is armed. Unmuting it
+        # while its output is still negotiating can create a short burst/pop.
+        try:
+            incoming.audio_set_mute(True)
+            incoming.audio_set_volume(0)
+        except Exception:
+            pass
+
+        self._crossfade_timer.start()
+        return True
+
+    def _apply_crossfade_levels(self, progress: float):
+        progress = max(0.0, min(1.0, float(progress)))
+        self._crossfade_last_progress = progress
+
+        if self._crossfade_profile == "soft":
+            curve = progress * progress * (3.0 - 2.0 * progress)
+            old_curve = new_curve = curve
+        elif self._crossfade_profile == "dj":
+            # Keep both tracks energetic in the middle; bring the incoming track
+            # forward a little sooner while the outgoing track recedes more slowly.
+            old_curve = progress ** 1.20
+            new_curve = progress ** 0.78
+        else:
+            old_curve = new_curve = progress
+
+        # LibVLC software volume is defined on a 0..100 percent scale.
+        # Clamp every gain and normalize the pair so their sum never exceeds the
+        # user's master level. This avoids peak overload when both decoded tracks
+        # contain loud/transient samples at the same time.
+        base_volume = max(0, min(100, int(self._volume)))
+        old_gain = math.cos(old_curve * math.pi / 2)
+        new_gain = math.sin(new_curve * math.pi / 2)
+        gain_sum = old_gain + new_gain
+        if gain_sum > 0.0:
+            old_gain /= gain_sum
+            new_gain /= gain_sum
+        old_level = max(0, min(100, int(round(base_volume * old_gain))))
+        new_level = max(0, min(100, int(round(base_volume * new_gain))))
+
+        if self.player is not None and old_level != self._crossfade_last_old_volume:
+            result = self.player.audio_set_volume(old_level)
+            if result == 0:
+                self._crossfade_last_old_volume = old_level
+        if self._crossfade_player is not None and new_level != self._crossfade_last_new_volume:
+            result = self._crossfade_player.audio_set_volume(new_level)
+            if result == 0:
+                self._crossfade_last_new_volume = new_level
+
+    def _tick_crossfade(self):
+        incoming = self._crossfade_player
+        if incoming is None or self.vlc is None:
+            self._crossfade_timer.stop()
+            return
+
+        now = time.monotonic()
+        last_tick = self._crossfade_last_tick_at or now
+        delta_ms = max(0.0, (now - last_tick) * 1000.0)
+        self._crossfade_last_tick_at = now
+
+        try:
+            incoming_state = incoming.get_state()
+            failed_path = self._crossfade_target_path
+
+            if incoming_state == self.vlc.State.Error:
+                self._cancel_crossfade()
+                self.error_occurred.emit(
+                    f"Не удалось воспроизвести следующий трек: {os.path.basename(failed_path)}"
+                )
+                return
+
+            if incoming_state == self.vlc.State.Ended:
+                self._cancel_crossfade()
+                self.error_occurred.emit(
+                    f"Следующий трек завершился до окончания плавного перехода: "
+                    f"{os.path.basename(failed_path)}"
+                )
+                return
+
+            if self._last_state == "paused" or incoming_state == self.vlc.State.Paused:
+                return
+
+            if incoming_state != self.vlc.State.Playing:
+                self._crossfade_wait_elapsed_ms += delta_ms
+                if self._crossfade_wait_elapsed_ms >= 15000:
+                    self._cancel_crossfade()
+                    self.error_occurred.emit(
+                        f"Следующий трек не начал воспроизведение за 15 секунд: "
+                        f"{os.path.basename(failed_path)}"
+                    )
+                return
+
+            # Do not let the incoming song become audible until VLC confirms that
+            # zero software volume can be applied to its live audio output.
+            if not self._crossfade_audio_ready:
+                try:
+                    incoming.audio_set_mute(True)
+                    self._crossfade_audio_ready = incoming.audio_set_volume(0) == 0
+                except Exception:
+                    self._crossfade_audio_ready = False
+
+                if not self._crossfade_audio_ready:
+                    self._crossfade_wait_elapsed_ms += delta_ms
+                    if self._crossfade_wait_elapsed_ms >= 15000:
+                        self._cancel_crossfade()
+                        self.error_occurred.emit(
+                            f"Не удалось безопасно подготовить громкость следующего трека: "
+                            f"{os.path.basename(failed_path)}"
+                        )
+                    return
+
+            # Resume a manually selected song at its saved position before unmuting.
+            if self._crossfade_resume_ms > 0:
+                incoming_duration = int(incoming.get_length())
+                if incoming_duration <= 0:
+                    self._crossfade_wait_elapsed_ms += delta_ms
+                    return
+                seek_to = min(self._crossfade_resume_ms, max(0, incoming_duration - 2000))
+                incoming.set_time(seek_to)
+                self._crossfade_resume_ms = 0
+
+            if not self._crossfade_started_playing:
+                self._crossfade_started_playing = True
+                self._crossfade_wait_elapsed_ms = 0.0
+                self._crossfade_started_at = now
+                try:
+                    current_rate = float(self.player.get_rate())
+                    if abs(current_rate - 1.0) > 0.001:
+                        incoming.set_rate(current_rate)
+                except Exception:
+                    pass
+                try:
+                    # Establish a confirmed zero-volume baseline before exposing
+                    # the incoming stream. This avoids an unattenuated first buffer.
+                    incoming.audio_set_volume(0)
+                    incoming.audio_set_mute(self._crossfade_muted)
+                    self._crossfade_last_new_volume = 0
+                    self._crossfade_last_old_volume = None
+                except Exception:
+                    pass
+
+                try:
+                    incoming_duration = int(incoming.get_length())
+                    if incoming_duration > 0:
+                        safety_margin = max(20, min(100, incoming_duration // 10))
+                        usable_duration = max(1, incoming_duration - safety_margin)
+                        self._crossfade_duration_ms = min(
+                            self._crossfade_duration_ms,
+                            usable_duration,
+                        )
+                except Exception:
+                    pass
+
+                try:
+                    outgoing_duration = int(self.player.get_length()) if self.player else 0
+                    outgoing_position = int(self.player.get_time()) if self.player else 0
+                    if outgoing_duration > 0:
+                        remaining = outgoing_duration - max(0, outgoing_position)
+                        # Never collapse the transition to 1-20 ms when VLC took
+                        # time to open the next decoder or the old track just ended.
+                        if remaining > 0:
+                            self._crossfade_duration_ms = min(
+                                self._crossfade_duration_ms,
+                                max(600, remaining),
+                            )
+                except Exception:
+                    pass
+
+                self._crossfade_elapsed_ms = 0.0
+                self._crossfade_last_progress = 0.0
+                self._crossfade_last_tick_at = now
+                self._apply_crossfade_levels(0.0)
+                return
+
+            # Calculate from monotonic wall-clock time, not accumulated timer
+            # deltas. GUI scheduling jitter therefore cannot make the volume jump.
+            self._crossfade_elapsed_ms = max(
+                0.0, (now - self._crossfade_started_at) * 1000.0
+            )
+            progress = min(
+                1.0,
+                self._crossfade_elapsed_ms / max(1.0, float(self._crossfade_duration_ms)),
+            )
+            self._apply_crossfade_levels(progress)
+            if progress < 1.0:
+                return
+
+            # Give the output thread a short settling window with the outgoing
+            # stream at zero and the incoming stream at its final level before teardown.
+            if not self._crossfade_completion_started_at:
+                self._crossfade_completion_started_at = now
+                return
+            if now - self._crossfade_completion_started_at < 0.080:
+                return
+
+            outgoing = self.player
+            self._crossfade_timer.stop()
+            self.player = incoming
+            self._attach_end_event()
+            self.current_path = self._crossfade_target_path
+            self.current_media_info = self._crossfade_target_info
+            self._last_media_position_ms = 0
+            self._last_media_duration_ms = 0
+            self._reset_position_fallback_clock(0)
+            self._pending_seek_ms = 0
+            self._pending_start_paused = False
+            self._reset_crossfade_state()
+            self.player.audio_set_volume(self._volume)
+            try:
+                self.player.audio_set_mute(self.is_muted())
+            except Exception:
+                pass
+            if outgoing is not None:
+                try:
+                    outgoing.stop()
+                    outgoing.release()
+                except Exception:
+                    pass
+            self._last_state = "playing"
+            self._set_audio_spectrum_active(True)
+            self.media_loaded.emit(self.current_media_info)
+            self.state_changed.emit("playing")
+        except Exception as exc:
+            self._cancel_crossfade()
+            self.error_occurred.emit(f"Ошибка плавного перехода между треками: {exc}")
+
+    def load_and_play(self, file_path: str, media_info: dict | None = None, resume_ms: int = 0, start_paused: bool = False):
+        self._cancel_crossfade()
+        if self.player is None or self.instance is None:
+            self.error_occurred.emit("Движок воспроизведения не инициализирован.")
+            return
+        if not os.path.exists(file_path):
+            self.error_occurred.emit(f"Файл не найден: {file_path}")
+            return
+
+        self.current_path = os.path.normpath(file_path)
+        self.current_media_info = media_info or {"file_path": self.current_path, "title": Path(file_path).stem}
+        self._last_media_position_ms = max(0, int(resume_ms))
+        self._last_media_duration_ms = 0
+        self._reset_position_fallback_clock(self._last_media_position_ms)
+        self._pending_seek_ms = max(0, int(resume_ms))
+        self._pending_start_paused = bool(start_paused)
+        if self.current_media_info.get("media_type") == "audio":
+            self._start_audio_spectrum()
+        else:
+            self._set_audio_spectrum_active(False)
+
+        if self.video_widget_id:
+            self.set_video_output(self.video_widget_id)
+
+        media = self.instance.media_new(self.current_path)
+        self.player.set_media(media)
+        self._apply_equalizer()
+        res = self.player.play()
+        if res == -1:
+            self._pending_start_paused = False
+            self.error_occurred.emit(f"Не удалось воспроизвести файл: {os.path.basename(file_path)}")
+            return
+
+        self._last_state = "starting_paused" if start_paused else "playing"
+        if not start_paused:
+            self.state_changed.emit("playing")
+        self.media_loaded.emit(self.current_media_info)
+
+        # Auto-load external subtitle with same base name if exists
+        self._autodetect_external_subtitle(self.current_path)
+
+        # Refresh tracks shortly after playback starts
+        QTimer.singleShot(450, self._refresh_tracks)
+        QTimer.singleShot(1100, self._refresh_tracks)
+
+    def _autodetect_external_subtitle(self, media_path: str):
+        p = Path(media_path)
+        for ext in (".srt", ".ass", ".ssa", ".sub", ".vtt"):
+            sub_file = p.with_suffix(ext)
+            if sub_file.is_file():
+                try:
+                    self.add_subtitle_file(str(sub_file))
+                    break
+                except Exception:
+                    pass
+
+    def toggle_play_pause(self):
+        if not self.player:
+            return
+        active_player = self._crossfade_player or self.player
+        state = active_player.get_state()
+        if state == self.vlc.State.Playing:
+            self._last_media_position_ms = max(0, self.get_position_ms())
+            self._reset_position_fallback_clock(self._last_media_position_ms)
+            self.player.pause()
+            if self._crossfade_player is not None:
+                self._crossfade_player.pause()
+            self._last_state = "paused"
+            self._crossfade_last_tick_at = time.monotonic()
+            self._set_audio_spectrum_active(False)
+            self.spectrum_updated.emit([0.015] * 32)
+            self.state_changed.emit("paused")
+        elif state in (self.vlc.State.Paused, self.vlc.State.Stopped, self.vlc.State.Ended):
+            if self._crossfade_player is not None:
+                try:
+                    if self.player.get_state() not in (
+                        self.vlc.State.Ended, self.vlc.State.Error, self.vlc.State.Stopped
+                    ):
+                        self.player.play()
+                    self._crossfade_player.play()
+                except Exception:
+                    pass
+                self._last_state = "playing"
+                self._crossfade_last_tick_at = time.monotonic()
+                self._set_audio_spectrum_active(True)
+                self.state_changed.emit("playing")
+            elif state == self.vlc.State.Ended and self.current_path:
+                self.load_and_play(self.current_path, self.current_media_info, 0)
+            else:
+                self._reset_position_fallback_clock(self._last_media_position_ms)
+                self.player.play()
+                self._last_state = "playing"
+                self._set_audio_spectrum_active(True)
+                self.state_changed.emit("playing")
+
+    def is_playing(self) -> bool:
+        """Return the engine's logical playback state, including VLC startup."""
+        return bool(self.player and self._last_state == "playing")
+
+    def pause(self):
+        if self.player and (self.player.is_playing() or self._last_state == "playing"):
+            self._pending_start_paused = False
+            self._last_media_position_ms = max(0, self.get_position_ms())
+            self._reset_position_fallback_clock(self._last_media_position_ms)
+            self.player.pause()
+            if self._crossfade_player is not None:
+                self._crossfade_player.pause()
+            self._last_state = "paused"
+            self._crossfade_last_tick_at = time.monotonic()
+            self._set_audio_spectrum_active(False)
+            self.spectrum_updated.emit([0.015] * 32)
+            self.state_changed.emit("paused")
+
+    def play(self):
+        if not self.player:
+            return
+        if self._crossfade_player is not None:
+            self._pending_start_paused = False
+            if self.player.get_state() not in (
+                self.vlc.State.Ended, self.vlc.State.Error, self.vlc.State.Stopped
+            ) and not self.player.is_playing():
+                self.player.play()
+            if not self._crossfade_player.is_playing():
+                self._crossfade_player.play()
+            self._last_state = "playing"
+            self._crossfade_last_tick_at = time.monotonic()
+            self._set_audio_spectrum_active(True)
+            self.state_changed.emit("playing")
+        elif not self.player.is_playing():
+            self._pending_start_paused = False
+            self._reset_position_fallback_clock(self._last_media_position_ms)
+            self.player.play()
+            self._last_state = "playing"
+            self._set_audio_spectrum_active(True)
+            self.state_changed.emit("playing")
+
+    def stop(self):
+        self._cancel_crossfade()
+        if self.player:
+            self._pending_start_paused = False
+            self.player.stop()
+            self._last_state = "stopped"
+            self._last_media_position_ms = 0
+            self._reset_position_fallback_clock(0)
+            self._set_audio_spectrum_active(False)
+            self.spectrum_updated.emit([0.015] * 32)
+            self.state_changed.emit("stopped")
+            self.position_changed.emit(0, 0)
+
+    def seek_ms(self, target_ms: int):
+        self._cancel_crossfade()
+        if not self.player:
+            return
+        dur = self.get_duration_ms()
+        if dur > 0:
+            clamped = max(0, min(int(target_ms), dur))
+            self.player.set_time(clamped)
+            self._last_media_position_ms = clamped
+            self._last_media_duration_ms = dur
+            self._reset_position_fallback_clock(clamped)
+            self.position_changed.emit(clamped, dur)
+
+    def seek_relative_ms(self, delta_ms: int):
+        if not self.player:
+            return
+        cur = max(0, self.player.get_time())
+        self.seek_ms(cur + delta_ms)
+
+    def _start_audio_spectrum(self):
+        if self._spectrum_worker is not None and self._spectrum_worker.isRunning():
+            self._spectrum_worker.set_active(True)
+            return
+        worker = AudioSpectrumWorker(self)
+        worker.spectrum_ready.connect(self.spectrum_updated.emit)
+        worker.capture_error.connect(self._on_spectrum_capture_error)
+        self._spectrum_worker = worker
+        worker.start()
+
+    def _set_audio_spectrum_active(self, active: bool):
+        # The WASAPI signal is the mixed Windows speaker output. Animate it only for audio items.
+        should_run = bool(active and self.current_media_info.get("media_type") == "audio")
+        if self._spectrum_worker is not None and self._spectrum_worker.isRunning():
+            self._spectrum_worker.set_active(should_run)
+        elif not should_run:
+            self.spectrum_updated.emit([0.015] * 32)
+
+    def _on_spectrum_capture_error(self, message: str):
+        if not self._spectrum_error_reported:
+            self._spectrum_error_reported = True
+            self.error_occurred.emit(message)
+
+    def set_volume(self, volume: int):
+        self._volume = max(0, min(100, int(volume)))
+        if self._crossfade_player is not None:
+            progress = self._crossfade_elapsed_ms / max(1, self._crossfade_duration_ms)
+            self._apply_crossfade_levels(progress)
+        elif self.player:
+            self.player.audio_set_volume(self._volume)
+
+    def get_volume(self) -> int:
+        return self._volume
+
+    def set_mute(self, muted: bool):
+        if self.player:
+            self.player.audio_set_mute(bool(muted))
+        if self._crossfade_player is not None:
+            self._crossfade_muted = bool(muted)
+            self._crossfade_player.audio_set_mute(bool(muted))
+
+    def is_muted(self) -> bool:
+        if not self.player:
+            return False
+        try:
+            state = self.player.audio_get_mute()
+            # LibVLC returns -1 when mute state is unavailable; bool(-1)
+            # incorrectly reports that playback is muted.
+            return bool(state) if state in (0, 1, False, True) else False
+        except Exception:
+            return False
+
+    def set_rate(self, rate: float):
+        if self.player:
+            self.player.set_rate(max(0.25, min(3.0, float(rate))))
+        if self._crossfade_player is not None:
+            self._crossfade_player.set_rate(max(0.25, min(3.0, float(rate))))
+
+    def get_rate(self) -> float:
+        return float(self.player.get_rate()) if self.player else 1.0
+
+    # --- Audio & Subtitle Tracks ---
+    def _refresh_tracks(self):
+        if not self.player:
+            return
+        audio_list = []
+        sub_list = []
+        try:
+            a_desc = self.player.audio_get_track_description() or []
+            for tid, name in a_desc:
+                label = name.decode("utf-8", errors="replace") if isinstance(name, bytes) else str(name)
+                audio_list.append((tid, label))
+        except Exception:
+            pass
+
+        try:
+            s_desc = self.player.video_get_spu_description() or []
+            for tid, name in s_desc:
+                label = name.decode("utf-8", errors="replace") if isinstance(name, bytes) else str(name)
+                sub_list.append((tid, label))
+        except Exception:
+            pass
+
+        self.tracks_updated.emit(audio_list, sub_list)
+
+    def get_current_audio_track(self) -> int:
+        return self.player.audio_get_track() if self.player else -1
+
+    def set_audio_track(self, track_id: int):
+        if self.player:
+            self.player.audio_set_track(int(track_id))
+
+    def get_current_subtitle_track(self) -> int:
+        return self.player.video_get_spu() if self.player else -1
+
+    def set_subtitle_track(self, track_id: int):
+        if self.player:
+            self.player.video_set_spu(int(track_id))
+
+    def add_subtitle_file(self, sub_path: str) -> bool:
+        if not self.player or not os.path.exists(sub_path):
+            return False
+        uri = Path(sub_path).resolve().as_uri()
+        ok = False
+        try:
+            ok = bool(self.player.add_slave(self.vlc.MediaSlaveType.subtitle, uri, True))
+        except Exception:
+            ok = bool(self.player.video_set_subtitle_file(sub_path))
+        QTimer.singleShot(250, self._refresh_tracks)
+        return ok
+
+    # --- Real 10-band Hardware/DSP Equalizer via LibVLC ---
+    def set_equalizer(self, preamp: float, bands: list[float]):
+        self._eq_preamp = max(-20.0, min(20.0, float(preamp)))
+        padded = (list(bands) + [0.0] * 10)[:10]
+        self._eq_bands = [max(-20.0, min(20.0, float(b))) for b in padded]
+        self._apply_equalizer()
+
+    def _apply_equalizer(self):
+        if self.vlc is None or self.player is None or self.equalizer is None:
+            return
+        try:
+            self.vlc.libvlc_audio_equalizer_set_preamp(self.equalizer, self._eq_preamp)
+            for idx, gain in enumerate(self._eq_bands):
+                self.vlc.libvlc_audio_equalizer_set_amp_at_index(self.equalizer, gain, idx)
+            self.player.set_equalizer(self.equalizer)
+            if self._crossfade_player is not None:
+                self._crossfade_player.set_equalizer(self.equalizer)
+        except Exception:
+            pass
+
+    def _get_media_duration_fallback(self) -> int:
+        """Return a known duration when LibVLC has not populated get_length yet."""
+        candidates = []
+        info_duration = (self.current_media_info or {}).get("duration_ms", 0)
+        try:
+            candidates.append(int(info_duration or 0))
+        except (TypeError, ValueError):
+            pass
+        try:
+            media = self.player.get_media() if self.player else None
+            if media is not None:
+                candidates.append(int(media.get_duration() or 0))
+        except Exception:
+            pass
+        return max((value for value in candidates if value > 0), default=0)
+
+    def _reset_position_fallback_clock(self, position_ms: int | None = None):
+        """Anchor the monotonic fallback clock to a confirmed media position."""
+        if position_ms is None:
+            position_ms = self._last_media_position_ms
+        self._position_clock_base_ms = max(0, int(position_ms or 0))
+        self._position_clock_started_at = time.monotonic()
+
+    def _fallback_playback_position_ms(self, duration_ms: int = 0) -> int:
+        """Estimate elapsed playback only while VLC reports Playing but no clock."""
+        cached = max(0, int(self._last_media_position_ms))
+        if self._last_state != "playing":
+            return cached
+
+        elapsed_ms = max(
+            0, int((time.monotonic() - self._position_clock_started_at) * 1000)
+        )
+        # Give LibVLC a short startup window before using the wall-clock fallback.
+        if elapsed_ms < 900:
+            return cached
+
+        estimated = max(cached, self._position_clock_base_ms + elapsed_ms)
+        if duration_ms > 0:
+            estimated = min(estimated, int(duration_ms))
+        return estimated
+
+    def get_position_ms(self) -> int:
+        if not self.player:
+            return 0
+        try:
+            current = int(self.player.get_time())
+        except Exception:
+            current = -1
+        if current > 0:
+            return current
+        if self._last_state == "playing":
+            return self._fallback_playback_position_ms(self.get_duration_ms())
+        return max(0, int(self._last_media_position_ms))
+
+    def get_duration_ms(self) -> int:
+        if not self.player:
+            return 0
+        try:
+            duration = int(self.player.get_length())
+        except Exception:
+            duration = -1
+        if duration > 0:
+            return duration
+        if self._last_media_duration_ms > 0:
+            return int(self._last_media_duration_ms)
+        return self._get_media_duration_fallback()
+
+    def _on_poll(self):
+        if not self.player or not self.vlc:
+            return
+
+        state = self.player.get_state()
+        if state == self.vlc.State.Playing:
+            try:
+                dur = int(self.player.get_length())
+            except Exception:
+                dur = -1
+            if dur <= 0:
+                dur = self.get_duration_ms()
+
+            try:
+                cur = int(self.player.get_time())
+            except Exception:
+                cur = -1
+
+            # Some LibVLC builds keep get_time() at zero even while the stream
+            # is Playing. Ask for the normalized playback position as a second
+            # source before falling back to the monotonic playback clock.
+            if cur <= 0 and dur > 0:
+                try:
+                    ratio = float(self.player.get_position())
+                except Exception:
+                    ratio = 0.0
+                if 0.0 < ratio <= 1.0:
+                    cur = int(ratio * dur)
+
+            used_clock_fallback = False
+            if cur <= 0:
+                fallback_position = self._fallback_playback_position_ms(dur)
+                if fallback_position > 0:
+                    cur = fallback_position
+                    used_clock_fallback = True
+                else:
+                    cur = max(0, int(self._last_media_position_ms))
+
+            if self._pending_seek_ms > 0 and dur > 0:
+                seek_to = min(self._pending_seek_ms, max(0, dur - 2000))
+                self._pending_seek_ms = 0
+                self.player.set_time(seek_to)
+                cur = seek_to
+                self._reset_position_fallback_clock(seek_to)
+                used_clock_fallback = False
+
+            if self._pending_start_paused:
+                self._pending_start_paused = False
+                self._last_media_position_ms = max(0, int(cur))
+                self._reset_position_fallback_clock(self._last_media_position_ms)
+                self.player.pause()
+                self._last_state = "paused"
+                self._set_audio_spectrum_active(False)
+                self.spectrum_updated.emit([0.015] * 32)
+                if dur > 0 and cur >= 0:
+                    self.position_changed.emit(cur, dur)
+                self.state_changed.emit("paused")
+                return
+
+            if self._last_state != "playing":
+                self._last_state = "playing"
+                self._set_audio_spectrum_active(True)
+                self.state_changed.emit("playing")
+
+            if dur > 0 and cur >= 0:
+                # Keep the fallback anchor tied to real VLC readings. When
+                # VLC's clock is stuck at zero, let monotonic time advance it.
+                if not used_clock_fallback and cur > 0:
+                    self._reset_position_fallback_clock(cur)
+                self._last_media_position_ms = max(0, int(cur))
+                self._last_media_duration_ms = max(0, int(dur))
+                self.position_changed.emit(cur, dur)
+
+        elif state == self.vlc.State.Paused:
+            self._pending_start_paused = False
+            if self._last_state != "paused":
+                self._last_state = "paused"
+                self._set_audio_spectrum_active(False)
+                self.spectrum_updated.emit([0.015] * 32)
+                self.state_changed.emit("paused")
+
+        elif state == self.vlc.State.Ended:
+            if self._crossfade_player is not None:
+                return
+            if self._last_state != "ended":
+                self._last_state = "ended"
+                self._set_audio_spectrum_active(False)
+                self.spectrum_updated.emit([0.015] * 32)
+                self.state_changed.emit("ended")
+
+        elif state == self.vlc.State.Stopped:
+            # Some LibVLC builds report Stopped after natural EOF instead of
+            # Ended. Distinguish that from an explicit user stop using the last
+            # position observed while playback was still active.
+            duration = self._last_media_duration_ms
+            position = self._last_media_position_ms
+            if (
+                self._crossfade_player is None
+                and self._last_state == "playing"
+                and duration > 0
+                and position >= max(0, duration - 2200)
+            ):
+                self._last_state = "ended"
+                self._set_audio_spectrum_active(False)
+                self.spectrum_updated.emit([0.015] * 32)
+                self.state_changed.emit("ended")
+
+        elif state == self.vlc.State.Error:
+            if self._last_state != "error":
+                self._last_state = "error"
+                self.error_occurred.emit(f"Ошибка декодирования файла: {os.path.basename(self.current_path)}")
+
+    def release(self):
+        self.poll_timer.stop()
+        self._cancel_crossfade()
+        if self._spectrum_worker is not None:
+            self._spectrum_worker.set_active(False)
+            if self._spectrum_worker.isRunning():
+                self._spectrum_worker.requestInterruption()
+                self._spectrum_worker.wait(2500)
+            self._spectrum_worker = None
+        if self.player:
+            self.player.stop()
+            self.player.release()
+        if self.equalizer and self.vlc:
+            self.vlc.libvlc_audio_equalizer_release(self.equalizer)
+        if self.instance:
+            self.instance.release()
