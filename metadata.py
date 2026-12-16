@@ -2,7 +2,7 @@ import os
 import hashlib
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal
-from .database import get_app_data_dir
+from database import get_app_data_dir
 
 VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv", ".m4v", ".ts", ".mpg", ".mpeg", ".3gp"
