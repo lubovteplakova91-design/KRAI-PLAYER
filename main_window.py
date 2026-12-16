@@ -21,11 +21,11 @@ from PySide6.QtWidgets import (
     QScrollArea, QGridLayout, QListWidget, QListWidgetItem, QInputDialog,
     QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox
 )
-from ..core.database import MediaDatabase
-from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
-from ..core.engine import KraiPlaybackEngine, EQ_PRESETS
-from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
-from .widgets import apply_neon_glow, format_ms, NeonVisualizerWidget, NeonToast, PremiumIconButton
+from database import MediaDatabase
+from metadata import extract_metadata, classify_file, LibraryScannerWorker
+from engine import KraiPlaybackEngine, EQ_PRESETS
+from theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
+from widgets import apply_neon_glow, format_ms, NeonVisualizerWidget, NeonToast, PremiumIconButton
 
 
 def _read_native_message(message):
