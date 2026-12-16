@@ -1,16 +1,51 @@
+from pathlib import Path
+
 import main
+from krai_player.core.database import MediaDatabase
+from krai_player.core.engine import EQ_FREQUENCIES, EQ_PRESETS
+from krai_player.core.metadata import AUDIO_EXTENSIONS, classify_file
+from krai_player.ui.main_window import KraiMainWindow
 
 
 def test_application_entrypoint_exists():
     assert callable(main.main)
 
 
-def test_player_window_class_exists():
-    assert hasattr(main, "KraiPlayer")
+def test_real_main_window_class_is_importable():
+    assert KraiMainWindow.__name__ == "KraiMainWindow"
 
 
-def test_audio_extensions_are_recognized_by_open_media_logic():
-    # Keep the audio/video classification explicit and regression-testable.
-    audio_extensions = {".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a"}
-    assert ".mp3" in audio_extensions
-    assert ".mkv" not in audio_extensions
+def test_audio_formats_from_requirements_are_classified():
+    for suffix in AUDIO_EXTENSIONS:
+        assert classify_file(f"sample{suffix}") == "audio"
+
+
+def test_required_10_band_equalizer_and_13_presets_exist():
+    assert len(EQ_FREQUENCIES) == 10
+    assert len(EQ_PRESETS) == 13
+    assert {"Flat", "Bass", "Rock", "Pop", "Jazz", "Classical", "Electronic",
+            "Hip-Hop", "R&B", "Dance", "Reggae", "Vocal", "Podcast"} == set(EQ_PRESETS)
+    assert all(len(bands) == 10 for _, bands in EQ_PRESETS.values())
+
+
+def test_playlist_operations_never_delete_original_media(tmp_path: Path):
+    audio_file = tmp_path / "song.mp3"
+    audio_file.write_bytes(b"test audio placeholder")
+    db = MediaDatabase(str(tmp_path / "library.sqlite"))
+    try:
+        media_id = db.upsert_media({
+            "file_path": str(audio_file), "media_type": "audio", "title": "Song",
+            "artist": "Artist", "album": "Album", "duration_ms": 1000,
+            "resolution": "", "codec": "MP3", "bitrate": 128,
+            "file_size": audio_file.stat().st_size, "modified_at_ns": audio_file.stat().st_mtime_ns,
+            "poster_path": "",
+        })
+        playlist_id = db.create_playlist("Test playlist")
+        db.add_to_playlist(playlist_id, media_id)
+        db.add_to_playlist(playlist_id, media_id)
+        assert len(db.get_playlist_items(playlist_id)) == 1
+        db.remove_from_playlist(playlist_id, media_id)
+        assert db.get_playlist_items(playlist_id) == []
+        assert audio_file.is_file()
+    finally:
+        db.conn.close()
