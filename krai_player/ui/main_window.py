@@ -16,7 +16,7 @@ except Exception:
 
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QDesktopServices
+from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
@@ -1216,6 +1216,7 @@ class KraiMainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._refresh_transport_text_elision()
         splitter = getattr(self, "music_splitter", None)
         pages = getattr(self, "pages", None)
         if splitter is None or pages is None:
@@ -1230,6 +1231,22 @@ class KraiMainWindow(QMainWindow):
                 splitter.setSizes([470, 300])
             else:
                 splitter.setSizes([430, max(300, available_width - 440)])
+
+    def _refresh_transport_text_elision(self):
+        """Keep the transport readable and expose the complete title in a tooltip."""
+        for label in (
+            getattr(self, "now_title_lbl", None),
+            getattr(self, "now_sub_lbl", None),
+        ):
+            if label is None:
+                continue
+            full_text = str(label.property("fullText") or label.toolTip() or label.text())
+            label.setToolTip(full_text)
+            width = max(0, label.contentsRect().width())
+            if width:
+                label.setText(QFontMetrics(label.font()).elidedText(
+                    full_text, Qt.ElideRight, width
+                ))
 
     def _build_ui(self):
         central = QWidget()
@@ -2258,13 +2275,11 @@ class KraiMainWindow(QMainWindow):
         self.now_title_lbl.setMinimumWidth(0)
         self.now_title_lbl.setMaximumWidth(250)
         self.now_title_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.now_title_lbl.setWordWrap(True)
         self.now_sub_lbl = QLabel("Выберите файл")
         self.now_sub_lbl.setStyleSheet("color: #AEBBC6;")
         self.now_sub_lbl.setMinimumWidth(0)
         self.now_sub_lbl.setMaximumWidth(250)
         self.now_sub_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.now_sub_lbl.setWordWrap(True)
         info.addWidget(self.now_title_lbl)
         info.addWidget(self.now_sub_lbl)
         tl.addLayout(info, 1)
@@ -4066,11 +4081,15 @@ class KraiMainWindow(QMainWindow):
     def on_engine_media_loaded(self, info: dict):
         # A new current media item begins a new natural-end de-duplication cycle.
         self._last_auto_advanced_path = None
-        self.now_title_lbl.setText(info.get("title", "Без названия"))
-        self.now_title_lbl.setToolTip(info.get("title", "Без названия"))
+        full_title = str(info.get("title", "Без названия"))
+        self.now_title_lbl.setProperty("fullText", full_title)
+        self.now_title_lbl.setToolTip(full_title)
+        self.now_title_lbl.setText(full_title)
         audio_details = _format_audio_stats(info)
+        self.now_sub_lbl.setProperty("fullText", audio_details)
         self.now_sub_lbl.setText(audio_details)
         self.now_sub_lbl.setToolTip(audio_details)
+        self._refresh_transport_text_elision()
         self.video_meta_lbl.setText(f"🎬 {info.get('title', '')} {info.get('resolution', '')}")
         initial_duration = int(info.get("duration_ms", 0) or 0)
         self._ab_repeat_a_ms = None
