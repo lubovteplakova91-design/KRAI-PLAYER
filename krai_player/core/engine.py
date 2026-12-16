@@ -202,8 +202,13 @@ class KraiPlaybackEngine(QObject):
         # signal marshals the slot safely to the receiver's thread.
         self.media_ended.emit(self.current_path or "")
 
-    def set_video_output(self, win_id: int) -> bool:
-        """Bind LibVLC to a native window and retain only a confirmed handle."""
+    def set_video_output(self, win_id: int, force: bool = False) -> bool:
+        """Bind LibVLC to a native window and retain only a confirmed handle.
+
+        force reapplies the same HWND to LibVLC after a media item is replaced.
+        The numeric handle can remain valid while LibVLC's per-media video
+        output instance has been torn down and recreated.
+        """
         try:
             target = int(win_id)
         except (TypeError, ValueError, OverflowError):
@@ -215,7 +220,7 @@ class KraiPlaybackEngine(QObject):
             return False
 
         previous = self.video_widget_id
-        if previous == target:
+        if previous == target and not force:
             logger.debug(
                 "LibVLC video HWND unchanged: hwnd=%#x state=%s",
                 target, self._last_state,
@@ -223,9 +228,9 @@ class KraiPlaybackEngine(QObject):
             return True
 
         logger.info(
-            "LibVLC video HWND bind requested: old=%s new=%#x state=%s "
-            "current_path=%r",
-            (hex(previous) if previous else None), target,
+            "LibVLC video HWND bind requested: old=%s new=%#x force=%s "
+            "state=%s current_path=%r",
+            (hex(previous) if previous else None), target, bool(force),
             self._last_state, self.current_path,
         )
 
@@ -710,15 +715,25 @@ class KraiPlaybackEngine(QObject):
         else:
             self._set_audio_spectrum_active(False)
 
-        if self.video_widget_id:
-            self.set_video_output(self.video_widget_id)
-
+        # Keep the native host handle, but do not attempt to rebind before
+        # replacing the media: LibVLC may still own the previous media's vout.
+        target_video_hwnd = (
+            int(self.video_widget_id or 0)
+            if self.current_media_info.get("media_type") == "video"
+            else 0
+        )
         media = (
             self.instance.media_new_location(self.current_path)
             if is_remote
             else self.instance.media_new(self.current_path)
         )
         self.player.set_media(media)
+        if target_video_hwnd:
+            # Explicitly reapply even when the HWND value is unchanged. The
+            # old media's video-output object can have been destroyed by
+            # set_media(); LibVLC must see the current native target for this
+            # new episode before playback starts.
+            self.set_video_output(target_video_hwnd, force=True)
         self._apply_equalizer()
         res = self.player.play()
         if res == -1:
