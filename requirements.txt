@@ -5,3 +5,4 @@ soundcard>=0.4.4,<1
 numpy>=1.26,<3
 pyinstaller>=6.6,<7
 pycaw>=20240210
+pytest>=8,<9
