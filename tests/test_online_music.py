@@ -46,12 +46,14 @@ def test_jamendo_requires_registered_client_id():
 
 def test_audius_search_filters_gated_and_unlicensed_tracks(monkeypatch):
     provider = online.AudiusProvider(api_key="test-key")
+    seen_headers = []
 
     def fake_request(url, headers=None, data=None, timeout=12):
+        seen_headers.append(dict(headers or {}))
         return {"data": [
             {
                 "id": "a1", "title": "Allowed", "duration": 60,
-                "license": "CC-BY", "is_streamable": True,
+                "license": "CC-BY-4.0", "is_streamable": True,
                 "is_stream_gated": False, "is_available": True,
                 "user": {"name": "Artist"}, "artwork": {},
                 "permalink": "https://audius.co/artist/allowed",
@@ -71,7 +73,9 @@ def test_audius_search_filters_gated_and_unlicensed_tracks(monkeypatch):
     monkeypatch.setattr(online, "_json_request", fake_request)
     results = provider.search("test")
     assert [track.track_id for track in results] == ["a1"]
+    assert results[0].license_url == "https://creativecommons.org/licenses/by/4.0/"
     assert results[0].stream_url.endswith("/tracks/a1/stream")
+    assert seen_headers == [{"x-api-key": "test-key"}]
 
 
 def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
