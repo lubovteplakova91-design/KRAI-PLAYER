@@ -8,7 +8,7 @@ import pytest
 from krai_player.core import metadata
 
 
-PNG = b"\\x89PNG\\r\\n\\x1a\\n" + b"krai-cover-image"
+PNG = b"\x89PNG\r\n\x1a\n" + b"krai-cover-image"
 
 
 def flac_picture_block(image: bytes, mime: str = "image/png") -> bytes:
@@ -64,9 +64,9 @@ class FakeAsfByteArray:
 
 def test_wma_extracts_asf_wm_picture_attribute(monkeypatch, tmp_path):
     payload = (
-        b"\\x03"
+        b"\x03"
         + struct.pack("<I", len(PNG))
-        + b"image/png\\0KRAI test cover\\0"
+        + b"image/png\0KRAI test cover\0"
         + PNG
     )
     media = SimpleNamespace(
