@@ -161,170 +161,195 @@ def test_video_rebind_is_suppressed_outside_video_page(monkeypatch):
 
 
 
+def _ensure_qt_application():
+    """Create/reuse a real Qt application for QWidget integration tests."""
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
+
+
 def test_fullscreen_video_surface_uses_full_parent_client_rect():
-    class Rect:
-        def __init__(self, x, y, width, height):
-            self._rect = (x, y, width, height)
+    from PySide6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
 
-        def width(self):
-            return self._rect[2]
+    app = _ensure_qt_application()
+    main_window = QMainWindow()
+    main_window.setGeometry(0, 0, 1920, 1080)
 
-        def height(self):
-            return self._rect[3]
-
-        def getRect(self):
-            return self._rect
-
-    class Page:
-        def rect(self):
-            return Rect(0, 0, 1920, 1080)
-
-    class Surface:
-        def __init__(self):
-            self.current_geometry = Rect(0, 0, 900, 500)
-            self.native = False
-            self.raised = False
-
-        def setGeometry(self, rect):
-            self.current_geometry = rect
-
-        def geometry(self):
-            return self.current_geometry
-
-        def setAttribute(self, attribute, enabled):
-            self.native = bool(enabled)
-
-        def winId(self):
-            return 4242
-
-        def raise_(self):
-            self.raised = True
+    central = QWidget(main_window)
+    main_window.setCentralWidget(central)
+    main_content = QWidget(central)
+    main_content.setGeometry(0, 0, 1920, 1080)
+    pages = QWidget(main_content)
+    pages.setGeometry(0, 0, 1920, 1080)
+    page = QWidget(pages)
+    page.setGeometry(0, 0, 1920, 1080)
+    page_layout = QVBoxLayout(page)
+    page_layout.setContentsMargins(0, 0, 0, 0)
+    surface = QWidget(page)
+    page_layout.addWidget(surface)
 
     bound = []
-    surface = Surface()
-    owner = SimpleNamespace(
-        _is_fullscreen=True,
-        video_surface=surface,
-        _video_page=Page(),
-        _video_page_layout=SimpleNamespace(activate=lambda: None),
-        engine=SimpleNamespace(
-            player=SimpleNamespace(has_vout=lambda: True),
-            video_widget_id=4242,
-            current_path="sample.mp4",
-            set_video_output=lambda hwnd: bound.append(hwnd) or True,
-        ),
-        # Match the QWidget/QMainWindow interfaces used by production logging.
-        geometry=lambda: Rect(0, 0, 1920, 1080),
-        centralWidget=lambda: None,
-        main_content=SimpleNamespace(geometry=lambda: Rect(0, 0, 1920, 1080)),
-        pages=SimpleNamespace(geometry=lambda: Rect(0, 0, 1920, 1080)),
-        screen=lambda: None,
-        winId=lambda: 101,
+    main_window._is_fullscreen = True
+    main_window.video_surface = surface
+    main_window._video_page = page
+    main_window._video_page_layout = page_layout
+    main_window.main_content = main_content
+    main_window.pages = pages
+    main_window.engine = SimpleNamespace(
+        player=SimpleNamespace(has_vout=lambda: True),
+        video_widget_id=0,
+        current_path="sample.mp4",
+        set_video_output=lambda hwnd: bound.append(hwnd) or True,
     )
 
-    KraiMainWindow._bind_fullscreen_video_output(owner)
+    main_window.show()
+    app.processEvents()
+    page.setGeometry(0, 0, 1920, 1080)
+    main_window._video_page_layout.activate()
 
-    assert surface.current_geometry.getRect() == (0, 0, 1920, 1080)
-    assert surface.native is True
-    assert surface.raised is True
-    assert bound == [4242]
+    KraiMainWindow._bind_fullscreen_video_output(main_window)
 
+    assert surface.geometry() == page.rect()
+    assert surface.geometry().getRect() == (0, 0, 1920, 1080)
+    assert surface.testAttribute(Qt.WA_NativeWindow) is True
+    assert bound == [int(surface.winId())]
+
+    main_window.hide()
+    main_window.deleteLater()
+    app.processEvents()
 
 
 def test_fullscreen_controls_are_positioned_at_bottom_of_monitor():
-    from PySide6.QtCore import QPoint
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QWidget
 
-    class Overlay:
-        def __init__(self):
-            self.geometry_args = None
-            self.raised = False
+    app = _ensure_qt_application()
+    window = FullscreenWindow(lambda: None, transparent_overlay=True)
+    window.setGeometry(100, 200, 1920, 1080)
+    overlay = QWidget()
+    window.set_controls_overlay(overlay)
+    window.show()
+    app.processEvents()
+    window.setGeometry(100, 200, 1920, 1080)
+    app.processEvents()
 
-        def setGeometry(self, *args):
-            self.geometry_args = args
+    origin = window.mapToGlobal(QPoint(0, 0))
+    window._position_controls_overlay()
 
-        def raise_(self):
-            self.raised = True
+    assert origin == QPoint(100, 200)
+    assert overlay.isWindow() is True
+    assert bool(overlay.windowFlags() & Qt.WindowStaysOnTopHint)
+    assert overlay.geometry().getRect() == (100, 1126, 1920, 154)
 
-    overlay = Overlay()
-    window = SimpleNamespace(
-        _controls_overlay=overlay,
-        mapToGlobal=lambda point: QPoint(100 + point.x(), 200 + point.y()),
-        width=lambda: 1920,
-        height=lambda: 1080,
-        CONTROLS_HEIGHT=154,
-    )
-
-    FullscreenWindow._position_controls_overlay(window)
-
-    assert overlay.geometry_args == (100, 1126, 1920, 154)
-    assert overlay.raised is True
+    window._hide_controls_timer.stop()
+    window._cursor_poll_timer.stop()
+    overlay.hide()
+    window.hide()
+    overlay.deleteLater()
+    window.deleteLater()
+    app.processEvents()
 
 
 def test_fullscreen_controls_do_not_hide_while_pointer_is_over_panel(monkeypatch):
-    class Rect:
-        def contains(self, point):
-            return point == "inside-controls"
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QWidget
 
-    class Overlay:
-        def __init__(self):
-            self.visible = True
+    app = _ensure_qt_application()
+    window = FullscreenWindow(lambda: None, transparent_overlay=True)
+    window.setGeometry(0, 0, 1920, 1080)
+    overlay = QWidget()
+    window.set_controls_overlay(overlay)
+    window.show()
+    app.processEvents()
+    window._position_controls_overlay()
+    window._show_controls()
 
-        def geometry(self):
-            return Rect()
+    from PySide6.QtTest import QTest
+    QTest.qWait(280)
+    assert overlay.isVisible()
 
-        def isVisible(self):
-            return self.visible
-
-    class Timer:
-        def __init__(self):
-            self.started = []
-
-        def start(self, delay):
-            self.started.append(delay)
-
-    overlay = Overlay()
-    timer = Timer()
-    owner = SimpleNamespace(
-        _controls_overlay=overlay,
-        _hide_controls_timer=timer,
-        _fade_controls=lambda visible: (_ for _ in ()).throw(
-            AssertionError("controls must stay visible while hovered")
-        ),
-    )
     monkeypatch.setattr(
         "krai_player.ui.main_window.QCursor.pos",
-        staticmethod(lambda: "inside-controls"),
+        staticmethod(lambda: overlay.geometry().center()),
     )
+    window._hide_controls_if_idle()
 
-    FullscreenWindow._hide_controls_if_idle(owner)
+    assert window._hide_controls_timer.isActive()
+    assert overlay.isVisible()
 
-    assert timer.started == [900]
-    assert overlay.visible is True
+    window._hide_controls_timer.stop()
+    window._cursor_poll_timer.stop()
+    window._controls_animation.stop()
+    overlay.hide()
+    window.hide()
+    overlay.deleteLater()
+    window.deleteLater()
+    app.processEvents()
 
 
-def test_fullscreen_controls_hide_when_pointer_is_outside_panel(monkeypatch):
-    class Rect:
-        def contains(self, point):
-            return False
+def test_fullscreen_controls_auto_hide_and_reappear_at_bottom(monkeypatch):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QWidget
+    from PySide6.QtTest import QTest
 
-    class Overlay:
-        def isVisible(self):
-            return True
+    app = _ensure_qt_application()
+    window = FullscreenWindow(lambda: None, transparent_overlay=True)
+    window.setGeometry(0, 0, 1920, 1080)
+    overlay = QWidget()
+    window.set_controls_overlay(overlay)
+    window.show()
+    app.processEvents()
+    window._position_controls_overlay()
 
-        def geometry(self):
-            return Rect()
-
-    faded = []
-    owner = SimpleNamespace(
-        _controls_overlay=Overlay(),
-        _hide_controls_timer=SimpleNamespace(start=lambda _delay: None),
-        _fade_controls=lambda visible: faded.append(visible),
-    )
+    # Start visible, then place the real global cursor outside the tool window.
+    window._show_controls()
+    QTest.qWait(280)
+    assert overlay.isVisible()
     monkeypatch.setattr(
         "krai_player.ui.main_window.QCursor.pos",
-        staticmethod(lambda: "outside-controls"),
+        staticmethod(lambda: QPoint(300, 300)),
     )
+    window._hide_controls_if_idle()
+    QTest.qWait(320)
+    assert not overlay.isVisible()
 
-    FullscreenWindow._hide_controls_if_idle(owner)
+    # Moving into the fullscreen bottom hot-zone reveals the same panel again.
+    window._last_cursor_position = QPoint(-10, -10)
+    monkeypatch.setattr(
+        "krai_player.ui.main_window.QCursor.pos",
+        staticmethod(lambda: QPoint(500, 1000)),
+    )
+    window._poll_cursor_position()
+    QTest.qWait(280)
+    assert overlay.isVisible()
 
-    assert faded == [False]
+    window._hide_controls_timer.stop()
+    window._cursor_poll_timer.stop()
+    window._controls_animation.stop()
+    overlay.hide()
+    window.hide()
+    overlay.deleteLater()
+    window.deleteLater()
+    app.processEvents()
+
+
+def test_non_window_control_child_uses_parent_local_coordinates():
+    from PySide6.QtWidgets import QWidget
+
+    app = _ensure_qt_application()
+    window = FullscreenWindow(lambda: None)
+    window.setGeometry(100, 200, 1920, 1080)
+    child_overlay = QWidget(window)
+    window._controls_overlay = child_overlay
+
+    window._position_controls_overlay()
+
+    assert child_overlay.isWindow() is False
+    assert child_overlay.geometry().getRect() == (0, 926, 1920, 154)
+
+    window.hide()
+    window.deleteLater()
+    app.processEvents()
