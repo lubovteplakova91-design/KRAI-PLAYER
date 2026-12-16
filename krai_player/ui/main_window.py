@@ -2378,7 +2378,7 @@ class KraiMainWindow(QMainWindow):
         self.fullscreen_vol_slider.valueChanged.connect(self.on_volume_changed)
         transport.addWidget(self.fullscreen_vol_slider)
 
-        self.fullscreen_vol_lbl = QLabel("80%")
+        self.fullscreen_vol_lbl = QLabel("50%")
         self.fullscreen_vol_lbl.setMinimumWidth(38)
         transport.addWidget(self.fullscreen_vol_lbl)
         layout.addLayout(transport)
