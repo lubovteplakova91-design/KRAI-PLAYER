@@ -361,15 +361,17 @@ class SoundCloudProvider:
             license_url = license_map.get(license_value)
             if not license_url:
                 continue
-            track_id = str(item.get("id") or "")
+            # SoundCloud's current API identifies resources by URN. Prefer
+            # that canonical identifier (e.g. soundcloud:tracks:...) and retain
+            # numeric IDs only for older responses that omit the URN.
+            track_id = str(item.get("urn") or item.get("id") or "").strip()
             if not track_id:
                 continue
             try:
-                # The current SoundCloud API exposes GET /tracks/{id}/stream.
-                # It redirects to a playable CDN URL; follow only the redirect
-                # metadata here, never read/download the audio body in Python.
+                # /tracks/{track_urn}/stream returns the playable CDN redirect.
+                # Resolve only the redirect metadata; never download audio here.
                 stream_url = _resolve_redirect_url(
-                    self.API_BASE + "/tracks/" + quote(track_id, safe="") + "/stream",
+                    self.API_BASE + "/tracks/" + quote(track_id, safe=":") + "/stream",
                     headers=headers,
                 )
             except OnlineProviderError:
