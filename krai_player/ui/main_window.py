@@ -25,8 +25,10 @@ from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
 from ..core.engine import KraiPlaybackEngine, EQ_PRESETS
 from ..core.constants import DEFAULT_VOLUME, KEYBOARD_VOLUME_STEP
+from ..core.online_music import create_online_providers
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
+from .online_worker import OnlineSearchWorker
 
 
 def _read_native_message(message):
@@ -816,6 +818,9 @@ class KraiMainWindow(QMainWindow):
         self._tab_playback_state: dict[str, dict | None] = {"video": None, "music": None}
         self._current_page_key = "video"
         self._crossfade_starting = False
+        self.online_providers = create_online_providers()
+        self.online_tracks: list[dict] = []
+        self.online_worker: OnlineSearchWorker | None = None
         self._ab_repeat_a_ms = None
         self._ab_repeat_b_ms = None
         self._ab_repeat_seek_in_progress = False
@@ -880,6 +885,7 @@ class KraiMainWindow(QMainWindow):
         for key, text in [
             ("video", "🎬   Видео"),
             ("music", "🎵   Музыка"),
+            ("online", "🌐   Онлайн-музыка"),
             ("settings", "⚙   Настройки"),
         ]:
             btn = QPushButton(text)
@@ -944,6 +950,7 @@ class KraiMainWindow(QMainWindow):
         self.pages.addWidget(self._build_video_page())
         self.pages.addWidget(self._build_music_page())
         self.pages.addWidget(self._build_settings_page())
+        self.pages.addWidget(self._build_online_page())
         right_col.addWidget(self.pages, 1)
 
         body.addLayout(right_col, 1)
@@ -1456,6 +1463,57 @@ class KraiMainWindow(QMainWindow):
         self.playlist_tracks_list.itemDoubleClicked.connect(self.on_playlist_track_double_clicked)
         rl.addWidget(self.playlist_tracks_list, 1)
         lay.addWidget(right, 1)
+        return page
+
+    def _build_online_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(12)
+
+        search_row = QHBoxLayout()
+        self.online_search_input = QLineEdit()
+        self.online_search_input.setPlaceholderText("Название трека или исполнитель…")
+        self.online_search_input.returnPressed.connect(self.start_online_search)
+        search_row.addWidget(self.online_search_input, 1)
+
+        self.online_provider_combo = QComboBox()
+        self.online_provider_combo.addItem("Все источники", "all")
+        for provider_name in self.online_providers:
+            self.online_provider_combo.addItem(provider_name, provider_name)
+        self.online_provider_combo.setMinimumWidth(170)
+        search_row.addWidget(self.online_provider_combo)
+
+        self.online_search_button = QPushButton("Найти")
+        self.online_search_button.setProperty("class", "NeonPrimary")
+        self.online_search_button.clicked.connect(self.start_online_search)
+        search_row.addWidget(self.online_search_button)
+        layout.addLayout(search_row)
+
+        self.online_status_lbl = QLabel(
+            "Internet Archive и Audius доступны без пользовательских ключей. "
+            "Jamendo и SoundCloud требуют зарегистрированные API credentials."
+        )
+        self.online_status_lbl.setWordWrap(True)
+        self.online_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 11px;")
+        layout.addWidget(self.online_status_lbl)
+
+        self.online_results_list = QListWidget()
+        self.online_results_list.itemDoubleClicked.connect(
+            lambda _item: self.play_selected_online_track()
+        )
+        layout.addWidget(self.online_results_list, 1)
+
+        actions = QHBoxLayout()
+        self.online_play_button = QPushButton("▶ Воспроизвести")
+        self.online_play_button.clicked.connect(self.play_selected_online_track)
+        self.online_queue_button = QPushButton("+ В очередь")
+        self.online_queue_button.clicked.connect(self.queue_selected_online_track)
+        actions.addWidget(self.online_play_button)
+        actions.addWidget(self.online_queue_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        self._online_page = page
         return page
 
     def _build_settings_page(self) -> QWidget:
@@ -2492,36 +2550,38 @@ class KraiMainWindow(QMainWindow):
             QTimer.singleShot(delay_ms, self._reattach_video_output)
 
     def switch_page(self, key: str, restore_playback: bool = True):
-        mapping = {"video": 0, "music": 1, "settings": 2}
-        titles = {"video": "Видео", "music": "Музыка", "settings": "Настройки"}
+        mapping = {"video": 0, "music": 1, "settings": 2, "online": 3}
+        titles = {
+            "video": "Видео", "music": "Музыка",
+            "settings": "Настройки", "online": "Онлайн-музыка",
+        }
         if key not in mapping:
             key = "video"
 
-        if key in ("video", "music"):
-            media_info = getattr(self.engine, "current_media_info", {}) or {}
-            current_type = media_info.get("media_type")
-            current_tab = "music" if current_type == "audio" else ("video" if current_type == "video" else None)
-            if current_tab and current_tab != key:
-                self._capture_tab_playback_state(current_tab)
+        target_tab = "video" if key == "video" else ("music" if key in ("music", "online") else None)
+        media_info = getattr(self.engine, "current_media_info", {}) or {}
+        current_type = media_info.get("media_type")
+        current_tab = "music" if current_type == "audio" else ("video" if current_type == "video" else None)
+        if target_tab and current_tab and current_tab != target_tab:
+            self._capture_tab_playback_state(current_tab)
 
         self.pages.setCurrentIndex(mapping[key])
         self._current_page_key = key
         if key == "music" and self._music_view_dirty:
             self._populate_music_list()
-        # The global transport strip belongs to music playback, not the video library.
         self.transport_bar.setVisible(key != "video")
+        self.search_input.setVisible(key != "online")
+        self.sort_combo.setVisible(key != "online")
         self.page_header_lbl.setText(titles[key])
         for k, btn in self.nav_buttons.items():
             btn.setProperty("active", "true" if k == key else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
-        if restore_playback and key in ("video", "music"):
-            self._restore_tab_playback_state(key)
+        if restore_playback and target_tab and current_tab != target_tab:
+            self._restore_tab_playback_state(target_tab)
 
         if key == "video":
-            # Rebind after Qt exposes the page and again after layout/native
-            # surface creation has settled.
             self._schedule_video_output_rebind()
 
     def refresh_all_views(self):
