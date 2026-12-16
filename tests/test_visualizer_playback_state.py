@@ -43,6 +43,7 @@ def test_visualizer_animation_is_active_only_for_playing_audio(
         visualizer=visualizer,
         play_pause_btn=play_button,
         _sync_video_list_current_item=lambda: None,
+        save_current_progress=lambda: None,
     )
 
     KraiMainWindow.on_engine_state_changed(owner, state)

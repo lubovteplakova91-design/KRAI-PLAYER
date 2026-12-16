@@ -1,7 +1,7 @@
 # KRAI DEVELOPMENT TRACKER
 
 **Аудируемый baseline:** KRAI-PLAYER @ 210bdb5230d41a14aa0f49fd4738a2e7c1b3d8e5  
-**Рабочая ветка реализации:** implementation-foundation
+**Рабочая ветка реализации:** krai-release-20261216
 **Документационная база:** audit-documentation  
 **Метод:** статический анализ GitHub tree/source + просмотр GitHub Actions. Приложение на физической Windows 11 не запускалось.
 
@@ -300,7 +300,7 @@
 | BLD-015 | PARTIAL | main.py; build_windows.ps1; .github/workflows/windows-build.yml | main --smoke-test; frozen EXE smoke-test step | implementation-foundation | Latest Windows CI pending; earlier offline build 49824621659 predates smoke-test | A frozen EXE startup smoke-test mode is implemented and wired into the build script. | Run it in the latest offline build and confirm Qt + bundled LibVLC startup. |
 | BLD-016 | UNVERIFIED | requirements.txt; .github/workflows/windows-build.yml; build_windows.ps1; KRAI_Setup.iss | requirements.txt; windows-build.yml; build_windows.ps1; KRAI_Setup.iss; make_assets.py | 210bdb5 | CI-BASE-49809011166: pytest command failed; build skipped | Нужна фактическая runtime-проверка. | Добавить воспроизводимый Windows 11 x64 acceptance test. |
 | BLD-017 | PARTIAL | requirements.txt; .github/workflows/windows-build.yml; build_windows.ps1; KRAI_Setup.iss | requirements.txt; windows-build.yml; build_windows.ps1; KRAI_Setup.iss; make_assets.py | 210bdb5 | CI-BASE-49809011166: pytest command failed; build skipped | Связанный код найден; работоспособность не доказана. | Закрыть оставшиеся критерии и добавить regression test. |
-| BLD-018 | MISSING | requirements.txt; .github/workflows/windows-build.yml; build_windows.ps1; KRAI_Setup.iss | requirements.txt; windows-build.yml; build_windows.ps1; KRAI_Setup.iss; make_assets.py | — | CI-BASE-49809011166: pytest command failed; build skipped | Реализация не найдена в исходной ветке baseline. | Добавить и проверить SHA-256 критических runtime архивов. |
+| BLD-018 | PARTIAL | build_windows.ps1 | Assert-DownloadedFile; Get-PublishedSha256; Download-File | follow-up after 556f1a1 | TST-BLD-018 pending Windows build #297 | Добавлены сверка SHA-256 для Python/VLC/VC++/Inno Setup, отказ от кеша с неверным хешем, проверка Authenticode для Microsoft VC++ runtime; источники хеша — Python pinned digest, VideoLAN .sha256, Microsoft-pinned VC runtime digest, Inno Setup .issig. | Проверить PowerShell execution на Windows runner, подтвердить официальные sidecar/хеши и успешно выполнить полный offline build. |
 | BLD-019 | BROKEN | requirements.txt; .github/workflows/windows-build.yml; build_windows.ps1; KRAI_Setup.iss | requirements.txt; windows-build.yml; build_windows.ps1; KRAI_Setup.iss; make_assets.py | 210bdb5 | CI-BASE-49809011166: pytest command failed; build skipped | Известное противоречие/блокировка; acceptance не выполнен. | Исправить CI/test prerequisites и повторить всю сборку. |
 | BLD-020 | PARTIAL | requirements.txt; .github/workflows/windows-build.yml; build_windows.ps1; KRAI_Setup.iss | requirements.txt; windows-build.yml; build_windows.ps1; KRAI_Setup.iss; make_assets.py | 210bdb5 | CI-BASE-49809011166: pytest command failed; build skipped | Связанный код найден; работоспособность не доказана. | Закрыть оставшиеся критерии и добавить regression test. |
 | OPS-001 | PARTIAL | KRAI_MASTER_SPECIFICATION.md; исходная история Git | см. KRAI_MASTER_SPECIFICATION.md | 210bdb5 | TST-OPS-* pending | Связанный код найден; работоспособность не доказана. | Закрыть оставшиеся критерии и добавить regression test. |
@@ -496,3 +496,12 @@ The detailed 286-ID matrix remains in this tracker. Existing snapshot counts are
 - Requirement accounting: AUD-058, AUD-059, AUD-061 remain PARTIAL/UNVERIFIED pending actual audio-path DSP evidence. No requirement promoted based on source-only changes.
 - Current historical baseline counts unchanged: DONE 0, PARTIAL 222, BROKEN 6, MISSING 41, UNVERIFIED 17 (286 total).
 - Remaining in this area: actual playback DSP verification on Windows, preset audibility, persisted settings restore, crossfade EQ behavior, and regression testing with real media.
+
+
+## Release branch validation note (2026-12-17)
+
+- Working release branch: `krai-release-20261216`; no changes to main.
+- `2d2e453` / Windows build run #293: pytest completed successfully; build step remained `in_progress` with no updated job timestamp after 15:57:48 UTC, logs returned BlobNotFound, no installer artifact. GitHub rejected rerun of the job because the run itself still reports running (HTTP 403). Do not count as a successful installer build.
+- Commit `e9483bae` split PR checks from the release pipeline and changed release concurrency to `cancel-in-progress: false`; build #295 and PR #1 then exposed a test fixture error (3 failed, 39 passed).
+- Commit `556f1a14` fixed the video rebind fake-owner bindings and disabled phase-only visualizer animation for video playback. Build #296 and PR #2 then reported 2 failed, 45 passed: the visualizer playback-state test owner omitted `save_current_progress`. This is a test-fixture failure, not a production traceback; fix is included in the next commit.
+- No EXE or GitHub Artifact has been verified for these commits. Keep all 286 requirement IDs; do not mark DONE/VERIFIED from static code or CI unit tests alone.
