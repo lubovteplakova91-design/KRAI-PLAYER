@@ -95,7 +95,7 @@ def test_windowed_transport_places_seek_bar_on_own_full_width_row():
     assert "transport_header.addLayout(mid, 2)" in source
     assert "tl.addLayout(transport_header)" in source
     assert "tl.addLayout(seek)" in source
-    assert "self.cur_time_lbl.setMinimumWidth(54)" in source
+    assert "self.cur_time_lbl.setMinimumWidth(68)" in source
     assert "self.tot_time_lbl.setMinimumWidth(54)" in source
     assert "self.seek_slider.setMinimumWidth(100)" in source
     assert "mid.addLayout(seek)" not in source
