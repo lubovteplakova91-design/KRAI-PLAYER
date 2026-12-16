@@ -2461,7 +2461,8 @@ class KraiMainWindow(QMainWindow):
         if same_suspended_item:
             return
 
-        self.save_current_progress()
+        if not media_info.get("is_online"):
+            self.save_current_progress()
         was_playing = self.engine.is_playing()
         self._tab_playback_state[tab] = {
             "file_path": path,
@@ -2482,7 +2483,9 @@ class KraiMainWindow(QMainWindow):
             return
 
         path = state.get("file_path", "")
-        if not path or not os.path.isfile(path):
+        media_info = dict(state.get("media_info") or {})
+        is_online = bool(media_info.get("is_online"))
+        if not path or (not is_online and not os.path.isfile(path)):
             self._tab_playback_state[tab] = None
             return
 
@@ -2505,7 +2508,7 @@ class KraiMainWindow(QMainWindow):
                 self.engine.pause()
             return
 
-        media_info = dict(state.get("media_info") or self.db.get_media_by_path(path) or {})
+        media_info = media_info or dict(self.db.get_media_by_path(path) or {})
         self._last_saved_pos = resume_ms
         if tab == "video":
             self.engine.set_video_output(int(self.video_surface.winId()))
@@ -2918,6 +2921,8 @@ class KraiMainWindow(QMainWindow):
             return
         position = self.engine.get_position_ms()
         duration = self.engine.get_duration_ms()
+        if (self.engine.current_media_info or {}).get("is_online"):
+            return
         if duration > 0 or position > 0:
             self.db.update_playback_progress(path, position, duration)
             self._last_saved_pos = position
@@ -3170,13 +3175,20 @@ class KraiMainWindow(QMainWindow):
         else:
             self.queue_index = (self.queue_index + 1) % len(self.play_queue)
         next_item = self.play_queue[self.queue_index]
-        self.play_media_item(next_item, queue=self.play_queue, prompt_resume=False)
+        if next_item.get("is_online"):
+            self.play_online_track(next_item, queue=self.play_queue)
+        else:
+            self.play_media_item(next_item, queue=self.play_queue, prompt_resume=False)
 
     def play_previous(self):
         if not self.play_queue:
             return
         self.queue_index = (self.queue_index - 1) % len(self.play_queue)
-        self.play_media_item(self.play_queue[self.queue_index], queue=self.play_queue, prompt_resume=False)
+        previous_item = self.play_queue[self.queue_index]
+        if previous_item.get("is_online"):
+            self.play_online_track(previous_item, queue=self.play_queue)
+        else:
+            self.play_media_item(previous_item, queue=self.play_queue, prompt_resume=False)
 
     def _handle_track_finished(self, event_path: str | None = None):
         """Advance once for a natural end, regardless of which VLC end signal arrived."""
@@ -4035,6 +4047,134 @@ class KraiMainWindow(QMainWindow):
         self.db.set_setting("eq_preamp", str(preamp))
         self.db.set_setting("eq_bands", json.dumps(bands))
         self.eq_preset_combo.setCurrentText("Custom")
+
+    def start_online_search(self):
+        query = self.online_search_input.text().strip()
+        if not query:
+            self.online_status_lbl.setText("Введите название трека или исполнителя.")
+            return
+        if self.online_worker is not None and self.online_worker.isRunning():
+            return
+        provider_key = self.online_provider_combo.currentData() or "all"
+        self.online_search_button.setEnabled(False)
+        self.online_status_lbl.setText("Ищем музыку в выбранных источниках…")
+        self.online_results_list.clear()
+        worker = OnlineSearchWorker(self.online_providers, provider_key, query, self)
+        worker.results_ready.connect(self._on_online_results_ready)
+        worker.finished.connect(self._on_online_search_finished)
+        self.online_worker = worker
+        worker.start()
+
+    def _on_online_results_ready(self, results: list, errors: list):
+        self.online_tracks = [track.as_dict() for track in results]
+        self.online_results_list.clear()
+        for track in self.online_tracks:
+            duration = format_ms(track.get("duration_ms", 0))
+            label = (
+                f"{track.get('title', 'Untitled')} — {track.get('artist', 'Unknown artist')} "
+                f"· {track.get('provider', '')} · {duration}"
+            )
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, track)
+            self.online_results_list.addItem(item)
+        messages = [f"Найдено: {len(self.online_tracks)}"]
+        if errors:
+            messages.append("Источники с ошибкой: " + "; ".join(errors))
+        if not self.online_tracks and not errors:
+            messages.append("Подходящих лицензированных потоков не найдено.")
+        self.online_status_lbl.setText("\n".join(messages))
+
+    def _on_online_search_finished(self):
+        self.online_search_button.setEnabled(True)
+        self.online_worker = None
+
+    def _selected_online_track(self) -> dict | None:
+        item = self.online_results_list.currentItem()
+        return item.data(Qt.UserRole) if item is not None else None
+
+    @staticmethod
+    def _online_queue_item(track: dict) -> dict:
+        item = dict(track)
+        item["file_path"] = str(item.get("stream_url") or item.get("file_path") or "")
+        item["media_type"] = "audio"
+        item["is_online"] = True
+        item["title"] = str(item.get("title") or "Untitled")
+        item["artist"] = str(item.get("artist") or "Unknown artist")
+        item["duration_ms"] = max(0, int(item.get("duration_ms", 0) or 0))
+        return item
+
+    def play_selected_online_track(self):
+        track = self._selected_online_track()
+        if not track:
+            return
+        self.play_online_track(track, queue=self.online_tracks)
+
+    def queue_selected_online_track(self):
+        track = self._selected_online_track()
+        if track:
+            self.add_online_track_to_queue(track)
+
+    def add_online_track_to_queue(self, track: dict):
+        item = self._online_queue_item(track)
+        if not item["file_path"]:
+            NeonToast(self, "У источника отсутствует stream URL", is_error=True)
+            return
+        duplicate = any(
+            queued.get("is_online")
+            and queued.get("provider") == item.get("provider")
+            and queued.get("track_id") == item.get("track_id")
+            for queued in self.play_queue
+        )
+        if duplicate:
+            NeonToast(self, "Этот онлайн-трек уже есть в очереди")
+            return
+        if not self.engine.current_path and not self.play_queue:
+            self.play_online_track(item, queue=[item])
+            return
+        self.play_queue.append(item)
+        NeonToast(self, "Онлайн-трек добавлен в общую очередь")
+
+    def play_online_track(self, track: dict, queue: list[dict] | None = None):
+        item = self._online_queue_item(track)
+        if not item["file_path"]:
+            NeonToast(self, "У источника отсутствует stream URL", is_error=True)
+            return
+        if queue is not None:
+            self.play_queue = [self._online_queue_item(entry) for entry in queue]
+        elif not self.play_queue:
+            self.play_queue = [item]
+        self.queue_index = next(
+            (
+                index for index, queued in enumerate(self.play_queue)
+                if queued.get("is_online")
+                and queued.get("provider") == item.get("provider")
+                and queued.get("track_id") == item.get("track_id")
+            ),
+            -1,
+        )
+        if self.queue_index < 0:
+            self.play_queue.append(item)
+            self.queue_index = len(self.play_queue) - 1
+
+        self.switch_page("online", restore_playback=False)
+        self._tab_playback_state["music"] = None
+        self._last_saved_pos = 0
+        self._last_auto_advanced_path = None
+        crossfade_started = False
+        if (
+            self.db.get_setting("crossfade_enabled", "0") == "1"
+            and self.engine.current_media_info.get("media_type") == "audio"
+        ):
+            crossfade_started = self.engine.crossfade_to(
+                item["file_path"],
+                item,
+                resume_ms=0,
+                duration_ms=int(self.db.get_setting("crossfade_duration", "4")) * 1000,
+                profile=self.db.get_setting("crossfade_profile", "standard"),
+            )
+        self._crossfade_starting = bool(crossfade_started)
+        if not crossfade_started:
+            self.engine.load_and_play(item["file_path"], item, resume_ms=0)
 
     def dialog_open_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Открыть медиафайлы", "", "Медиафайлы (*.*)")
