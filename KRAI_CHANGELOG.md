@@ -113,3 +113,12 @@ No accepted Windows 11 x64 KRAI PLAYER release or offline installer is recorded 
 - Added automated structural tests for EQ preset definitions and first-run volume defaults. Latest CI is pending; no DSP listening test is claimed.
 - Replaced root module duplicates with compatibility re-export wrappers to the canonical package.
 - Added `--smoke-test` mode and integrated a frozen EXE startup test into `build_windows.ps1`. It validates process startup and LibVLC player creation, not audible playback.
+
+
+## 2026-12-16 — Visualizer capture lifecycle and title overlay
+
+- Reworked WASAPI loopback lifecycle so pause/stop/mute request recorder shutdown rather than continuing to read blocks and merely decaying bars.
+- Resume/unmute starts a new worker after the previous recorder exits; engine release uses the same bounded stop path.
+- Added mocked tests for recorder context closure and engine stop paths.
+- Changed fullscreen visualizer overlay to title-only, small, top-right, no artist, no card; long text wraps. Added offscreen layout test.
+- Runtime capture quality, actual system loopback devices, and FPS remain unverified.
