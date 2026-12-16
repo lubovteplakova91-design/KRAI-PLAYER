@@ -7,7 +7,7 @@ Working branch: `repair-audio-core` (the original `KRAI-PLAYER` branch is not mo
 - Restored the package layout required by `main.py`: `krai_player/core` and `krai_player/ui`.
 - Added regression tests for application imports, database playlist safety, audio extension classification, EQ preset coverage, Windows volume wrapper behavior, visualizer renderers, and the compact player.
 - Added all 13 named EQ presets and a persisted 10-band preamp control.
-- Added N/P, Ctrl+M, Ctrl+O shortcuts and Windows WM_APPCOMMAND Play/Pause, Next, Previous, Stop handling.
+- Added editable/persisted N/P, Ctrl+M, Ctrl+O shortcuts and Windows WM_APPCOMMAND Play/Pause, Next, Previous, Stop handling.
 - Changed keyboard volume increments to 2%; changed the fallback startup volume default to 50%.
 - Added Windows endpoint mute read/write and polling so system mute is reflected by the player.
 - Added elapsed/remaining time toggle, persisted between launches and available in the compact player.
@@ -17,6 +17,8 @@ Working branch: `repair-audio-core` (the original `KRAI-PLAYER` branch is not mo
 - Extended audio file recognition and file-picker filters; added embedded cover extraction for Vorbis/Opus and APE/WMA tags, with embedded art preferred over sidecars.
 - Preserved the 62x62 cover icon and 84px playlist row sizing already present in the old UI.
 - Added an offline installer build path, VLC SHA-256 verification, pip bootstrap and a frozen-EXE startup smoke-test mode.
+- Added an Internet Archive online-music tab. Search results are filtered to CC BY / CC BY-SA / Public Domain / CC0 licenses and streamed by URL through the shared LibVLC engine; no music files are downloaded.
+- Added an editable hotkey panel with duplicate/reserved-combination validation and native key routing when the VLC video HWND has focus.
 
 ## Existing functionality found in the old code
 
@@ -24,9 +26,8 @@ Working branch: `repair-audio-core` (the original `KRAI-PLAYER` branch is not mo
 
 ## Not implemented yet
 
-- Online music search/streaming providers using a documented legal-license filter and the shared LibVLC engine.
-- Editable hotkey mapping UI and persisted custom bindings.
 - A separate global interface-transparency control (the existing opacity control only applies to Mini Player).
+- Additional online providers such as Jamendo, SoundCloud and Audius; Internet Archive is the first integrated source.
 
 ## Not yet proven by runtime tests
 
