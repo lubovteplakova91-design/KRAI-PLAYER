@@ -91,6 +91,11 @@ def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
                 "license": "cc-by", "user": {"username": "Artist"},
                 "artwork_url": "", "permalink_url": "https://soundcloud.com/artist/allowed",
             }]
+        if "/streams" in url:
+            return {
+                "hls_mp3_128_url": "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/mp3/",
+                "hls_aac_160_url": "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/aac/",
+            }
         raise AssertionError(url)
 
     resolved = []
@@ -107,7 +112,7 @@ def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
     assert results[0].duration_ms == 90_000
     assert results[0].stream_url == "https://stream.example/audio"
     assert resolved == [(
-        "https://api.soundcloud.com/tracks/soundcloud:tracks:1/stream",
+        "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/mp3/",
         {"Authorization": "OAuth token", "Accept": "application/json; charset=utf-8"},
     )]
 
