@@ -46,9 +46,12 @@ def test_video_surface_win_id_change_schedules_libvlc_rebind(monkeypatch):
 
     surface.event(QEvent(QEvent.Type.WinIdChange))
 
-    assert len(scheduled) == 1
-    assert scheduled[0][0] == 0
-    scheduled[0][1]()
+    assert scheduled
+    assert all(delay == 0 for delay, _callback in scheduled)
+    # Native-window creation may emit WinIdChange more than once. Every event
+    # must schedule a rebind; the production generation guard makes the latest
+    # scheduled request authoritative.
+    scheduled[-1][1]()
     assert calls == ["rebind"]
     surface.close()
     app.processEvents()
