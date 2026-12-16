@@ -1,0 +1,71 @@
+from threading import Barrier
+
+from krai_player.ui.online_worker import OnlineSearchWorker
+
+
+class Provider:
+    def __init__(self, name, barrier, result=None, error=None):
+        self.name = name
+        self.barrier = barrier
+        self.result = result
+        self.error = error
+
+    def search(self, query, limit=10):
+        assert query == "test query"
+        assert limit == 10
+        self.barrier.wait(timeout=3)
+        if self.error:
+            raise RuntimeError(self.error)
+        return [self.result]
+
+
+def test_all_online_providers_are_queried_concurrently_and_keep_order():
+    barrier = Barrier(3)
+    providers = {
+        "first": Provider("first", barrier, result="first-result"),
+        "second": Provider("second", barrier, result="second-result"),
+        "third": Provider("third", barrier, result="third-result"),
+    }
+    worker = OnlineSearchWorker(providers, "all", "test query")
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+
+    worker.run()
+
+    assert emitted == [(
+        ["first-result", "second-result", "third-result"],
+        [],
+    )]
+
+
+def test_online_worker_reports_provider_errors_without_losing_other_results():
+    barrier = Barrier(2)
+    providers = {
+        "healthy": Provider("healthy", barrier, result="track"),
+        "unavailable": Provider("unavailable", barrier, error="API unavailable"),
+    }
+    worker = OnlineSearchWorker(providers, "all", "test query")
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+
+    worker.run()
+
+    assert emitted == [(["track"], ["unavailable: API unavailable"])]
+
+
+def test_online_worker_can_query_a_single_selected_provider():
+    class SingleProvider:
+        def search(self, query, limit=10):
+            return [(query, limit)]
+
+    worker = OnlineSearchWorker(
+        {"one": SingleProvider(), "other": object()},
+        "one",
+        "solo",
+    )
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+
+    worker.run()
+
+    assert emitted == [([("solo", 10)], [])]
