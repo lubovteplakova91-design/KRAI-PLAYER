@@ -117,9 +117,12 @@ class InternetArchiveProvider:
             identifier = str(doc.get("identifier") or "").strip()
             if not identifier:
                 continue
-            metadata = _json_request(
-                "https://archive.org/metadata/" + quote(identifier, safe="")
-            )
+            try:
+                metadata = _json_request(
+                    "https://archive.org/metadata/" + quote(identifier, safe="")
+                )
+            except OnlineProviderError:
+                continue
             meta = metadata.get("metadata", {}) if isinstance(metadata, dict) else {}
             license_url = str(meta.get("licenseurl") or doc.get("licenseurl") or "")
             if not _allowed_cc_license(license_url):
@@ -230,7 +233,7 @@ class AudiusProvider:
         tracks = data.get("data", []) if isinstance(data, dict) else []
         results = []
         for item in tracks:
-            license_code = str(item.get("license") or "").strip().lower()
+            license_code = str(item.get("license") or "").strip().lower().replace("_", "-").replace(" ", "-")
             license_map = {
                 "cc-by": "https://creativecommons.org/licenses/by/4.0/",
                 "cc-by-sa": "https://creativecommons.org/licenses/by-sa/4.0/",
@@ -315,7 +318,7 @@ class SoundCloudProvider:
         for item in data if isinstance(data, list) else []:
             if item.get("access") != "playable" or not item.get("streamable", False):
                 continue
-            license_value = str(item.get("license") or "").lower()
+            license_value = str(item.get("license") or "").strip().lower().replace("_", "-").replace(" ", "-")
             license_map = {
                 "cc-by": "https://creativecommons.org/licenses/by/4.0/",
                 "cc-by-sa": "https://creativecommons.org/licenses/by-sa/4.0/",
