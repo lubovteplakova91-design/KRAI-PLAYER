@@ -266,6 +266,11 @@ def _set_fullscreen_video_layout_stretch(layout, surface, lists_layout, fullscre
     return saved
 
 
+def _music_splitter_orientation(available_width: int):
+    """Use columns on roomy windows and stacked, scrollable panels when narrow."""
+    return Qt.Vertical if int(available_width) < 900 else Qt.Horizontal
+
+
 def _natural_sort_key(value: str):
     """Sort episode names naturally (S01E2 before S01E10)."""
     parts = re.split(r"(\d+)", str(value).casefold())
@@ -1196,7 +1201,7 @@ class KraiMainWindow(QMainWindow):
         # Keep both the equalizer and playlist usable: switch to a vertical,
         # scrollable composition before the two columns become cramped.
         available_width = max(0, pages.width())
-        orientation = Qt.Vertical if available_width < 900 else Qt.Horizontal
+        orientation = _music_splitter_orientation(available_width)
         if splitter.orientation() != orientation:
             splitter.setOrientation(orientation)
             if orientation == Qt.Vertical:
@@ -1420,9 +1425,17 @@ class KraiMainWindow(QMainWindow):
 
         tools = QFrame()
         tools.setProperty("class", "GlassPanel")
-        tl = QHBoxLayout(tools)
+        tl = QVBoxLayout(tools)
+        tl.setContentsMargins(10, 7, 10, 7)
+        tl.setSpacing(6)
+        video_meta_row = QHBoxLayout()
         self.video_meta_lbl = QLabel("Видео не выбрано")
-        tl.addWidget(self.video_meta_lbl, 1)
+        self.video_meta_lbl.setWordWrap(True)
+        self.video_meta_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        video_meta_row.addWidget(self.video_meta_lbl, 1)
+        tl.addLayout(video_meta_row)
+        video_options_row = QHBoxLayout()
+        video_options_row.setSpacing(8)
         self.audio_track_combo = QComboBox()
         self.audio_track_combo.currentIndexChanged.connect(
             lambda: self.engine.set_audio_track(
@@ -1430,8 +1443,9 @@ class KraiMainWindow(QMainWindow):
                 else int(self.audio_track_combo.currentData())
             )
         )
-        tl.addWidget(QLabel("Аудио:"))
-        tl.addWidget(self.audio_track_combo)
+        video_options_row.addWidget(QLabel("Аудио:"))
+        self.audio_track_combo.setMinimumWidth(70)
+        video_options_row.addWidget(self.audio_track_combo, 1)
 
         self.sub_track_combo = QComboBox()
         self.sub_track_combo.currentIndexChanged.connect(
@@ -1440,26 +1454,28 @@ class KraiMainWindow(QMainWindow):
                 else int(self.sub_track_combo.currentData())
             )
         )
-        tl.addWidget(QLabel("Субтитры:"))
-        tl.addWidget(self.sub_track_combo)
+        video_options_row.addWidget(QLabel("Субтитры:"))
+        self.sub_track_combo.setMinimumWidth(70)
+        video_options_row.addWidget(self.sub_track_combo, 1)
 
         sub_btn = QPushButton("Файл SRT/ASS")
         sub_btn.setProperty("class", "NeonSecondary")
         sub_btn.clicked.connect(self.dialog_load_subtitle)
-        tl.addWidget(sub_btn)
+        video_options_row.addWidget(sub_btn)
 
         self.rate_combo = QComboBox()
         for r in ("0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x"):
             self.rate_combo.addItem(r, float(r.rstrip("x")))
         self.rate_combo.setCurrentText("1.0x")
         self.rate_combo.currentIndexChanged.connect(lambda: self.engine.set_rate(float(self.rate_combo.currentData() or 1.0)))
-        tl.addWidget(QLabel("Скорость:"))
-        tl.addWidget(self.rate_combo)
+        video_options_row.addWidget(QLabel("Скорость:"))
+        video_options_row.addWidget(self.rate_combo)
 
         fs_btn = QPushButton("⛶ Полный экран")
         fs_btn.setProperty("class", "NeonPrimary")
         fs_btn.clicked.connect(self.toggle_fullscreen)
-        tl.addWidget(fs_btn)
+        video_options_row.addWidget(fs_btn)
+        tl.addLayout(video_options_row)
         self._video_tools_panel = tools
         lay.addWidget(tools)
 
@@ -1953,8 +1969,12 @@ class KraiMainWindow(QMainWindow):
         return page
 
     def _build_settings_page(self) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
+        page = QScrollArea()
+        page.setObjectName("SettingsScrollArea")
+        page.setWidgetResizable(True)
+        page.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        lay = QVBoxLayout(content)
         panel = QFrame()
         panel.setProperty("class", "GlassPanel")
         pl = QVBoxLayout(panel)
@@ -2187,6 +2207,7 @@ class KraiMainWindow(QMainWindow):
         pl.addLayout(developer_row)
 
         lay.addWidget(panel)
+        page.setWidget(content)
         return page
 
     def _build_transport_bar(self, parent_layout: QVBoxLayout):
