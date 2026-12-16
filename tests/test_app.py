@@ -5,7 +5,8 @@ from krai_player.core.database import MediaDatabase
 from krai_player.core.engine import EQ_FREQUENCIES, EQ_PRESETS, KraiPlaybackEngine
 from krai_player.core.audio_visualizer import AudioSpectrumWorker
 from krai_player.core.metadata import AUDIO_EXTENSIONS, classify_file
-from krai_player.ui.main_window import KraiMainWindow, MiniPlayerWindow
+from krai_player.ui.main_window import KraiMainWindow, MiniPlayerWindow, WindowsMasterVolume
+from krai_player.ui.theme import PALETTE_OPTIONS
 from krai_player.ui.widgets import NeonVisualizerWidget
 
 
@@ -84,3 +85,33 @@ def test_wasapi_worker_is_interrupted_when_playback_pauses():
     worker = AudioSpectrumWorker()
     worker.set_active(False)
     assert worker.isInterruptionRequested()
+
+
+def test_windows_master_volume_wrapper_clamps_and_reads_endpoint_state():
+    class FakeEndpoint:
+        scalar = 0.42
+        muted = False
+
+        def GetMasterVolumeLevelScalar(self):
+            return self.scalar
+
+        def SetMasterVolumeLevelScalar(self, value, _context):
+            self.scalar = value
+
+        def GetMute(self):
+            return self.muted
+
+        def SetMute(self, value, _context):
+            self.muted = bool(value)
+
+    volume = WindowsMasterVolume.__new__(WindowsMasterVolume)
+    volume._endpoint = FakeEndpoint()
+    assert volume.get_percent() == 42
+    assert volume.set_percent(105) == 100
+    assert volume.get_percent() == 100
+    assert volume.set_muted(True) is True
+    assert volume.get_muted() is True
+
+
+def test_ten_color_palettes_are_available():
+    assert len(PALETTE_OPTIONS) == 10
