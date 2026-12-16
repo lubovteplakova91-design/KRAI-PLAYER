@@ -119,7 +119,7 @@ try {
             20000000 `
             "https://download.videolan.org/pub/videolan/vlc/$VlcVersion/win64/vlc-$VlcVersion-win64.zip"
 
-        $expectedVlcSha256 = "899044c126b2a3a46dc26ad9a268037417a57fdcdb423f7215b448ee668708f8"
+        $expectedVlcSha256 = "a0b7ec02b50adf6417eed014fb8df50af39690505a4225b85b3dc2ed17d14843"
         $actualVlcSha256 = (Get-FileHash -LiteralPath $vlcZip -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actualVlcSha256 -ne $expectedVlcSha256) {
             throw "VLC archive SHA-256 mismatch. Expected $expectedVlcSha256, received $actualVlcSha256."
