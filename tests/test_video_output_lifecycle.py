@@ -130,7 +130,7 @@ def test_old_video_rebind_callbacks_are_ignored_after_new_schedule(monkeypatch):
 
     for _delay, callback in new_callbacks:
         callback()
-    assert bound == [4242] * 5
+    assert bound == [4242]
 
 
 def test_video_rebind_callback_rejects_replaced_media_without_new_schedule(monkeypatch):
