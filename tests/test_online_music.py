@@ -84,25 +84,32 @@ def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
     def fake_request(url, headers=None, data=None, timeout=12):
         if "oauth/token" in url:
             return {"access_token": "token", "expires_in": 3600}
-        if url.endswith("/tracks?") or "/tracks?" in url:
+        if "/tracks?" in url:
             return [{
-                "urn": "soundcloud:tracks:1", "title": "Allowed",
+                "id": 1, "urn": "soundcloud:tracks:1", "title": "Allowed",
                 "duration": 90_000, "access": "playable", "streamable": True,
                 "license": "cc-by", "user": {"username": "Artist"},
                 "artwork_url": "", "permalink_url": "https://soundcloud.com/artist/allowed",
             }]
-        if "/streams" in url:
-            return {"transcodings": [
-                {"url": "https://stream.example/audio", "format": {"protocol": "progressive"}}
-            ]}
         raise AssertionError(url)
 
+    resolved = []
+
+    def fake_resolve(url, headers=None, timeout=12):
+        resolved.append((url, dict(headers or {})))
+        return "https://stream.example/audio"
+
     monkeypatch.setattr(online, "_json_request", fake_request)
+    monkeypatch.setattr(online, "_resolve_redirect_url", fake_resolve)
     results = provider.search("test")
     assert len(results) == 1
-    assert results[0].track_id == "soundcloud:tracks:1"
+    assert results[0].track_id == "1"
     assert results[0].duration_ms == 90_000
     assert results[0].stream_url == "https://stream.example/audio"
+    assert resolved == [(
+        "https://api.soundcloud.com/tracks/1/stream",
+        {"Authorization": "OAuth token", "Accept": "application/json; charset=utf-8"},
+    )]
 
 
 def test_soundcloud_requires_registered_application_credentials():
