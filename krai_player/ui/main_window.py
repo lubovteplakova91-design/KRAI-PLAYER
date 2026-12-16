@@ -4235,9 +4235,12 @@ class KraiMainWindow(QMainWindow):
         name = data[5:]
         self.eq_user_presets.pop(name, None)
         self.db.set_setting("eq_user_presets", json.dumps(self.eq_user_presets, ensure_ascii=False))
+        self.eq_preset_combo.blockSignals(True)
         self.eq_preset_combo.removeItem(self.eq_preset_combo.currentIndex())
         custom_index = self.eq_preset_combo.findData("custom")
         self.eq_preset_combo.setCurrentIndex(custom_index)
+        self.eq_preset_combo.blockSignals(False)
+        self.db.set_setting("eq_preset", "Custom")
         self.delete_eq_btn.setEnabled(False)
 
     def on_eq_preamp_changed(self, value: int):
