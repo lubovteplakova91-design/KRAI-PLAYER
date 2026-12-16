@@ -46,6 +46,12 @@ def test_window_waits_for_online_and_scan_workers_before_close():
         setEnabled=lambda value: enabled.append(bool(value)),
         close=lambda: close_calls.append(True),
     )
+    owner._active_background_workers = (
+        lambda: KraiMainWindow._active_background_workers(owner)
+    )
+    owner._finish_close_after_workers = (
+        lambda: KraiMainWindow._finish_close_after_workers(owner)
+    )
 
     assert KraiMainWindow._request_background_worker_shutdown(owner) is True
     assert owner._shutdown_requested is True
@@ -69,6 +75,9 @@ def test_window_does_not_enter_shutdown_when_no_worker_is_running():
         online_worker=None,
         scanner=None,
         _shutdown_requested=False,
+    )
+    owner._active_background_workers = (
+        lambda: KraiMainWindow._active_background_workers(owner)
     )
 
     assert KraiMainWindow._request_background_worker_shutdown(owner) is False
