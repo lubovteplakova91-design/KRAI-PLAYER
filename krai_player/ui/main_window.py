@@ -343,6 +343,9 @@ class VideoSurface(QWidget):
             QTimer.singleShot(0, callback)
 
     def hideEvent(self, event):
+        # A pending single-click timer belongs to the old visible interaction;
+        # never let it pause playback after the Video page has been hidden.
+        self._click_timer.stop()
         # Do not call winId() while hidden: that could create a native HWND
         # solely for diagnostics. internalWinId() observes the existing one.
         try:
@@ -3063,7 +3066,7 @@ class KraiMainWindow(QMainWindow):
             return False
 
     def _on_video_surface_native_handle_changed(self):
-        """Rebind only after Qt reports that the native surface HWND changed."""
+        """Rebind after Qt shows the surface or changes its native HWND."""
         if getattr(self, "_shutdown_requested", False):
             return
         if self._is_fullscreen:
