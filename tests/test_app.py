@@ -18,3 +18,13 @@ def test_audio_and_video_extensions_are_classified_separately():
     assert classify_file("track.mp3") == "audio"
     assert classify_file("movie.mkv") == "video"
     assert classify_file("document.txt") is None
+
+
+def test_legacy_root_imports_forward_to_canonical_package():
+    import main_window
+    import engine
+    import database
+
+    assert main_window.KraiMainWindow is KraiMainWindow
+    assert engine.KraiPlaybackEngine.__module__ == "krai_player.core.engine"
+    assert database.MediaDatabase.__module__ == "krai_player.core.database"
