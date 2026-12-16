@@ -816,6 +816,9 @@ class KraiMainWindow(QMainWindow):
         self._tab_playback_state: dict[str, dict | None] = {"video": None, "music": None}
         self._current_page_key = "video"
         self._crossfade_starting = False
+        self._ab_repeat_a_ms = None
+        self._ab_repeat_b_ms = None
+        self._ab_repeat_seek_in_progress = False
 
         self.setWindowTitle("KRAI PLAYER — Premium Silver")
         self.resize(1380, 860)
@@ -3185,6 +3188,20 @@ class KraiMainWindow(QMainWindow):
         remaining_text = f"−{format_ms(max(0, dur_ms - cur_ms))}" if dur_ms > 0 else "−00:00"
         self.cur_time_lbl.setText(format_track_position(cur_ms, dur_ms, self._show_remaining_time))
         self.tot_time_lbl.setText(format_ms(dur_ms) if dur_ms > 0 else "00:00")
+        if (
+            self._ab_repeat_a_ms is not None
+            and self._ab_repeat_b_ms is not None
+            and cur_ms >= self._ab_repeat_b_ms
+            and not self._ab_repeat_seek_in_progress
+        ):
+            self._ab_repeat_seek_in_progress = True
+            self.engine.seek_ms(self._ab_repeat_a_ms)
+        elif (
+            self._ab_repeat_seek_in_progress
+            and self._ab_repeat_b_ms is not None
+            and cur_ms < self._ab_repeat_b_ms - 500
+        ):
+            self._ab_repeat_seek_in_progress = False
         if getattr(self, "fullscreen_cur_time_lbl", None):
             self.fullscreen_cur_time_lbl.setText(format_ms(cur_ms))
             self.fullscreen_tot_time_lbl.setText(remaining_text)
@@ -3224,6 +3241,7 @@ class KraiMainWindow(QMainWindow):
         self.now_sub_lbl.setText(info.get("artist", ""))
         self.video_meta_lbl.setText(f"🎬 {info.get('title', '')} {info.get('resolution', '')}")
         initial_duration = int(info.get("duration_ms", 0) or 0)
+        self.clear_ab_repeat()
         self.cur_time_lbl.setText(format_track_position(0, initial_duration, self._show_remaining_time))
         is_video = info.get("media_type") == "video"
         if is_video and getattr(self, "_current_page_key", "") == "video":
@@ -3456,10 +3474,100 @@ class KraiMainWindow(QMainWindow):
             action.setChecked(abs(self.engine.get_rate() - rate) < 0.01)
             action.triggered.connect(lambda checked=False, value=rate: self.engine.set_rate(value))
 
+        video_tools = menu.addMenu("Инструменты видео")
+        ab_menu = video_tools.addMenu("Повтор фрагмента A–B")
+        set_a = ab_menu.addAction("Установить точку A")
+        set_a.triggered.connect(self.set_ab_repeat_a)
+        set_b = ab_menu.addAction("Установить точку B")
+        set_b.triggered.connect(self.set_ab_repeat_b)
+        clear_ab = ab_menu.addAction("Сбросить A–B")
+        clear_ab.triggered.connect(self.clear_ab_repeat)
+
+        frame_step = video_tools.addAction("Следующий кадр (пауза)")
+        frame_step.triggered.connect(self.engine.video_next_frame)
+        snapshot = video_tools.addAction("Сохранить снимок кадра…")
+        snapshot.triggered.connect(self.save_video_snapshot)
+
+        aspect_menu = video_tools.addMenu("Соотношение сторон")
+        for label, aspect in (
+            ("По умолчанию", None), ("16:9", "16:9"), ("4:3", "4:3"),
+            ("1:1", "1:1"), ("2.35:1", "2.35:1"),
+        ):
+            action = aspect_menu.addAction(label)
+            action.triggered.connect(
+                lambda checked=False, value=aspect: self.engine.set_video_aspect_ratio(value)
+            )
+
+        zoom_menu = video_tools.addMenu("Масштаб")
+        for scale in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0):
+            action = zoom_menu.addAction(f"{scale:g}x")
+            action.triggered.connect(
+                lambda checked=False, value=scale: self.engine.set_video_scale(value)
+            )
+
+        image_menu = video_tools.addMenu("Изображение")
+        for key, label, maximum in (
+            ("brightness", "Яркость", 2.0),
+            ("contrast", "Контрастность", 2.0),
+            ("saturation", "Насыщенность", 3.0),
+        ):
+            action = image_menu.addAction(label + "…")
+            action.triggered.connect(
+                lambda checked=False, k=key, title=label, high=maximum:
+                    self.prompt_video_adjustment(k, title, high)
+            )
+
         menu.addSeparator()
         fullscreen = menu.addAction("Выйти из полного экрана" if self._is_fullscreen else "На весь экран")
         fullscreen.triggered.connect(self.toggle_fullscreen)
         menu.exec(global_pos)
+
+    def set_ab_repeat_a(self):
+        if (self.engine.current_media_info or {}).get("media_type") != "video":
+            return
+        self._ab_repeat_a_ms = self.engine.get_position_ms()
+        self._ab_repeat_b_ms = None
+        self._ab_repeat_seek_in_progress = False
+        NeonToast(self, f"Точка A: {format_ms(self._ab_repeat_a_ms)}")
+
+    def set_ab_repeat_b(self):
+        if (self.engine.current_media_info or {}).get("media_type") != "video":
+            return
+        if self._ab_repeat_a_ms is None:
+            QMessageBox.information(self, "Повтор A–B", "Сначала установите точку A.")
+            return
+        position = self.engine.get_position_ms()
+        if position <= self._ab_repeat_a_ms:
+            QMessageBox.warning(self, "Повтор A–B", "Точка B должна быть позже точки A.")
+            return
+        self._ab_repeat_b_ms = position
+        self._ab_repeat_seek_in_progress = False
+        NeonToast(self, f"Повтор A–B: {format_ms(self._ab_repeat_a_ms)} — {format_ms(position)}")
+
+    def clear_ab_repeat(self):
+        self._ab_repeat_a_ms = None
+        self._ab_repeat_b_ms = None
+        self._ab_repeat_seek_in_progress = False
+        NeonToast(self, "Повтор A–B выключен")
+
+    def save_video_snapshot(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить снимок кадра", "KRAI_snapshot.png", "PNG (*.png)"
+        )
+        if not path:
+            return
+        if self.engine.video_take_snapshot(path):
+            NeonToast(self, "Снимок кадра сохранён")
+        else:
+            NeonToast(self, "Не удалось сохранить снимок кадра", is_error=True)
+
+    def prompt_video_adjustment(self, key: str, title: str, maximum: float):
+        value, accepted = QInputDialog.getDouble(
+            self, title, f"{title} (0.0–{maximum:.1f}):",
+            1.0, 0.0, maximum, 2
+        )
+        if accepted and not self.engine.set_video_adjustment(key, value):
+            NeonToast(self, f"Не удалось изменить: {title}", is_error=True)
 
     def dialog_load_subtitle(self):
         path, _ = QFileDialog.getOpenFileName(self, "Субтитры", "", "Субтитры (*.srt *.ass *.ssa *.sub *.vtt)")
