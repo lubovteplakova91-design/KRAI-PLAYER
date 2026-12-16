@@ -3313,7 +3313,22 @@ class KraiMainWindow(QMainWindow):
             online_info = dict(item)
             online_info["media_type"] = "audio"
             online_info["is_online"] = True
-            self.engine.load_and_play(target_path, online_info, 0)
+            crossfade_started = False
+            if (
+                self.db.get_setting("crossfade_enabled", "0") == "1"
+                and (self.engine.current_media_info or {}).get("media_type") == "audio"
+            ):
+                crossfade_seconds = int(self.db.get_setting("crossfade_duration", "4"))
+                crossfade_started = self.engine.crossfade_to(
+                    target_path,
+                    online_info,
+                    resume_ms=0,
+                    duration_ms=crossfade_seconds * 1000,
+                    profile=self.db.get_setting("crossfade_profile", "standard"),
+                )
+            self._crossfade_starting = bool(crossfade_started)
+            if not crossfade_started:
+                self.engine.load_and_play(target_path, online_info, 0)
             return
 
         if self.engine.current_path:
