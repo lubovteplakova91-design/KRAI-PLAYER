@@ -81,7 +81,7 @@ def test_remote_url_normalization_preserves_http_url_on_windows(monkeypatch):
     url = "https://cdn.example.test/audio/track.mp3?token=a%2Fb"
 
     assert _normalize_media_path(url) == url
-    assert _normalize_media_path(r"C:\\Music\\Live\\..\\track.mp3") == r"C:\\Music\\track.mp3"
+    assert _normalize_media_path(r"C:\Music\Live\..\track.mp3") == r"C:\Music\track.mp3"
 
 
 def test_crossfade_stores_exact_remote_url_for_handoff():
