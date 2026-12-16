@@ -13,6 +13,15 @@ from .constants import DEFAULT_VOLUME
 logger = logging.getLogger(__name__)
 
 
+def _normalize_media_path(file_path: str) -> str:
+    """Normalize local filesystem paths without corrupting remote media URLs."""
+    value = str(file_path or "")
+    parsed = urlparse(value)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return value
+    return os.path.normpath(value)
+
+
 def setup_vlc_environment() -> str | None:
     """Locate bundled LibVLC runtime on Windows (PyInstaller frozen or local directory)."""
     candidates = []
@@ -415,7 +424,7 @@ class KraiPlaybackEngine(QObject):
             return False
 
         self._crossfade_player = incoming
-        self._crossfade_target_path = os.path.normpath(file_path)
+        self._crossfade_target_path = _normalize_media_path(file_path)
         self._crossfade_target_info = media_info or {
             "file_path": self._crossfade_target_path,
             "title": Path(file_path).stem,
