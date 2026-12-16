@@ -1001,24 +1001,33 @@ class KraiPlaybackEngine(QObject):
         return ok
 
     # --- Real 10-band Hardware/DSP Equalizer via LibVLC ---
-    def set_equalizer(self, preamp: float, bands: list[float]):
+    def set_equalizer(self, preamp: float, bands: list[float]) -> bool:
         self._eq_preamp = max(-20.0, min(20.0, float(preamp)))
         padded = (list(bands) + [0.0] * 10)[:10]
         self._eq_bands = [max(-20.0, min(20.0, float(b))) for b in padded]
-        self._apply_equalizer()
+        return self._apply_equalizer()
 
-    def _apply_equalizer(self):
+    def _apply_equalizer(self) -> bool:
+        """Apply DSP settings and report failures instead of silently ignoring them."""
         if self.vlc is None or self.player is None or self.equalizer is None:
-            return
+            return False
         try:
             self.vlc.libvlc_audio_equalizer_set_preamp(self.equalizer, self._eq_preamp)
             for idx, gain in enumerate(self._eq_bands):
                 self.vlc.libvlc_audio_equalizer_set_amp_at_index(self.equalizer, gain, idx)
-            self.player.set_equalizer(self.equalizer)
+            result = self.player.set_equalizer(self.equalizer)
+            if result not in (None, 0):
+                raise RuntimeError(f"LibVLC rejected equalizer settings (code {result}).")
             if self._crossfade_player is not None:
-                self._crossfade_player.set_equalizer(self.equalizer)
-        except Exception:
-            pass
+                result = self._crossfade_player.set_equalizer(self.equalizer)
+                if result not in (None, 0):
+                    raise RuntimeError(
+                        f"LibVLC rejected equalizer settings for crossfade (code {result})."
+                    )
+            return True
+        except Exception as exc:
+            self.error_occurred.emit(f"Не удалось применить эквалайзер LibVLC: {exc}")
+            return False
 
     def _get_media_duration_fallback(self) -> int:
         """Return a known duration when LibVLC has not populated get_length yet."""
