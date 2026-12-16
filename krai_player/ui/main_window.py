@@ -313,7 +313,7 @@ class VideoSurface(QWidget):
     def __init__(
         self, double_click_callback, context_menu_callback=None,
         pause_callback=None, volume_callback=None, parent=None,
-        native_handle_changed_callback=None,
+        native_handle_changed_callback=None, geometry_changed_callback=None,
     ):
         super().__init__(parent)
         self._double_click_callback = double_click_callback
@@ -321,6 +321,7 @@ class VideoSurface(QWidget):
         self._pause_callback = pause_callback
         self._volume_callback = volume_callback
         self._native_handle_changed_callback = native_handle_changed_callback
+        self._geometry_changed_callback = geometry_changed_callback
         self._wheel_delta_accum = 0
         self._click_timer = QTimer(self)
         self._click_timer.setSingleShot(True)
@@ -331,6 +332,33 @@ class VideoSurface(QWidget):
         # WA_DontCreateNativeAncestors here: Qt's native-ancestor chain is
         # intentionally retained for correct parent/child HWND composition.
         self.setAttribute(Qt.WA_NativeWindow, True)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        try:
+            host_hwnd = int(self.winId())
+            owner = self.window()
+            owner_hwnd = int(owner.winId()) if owner is not None else 0
+            global_origin = self.mapToGlobal(QPoint(0, 0))
+            screen = self.screen()
+            logger.debug(
+                "VideoSurface resize: rect=%s global_origin=(%s,%s) "
+                "surface_hwnd=%s owner_hwnd=%s libvlc_hwnd=%s "
+                "screen=%r dpr=%s logical_dpi=%s",
+                self.rect().getRect(), global_origin.x(), global_origin.y(),
+                (hex(host_hwnd) if host_hwnd else None),
+                (hex(owner_hwnd) if owner_hwnd else None),
+                (hex(int(getattr(getattr(owner, "engine", None), "video_widget_id", 0)))
+                 if getattr(getattr(owner, "engine", None), "video_widget_id", None) else None),
+                (screen.name() if screen else None),
+                (screen.devicePixelRatio() if screen else None),
+                (screen.logicalDotsPerInch() if screen else None),
+            )
+        except (RuntimeError, TypeError, ValueError):
+            logger.debug("VideoSurface resize diagnostic unavailable", exc_info=True)
+        callback = self._geometry_changed_callback
+        if callable(callback):
+            QTimer.singleShot(0, callback)
 
     def event(self, event):
         handled = super().event(event)
@@ -1058,6 +1086,7 @@ class KraiMainWindow(QMainWindow):
         self._is_seeking = False
         self._is_fullscreen = False
         self._video_output_rebind_generation = 0
+        self._video_geometry_sync_pending = False
         self._visualizer_fullscreen = False
         self._visualizer_fullscreen_window = None
         self._mini_mode = False
@@ -1220,6 +1249,7 @@ class KraiMainWindow(QMainWindow):
             self.engine.toggle_play_pause,
             self.handle_media_key,
             native_handle_changed_callback=self._on_video_surface_native_handle_changed,
+            geometry_changed_callback=self._on_video_surface_geometry_changed,
         )
         self.video_surface.setObjectName("VideoSurface")
         self.video_surface.setMinimumHeight(340)
@@ -2981,10 +3011,31 @@ class KraiMainWindow(QMainWindow):
             return False
 
     def _on_video_surface_native_handle_changed(self):
-        """Rebind LibVLC after Qt replaces the native VideoSurface HWND."""
+        """Rebind only after Qt reports that the native surface HWND changed."""
         if getattr(self, "_shutdown_requested", False):
             return
+        if self._is_fullscreen:
+            self._queue_fullscreen_video_geometry_sync()
+            return
         self._schedule_video_output_rebind()
+
+    def _on_video_surface_geometry_changed(self):
+        """Coalesce resize notifications and let Qt's layout remain sole geometry owner."""
+        if self._shutdown_requested or not self._is_fullscreen:
+            return
+        self._queue_fullscreen_video_geometry_sync()
+
+    def _queue_fullscreen_video_geometry_sync(self):
+        if self._video_geometry_sync_pending or not self._is_fullscreen:
+            return
+        self._video_geometry_sync_pending = True
+        QTimer.singleShot(0, self._sync_fullscreen_video_geometry)
+
+    def _sync_fullscreen_video_geometry(self):
+        self._video_geometry_sync_pending = False
+        if not self._is_fullscreen:
+            return
+        self._bind_fullscreen_video_output()
 
     def _schedule_video_output_rebind(self):
         """Schedule retries tied to the media and page state that requested them."""
@@ -4345,78 +4396,98 @@ class KraiMainWindow(QMainWindow):
         self._fullscreen_window.raise_()
         self._fullscreen_window._position_controls_overlay()
         self._fullscreen_window.start_mouse_tracking()
-        # Windows can finish the fullscreen resize after showFullScreen() returns.
-        # Re-apply the final page size and refresh VLC's HWND binding after the
-        # native resize has settled, without moving the native video widget.
-        for delay_ms in (120, 350, 750):
-            QTimer.singleShot(delay_ms, self._bind_fullscreen_video_output)
+        # The native WM_SIZE/Qt resize events are the synchronization source.
+        # Queue one coalesced geometry audit after showFullScreen() dispatch;
+        # subsequent VideoSurface resize events repeat it only when geometry changes.
+        self._queue_fullscreen_video_geometry_sync()
         # Esc and Space are also handled by the global native event filter,
         # because VLC may own keyboard focus while its native surface is active.
         self._fullscreen_escape = None
         self._fullscreen_space = None
 
     def _bind_fullscreen_video_output(self):
-        # Keep the existing LibVLC HWND, but force its native surface to the
-        # final fullscreen page geometry after Windows finishes the transition.
-        # A layout activation alone does not reliably resize VLC's native output
-        # on every Windows display/monitor configuration.
+        """Audit the final Qt layout geometry and bind only a newly-created HWND.
+
+        The layout owns VideoSurface geometry. Calling setGeometry() here races
+        QLayout activation during native WM_SIZE and can leave the VLC child
+        sized for an intermediate fullscreen frame.
+        """
         if not self._is_fullscreen or not self.video_surface:
-            return
+            return False
 
         try:
             page = getattr(self, "_video_page", None)
             if page is None:
-                return
+                return False
 
-            if self._video_page_layout is not None:
-                self._video_page_layout.activate()
+            # Activate from the outermost container down; do not compete with
+            # the layout by setting VideoSurface geometry directly.
+            for owner in (
+                self.centralWidget(), self.main_content, self._right_col_layout,
+                self.pages, page,
+            ):
+                layout = owner if hasattr(owner, "activate") else (
+                    owner.layout() if owner is not None else None
+                )
+                if layout is not None:
+                    layout.activate()
 
-            # VideoSurface is a direct child of _video_page. Use that
-            # parent's full client rectangle, not a screen/global rectangle;
-            # mixing these coordinate spaces can leave the native VLC child
-            # clipped to the old windowed area after a fullscreen transition.
             target_rect = page.rect()
+            surface_rect = self.video_surface.geometry()
             if target_rect.width() <= 0 or target_rect.height() <= 0:
                 logger.warning(
-                    "Fullscreen video bind skipped: empty page rect=%s",
+                    "Fullscreen video sync skipped: empty page rect=%s",
                     target_rect.getRect(),
                 )
-                return
+                return False
 
-            self.video_surface.setGeometry(target_rect)
             self.video_surface.setAttribute(Qt.WA_NativeWindow, True)
             win_id = int(self.video_surface.winId())
-            if win_id:
-                # Rebind to the same HWND after resizing it; do not reparent the
-                # VideoSurface or create a second VLC video target.
-                self.engine.set_video_output(win_id)
-            self.video_surface.raise_()
-            screen = self.screen()
+            if not win_id:
+                logger.error("Fullscreen video sync failed: VideoSurface has no HWND")
+                return False
+
+            bound_hwnd = int(getattr(self.engine, "video_widget_id", 0) or 0)
+            if bound_hwnd != win_id:
+                if not self.engine.set_video_output(win_id):
+                    logger.error(
+                        "Fullscreen video HWND mismatch: surface=%#x LibVLC=%s",
+                        win_id, (hex(bound_hwnd) if bound_hwnd else None),
+                    )
+                    return False
+
+            global_origin = self.video_surface.mapToGlobal(QPoint(0, 0))
+            screen = self.video_surface.screen()
             try:
                 has_vout = bool(self.engine.player.has_vout())
             except Exception:
                 has_vout = None
+            geometry_matches = surface_rect == target_rect
             logger.info(
-                "Fullscreen video geometry settled: main_hwnd=%s surface_hwnd=%s "
-                "libvlc_hwnd=%s main_rect=%s central_rect=%s content_rect=%s "
-                "pages_rect=%s page_rect=%s surface_rect=%s screen_geometry=%s "
+                "Fullscreen video sync: geometry_match=%s page_rect=%s "
+                "surface_rect=%s surface_global=(%s,%s) main_hwnd=%s "
+                "surface_hwnd=%s libvlc_hwnd=%s screen=%r screen_geometry=%s "
                 "dpr=%s logical_dpi=%s physical_dpi=%s has_vout=%s",
-                hex(int(self.winId())), hex(win_id) if win_id else None,
-                (hex(int(getattr(self.engine, "video_widget_id", 0)))
-                 if getattr(self.engine, "video_widget_id", None) else None),
-                self.geometry().getRect(),
-                (self.centralWidget().geometry().getRect() if self.centralWidget() else None),
-                self.main_content.geometry().getRect(),
-                self.pages.geometry().getRect(),
-                page.rect().getRect(), self.video_surface.geometry().getRect(),
+                geometry_matches, target_rect.getRect(), surface_rect.getRect(),
+                global_origin.x(), global_origin.y(),
+                hex(int(self.winId())), hex(win_id),
+                (hex(bound_hwnd) if bound_hwnd else None),
+                (screen.name() if screen else None),
                 (screen.geometry().getRect() if screen else None),
                 (screen.devicePixelRatio() if screen else None),
                 (screen.logicalDotsPerInch() if screen else None),
                 (screen.physicalDotsPerInch() if screen else None),
                 has_vout,
             )
+            if not geometry_matches:
+                logger.warning(
+                    "Qt layout has not converged for fullscreen video: page=%s surface=%s",
+                    target_rect.getRect(), surface_rect.getRect(),
+                )
+            return geometry_matches and bound_hwnd == win_id
         except (RuntimeError, TypeError, ValueError):
-            return
+            logger.exception("Fullscreen video synchronization failed")
+            return False
 
     def exit_fullscreen(self):
         if not self._is_fullscreen:
