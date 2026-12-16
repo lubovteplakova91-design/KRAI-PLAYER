@@ -250,6 +250,24 @@ class StableVolumeSlider(QSlider):
         event.accept()
 
 
+class ClickableTimeLabel(QLabel):
+    """Small time readout that toggles elapsed/remaining display on click."""
+
+    clicked = Signal()
+
+    def __init__(self, text="00:00", parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Нажмите, чтобы переключить прошедшее / оставшееся время")
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 def _style_chrome_volume_slider(slider: QSlider):
     """Metallic capsule groove and silver circular thumb for the volume control."""
     slider.setObjectName("ChromeVolumeSlider")
@@ -831,6 +849,7 @@ class KraiMainWindow(QMainWindow):
         self.shuffle_enabled = self.db.get_setting("shuffle", "0") == "1"
         self.repeat_mode = self.db.get_setting("repeat_mode", "off")
         self._is_seeking = False
+        self._time_display_mode = self.db.get_setting("time_display_mode", "elapsed")
         self._is_fullscreen = False
         self._visualizer_fullscreen = False
         self._visualizer_fullscreen_window = None
@@ -1709,12 +1728,14 @@ class KraiMainWindow(QMainWindow):
         mid.addLayout(btns)
 
         seek = QHBoxLayout()
-        self.cur_time_lbl = QLabel("00:00")
+        self.cur_time_lbl = ClickableTimeLabel("00:00")
+        self.cur_time_lbl.clicked.connect(self.toggle_time_display_mode)
         self.seek_slider = QSlider(Qt.Horizontal)
         self.seek_slider.setRange(0, 1000)
         self.seek_slider.sliderPressed.connect(lambda: setattr(self, "_is_seeking", True))
         self.seek_slider.sliderReleased.connect(self.on_seek_released)
-        self.tot_time_lbl = QLabel("−00:00")
+        self.tot_time_lbl = ClickableTimeLabel("00:00")
+        self.tot_time_lbl.clicked.connect(self.toggle_time_display_mode)
         seek.addWidget(self.cur_time_lbl)
         seek.addWidget(self.seek_slider, 1)
         seek.addWidget(self.tot_time_lbl)
@@ -2078,7 +2099,8 @@ class KraiMainWindow(QMainWindow):
         layout.addLayout(header)
 
         seek_row = QHBoxLayout()
-        self.fullscreen_cur_time_lbl = QLabel("00:00")
+        self.fullscreen_cur_time_lbl = ClickableTimeLabel("00:00")
+        self.fullscreen_cur_time_lbl.clicked.connect(self.toggle_time_display_mode)
         self.fullscreen_seek_slider = QSlider(Qt.Horizontal)
         self.fullscreen_seek_slider.setRange(0, 1000)
         self.fullscreen_seek_slider.setMinimumWidth(240)
@@ -2086,7 +2108,8 @@ class KraiMainWindow(QMainWindow):
             lambda: setattr(self, "_is_seeking", True)
         )
         self.fullscreen_seek_slider.sliderReleased.connect(self.on_fullscreen_seek_released)
-        self.fullscreen_tot_time_lbl = QLabel("−00:00")
+        self.fullscreen_tot_time_lbl = ClickableTimeLabel("00:00")
+        self.fullscreen_tot_time_lbl.clicked.connect(self.toggle_time_display_mode)
         seek_row.addWidget(self.fullscreen_cur_time_lbl)
         seek_row.addWidget(self.fullscreen_seek_slider, 1)
         seek_row.addWidget(self.fullscreen_tot_time_lbl)
@@ -3171,6 +3194,27 @@ class KraiMainWindow(QMainWindow):
         if state == "ended":
             self._handle_track_finished()
 
+    def toggle_time_display_mode(self):
+        self._time_display_mode = (
+            "remaining" if self._time_display_mode == "elapsed" else "elapsed"
+        )
+        self.db.set_setting("time_display_mode", self._time_display_mode)
+        self._update_time_labels(self.engine.get_position_ms(), self.engine.get_duration_ms())
+
+    def _update_time_labels(self, cur_ms: int, dur_ms: int):
+        current = max(0, int(cur_ms or 0))
+        duration = max(0, int(dur_ms or 0))
+        if self._time_display_mode == "remaining" and duration > 0:
+            primary = f"−{format_ms(max(0, duration - current))}"
+        else:
+            primary = format_ms(current)
+        total = format_ms(duration)
+        self.cur_time_lbl.setText(primary)
+        self.tot_time_lbl.setText(total)
+        if getattr(self, "fullscreen_cur_time_lbl", None):
+            self.fullscreen_cur_time_lbl.setText(primary)
+            self.fullscreen_tot_time_lbl.setText(total)
+
     def on_engine_position_changed(self, cur_ms: int, dur_ms: int):
         if not self._is_seeking and dur_ms > 0:
             value = int((cur_ms / dur_ms) * 1000)
@@ -3183,12 +3227,7 @@ class KraiMainWindow(QMainWindow):
                 if is_video:
                     self.video_seek_slider.setValue(value)
                     self._update_video_seek_labels(cur_ms, dur_ms)
-        remaining_text = f"−{format_ms(max(0, dur_ms - cur_ms))}" if dur_ms > 0 else "−00:00"
-        self.cur_time_lbl.setText(format_ms(cur_ms))
-        self.tot_time_lbl.setText(remaining_text)
-        if getattr(self, "fullscreen_cur_time_lbl", None):
-            self.fullscreen_cur_time_lbl.setText(format_ms(cur_ms))
-            self.fullscreen_tot_time_lbl.setText(remaining_text)
+        self._update_time_labels(cur_ms, dur_ms)
         if (
             dur_ms > 0
             and 0 < dur_ms - cur_ms
@@ -3224,8 +3263,8 @@ class KraiMainWindow(QMainWindow):
         self.now_title_lbl.setText(info.get("title", "Без названия"))
         self.now_sub_lbl.setText(info.get("artist", ""))
         self.video_meta_lbl.setText(f"🎬 {info.get('title', '')} {info.get('resolution', '')}")
-        self.cur_time_lbl.setText("00:00")
         initial_duration = int(info.get("duration_ms", 0) or 0)
+        self._update_time_labels(0, initial_duration)
         is_video = info.get("media_type") == "video"
         if is_video and getattr(self, "_current_page_key", "") == "video":
             # media_loaded is emitted only after VLC has received the new media.
@@ -3238,11 +3277,6 @@ class KraiMainWindow(QMainWindow):
             self.video_seek_slider.setEnabled(is_video and initial_duration > 0)
             self.video_seek_slider.blockSignals(False)
             self._update_video_seek_labels(0, initial_duration)
-        initial_remaining = f"−{format_ms(initial_duration)}"
-        self.tot_time_lbl.setText(initial_remaining)
-        if getattr(self, "fullscreen_cur_time_lbl", None):
-            self.fullscreen_cur_time_lbl.setText("00:00")
-            self.fullscreen_tot_time_lbl.setText(initial_remaining)
         self.music_title_lbl.setText(info.get("title", ""))
         self.music_artist_lbl.setText(info.get("artist", ""))
         # media_loaded fires for manual playback, automatic next-track changes,
