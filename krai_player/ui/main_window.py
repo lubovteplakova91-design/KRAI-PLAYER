@@ -411,6 +411,9 @@ class VideoSurface(QWidget):
                 )
             except (RuntimeError, TypeError, ValueError):
                 logger.debug("VideoSurface parent-change diagnostic unavailable", exc_info=True)
+            callback = self._native_handle_changed_callback
+            if callable(callback):
+                QTimer.singleShot(0, callback)
         if event.type() == QEvent.Type.WinIdChange:
             if sys.platform == "win32":
                 try:
