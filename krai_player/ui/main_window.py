@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
 from ..core.engine import KraiPlaybackEngine, EQ_PRESETS
-from ..core.constants import DEFAULT_VOLUME
+from ..core.constants import DEFAULT_VOLUME, KEYBOARD_VOLUME_STEP
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, NeonVisualizerWidget, NeonToast, PremiumIconButton
 
@@ -763,7 +763,7 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
                     return True, 0
                 if key in (0x26, 0x28):  # Up / Down volume
                     if not (int(msg.lParam) & (1 << 30)):
-                        self._owner.handle_media_key(5 if key == 0x26 else -5)
+                        self._owner.handle_media_key(KEYBOARD_VOLUME_STEP if key == 0x26 else -KEYBOARD_VOLUME_STEP)
                     return True, 0
 
         if message_id != 0x020A:  # WM_MOUSEWHEEL
@@ -2200,8 +2200,8 @@ class KraiMainWindow(QMainWindow):
         self._space_shortcut.setAutoRepeat(False)
         QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self.engine.seek_relative_ms(10000))
         QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.engine.seek_relative_ms(-10000))
-        QShortcut(QKeySequence(Qt.Key_Up), self, activated=lambda: self.handle_media_key(5))
-        QShortcut(QKeySequence(Qt.Key_Down), self, activated=lambda: self.handle_media_key(-5))
+        QShortcut(QKeySequence(Qt.Key_Up), self, activated=lambda: self.handle_media_key(KEYBOARD_VOLUME_STEP))
+        QShortcut(QKeySequence(Qt.Key_Down), self, activated=lambda: self.handle_media_key(-KEYBOARD_VOLUME_STEP))
         QShortcut(QKeySequence("Ctrl+Right"), self, activated=self.play_next)
         QShortcut(QKeySequence("Ctrl+Left"), self, activated=self.play_previous)
         QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=self.play_next)
