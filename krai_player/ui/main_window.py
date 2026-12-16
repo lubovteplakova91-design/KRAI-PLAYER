@@ -1460,6 +1460,9 @@ class KraiMainWindow(QMainWindow):
         video_options_row.addWidget(QLabel("Субтитры:"))
         self.sub_track_combo.setMinimumWidth(70)
         video_options_row.addWidget(self.sub_track_combo, 1)
+        tl.addLayout(video_options_row)
+        video_actions_row = QHBoxLayout()
+        video_actions_row.setSpacing(8)
 
         sub_btn = QPushButton("Файл SRT/ASS")
         sub_btn.setProperty("class", "NeonSecondary")
