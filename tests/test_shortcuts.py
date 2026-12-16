@@ -251,7 +251,7 @@ def test_invalid_configurable_shortcuts_are_not_persisted():
     host = SimpleNamespace(
         hotkey_editors={
             "play_pause": FakeEditor("Space"),
-            "next_track": FakeEditor("N"),
+            "next_track": FakeEditor("Space"),
             "previous_track": FakeEditor("P"),
             "mute": FakeEditor("M"),
         },
