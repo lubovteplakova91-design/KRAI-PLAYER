@@ -102,3 +102,14 @@ No accepted Windows 11 x64 KRAI PLAYER release or offline installer is recorded 
 - Artifact SHA-256: `579fa4771ece600a0a79a0ad5b1ad5c40cd9c440a50f588271fd3e284d0f6d2a`.
 - Limitation: this earlier workflow run used the simple PyInstaller step. It did not prove bundled VLC, RTSS export, offline installation, app startup, audible playback, or video output. Do not distribute as a release.
 - The workflow has since been changed to run `build_windows.ps1` and upload `release/KRAI_Setup.exe`. The updated workflow is being checked in the draft PR; its result is pending.
+
+
+## 2026-12-16 — Audio settings and packaging smoke-test work
+
+- Added `DEFAULT_VOLUME = 50` and applied it to new-library settings, engine fallback, and initial volume UI values. Existing saved volume is preserved.
+- Added `KEYBOARD_VOLUME_STEP = 2` for Up/Down in Qt and native key handling.
+- Added all thirteen EQ presets required by the specification: Flat, Bass, Rock, Pop, Jazz, Classical, Electronic, Hip-Hop, R&B, Vocal, Dance, Reggae and Podcast.
+- Added Preamp UI and persisted user-defined EQ preset save/select/delete behavior.
+- Added automated structural tests for EQ preset definitions and first-run volume defaults. Latest CI is pending; no DSP listening test is claimed.
+- Replaced root module duplicates with compatibility re-export wrappers to the canonical package.
+- Added `--smoke-test` mode and integrated a frozen EXE startup test into `build_windows.ps1`. It validates process startup and LibVLC player creation, not audible playback.
