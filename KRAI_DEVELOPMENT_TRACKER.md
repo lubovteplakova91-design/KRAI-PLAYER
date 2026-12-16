@@ -480,3 +480,19 @@ The matrix still contains all 286 unique requirement IDs. Live status counts: DO
 
 ### Status accounting
 The detailed 286-ID matrix remains in this tracker. Existing snapshot counts are historical for `implementation-foundation`: DONE 0, PARTIAL 222, BROKEN 6, MISSING 41, UNVERIFIED 17. The new shortcut and installer changes do not automatically change requirement statuses. Update individual IDs only after the current candidate tests and observable acceptance evidence are available.
+
+
+
+
+## Development cycle — equalizer error observability (2026-12-16)
+
+- Release branch: `krai-release-20261216`.
+- Commits: engine fix `5db196cb9c0e713d76f5e6741ea2117a66969c0c`; regression tests `a4f6dcd8986ebc3e479ff8eba17ad495e72a4454`.
+- Files changed: `krai_player/core/engine.py`, `tests/test_equalizer.py`.
+- Root cause: `_apply_equalizer()` silently swallowed all exceptions and returned no result, so the UI could present EQ values as applied when LibVLC rejected or failed to apply them.
+- Fix: return an explicit success boolean; check LibVLC player return codes for primary and crossfade players; emit `error_occurred` with the failure rather than hiding it.
+- Tests added: successful preamp + all ten bands; LibVLC rejection returns failure and emits an error.
+- CI: pushed commits trigger Windows workflow; run number and outcome are pending verification. No local Windows execution claimed.
+- Requirement accounting: AUD-058, AUD-059, AUD-061 remain PARTIAL/UNVERIFIED pending actual audio-path DSP evidence. No requirement promoted based on source-only changes.
+- Current historical baseline counts unchanged: DONE 0, PARTIAL 222, BROKEN 6, MISSING 41, UNVERIFIED 17 (286 total).
+- Remaining in this area: actual playback DSP verification on Windows, preset audibility, persisted settings restore, crossfade EQ behavior, and regression testing with real media.
