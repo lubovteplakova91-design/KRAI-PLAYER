@@ -1498,6 +1498,17 @@ class KraiMainWindow(QMainWindow):
         eq_top = QHBoxLayout()
         eq_top.addWidget(QLabel("Эквалайзер (10 полос)"))
         eq_top.addStretch()
+        eq_top.addWidget(QLabel("Preamp"))
+        self.eq_preamp_slider = QSlider(Qt.Horizontal)
+        self.eq_preamp_slider.setRange(-200, 200)
+        self.eq_preamp_slider.setFixedWidth(116)
+        self.eq_preamp_slider.setToolTip("Предварительное усиление от −20 до +20 dB")
+        self.eq_preamp_slider.setValue(int(float(self.db.get_setting("eq_preamp", "0.0")) * 10))
+        self.eq_preamp_slider.valueChanged.connect(self.on_eq_preamp_changed)
+        eq_top.addWidget(self.eq_preamp_slider)
+        self.eq_preamp_lbl = QLabel(f"{self.eq_preamp_slider.value() / 10.0:+.1f} dB")
+        self.eq_preamp_lbl.setMinimumWidth(54)
+        eq_top.addWidget(self.eq_preamp_lbl)
         self.eq_preset_combo = QComboBox()
         for name in list(EQ_PRESETS.keys()) + ["Custom"]:
             self.eq_preset_combo.addItem(name)
@@ -2491,6 +2502,10 @@ class KraiMainWindow(QMainWindow):
         self._sync_mute_buttons(self.engine.is_muted())
         bands = json.loads(self.db.get_setting("eq_bands", "[0,0,0,0,0,0,0,0,0,0]"))
         preamp = float(self.db.get_setting("eq_preamp", "0.0"))
+        self.eq_preamp_slider.blockSignals(True)
+        self.eq_preamp_slider.setValue(int(preamp * 10))
+        self.eq_preamp_slider.blockSignals(False)
+        self.eq_preamp_lbl.setText(f"{preamp:+.1f} dB")
         for i, b in enumerate(bands[:10]):
             self.eq_sliders[i].blockSignals(True)
             self.eq_sliders[i].setValue(int(b * 10))
@@ -3872,17 +3887,32 @@ class KraiMainWindow(QMainWindow):
     def on_eq_preset_changed(self, preset_name: str):
         if preset_name in EQ_PRESETS:
             preamp, bands = EQ_PRESETS[preset_name]
+            self.eq_preamp_slider.blockSignals(True)
+            self.eq_preamp_slider.setValue(int(preamp * 10))
+            self.eq_preamp_slider.blockSignals(False)
+            self.eq_preamp_lbl.setText(f"{preamp:+.1f} dB")
             for i, val in enumerate(bands):
                 self.eq_sliders[i].blockSignals(True)
                 self.eq_sliders[i].setValue(int(val * 10))
                 self.eq_sliders[i].blockSignals(False)
             self.engine.set_equalizer(preamp, bands)
             self.db.set_setting("eq_preset", preset_name)
+            self.db.set_setting("eq_preamp", str(preamp))
             self.db.set_setting("eq_bands", json.dumps(bands))
+
+    def on_eq_preamp_changed(self, value: int):
+        preamp = max(-20.0, min(20.0, int(value) / 10.0))
+        bands = [sl.value() / 10.0 for sl in self.eq_sliders]
+        self.eq_preamp_lbl.setText(f"{preamp:+.1f} dB")
+        self.engine.set_equalizer(preamp, bands)
+        self.db.set_setting("eq_preamp", str(preamp))
+        self.db.set_setting("eq_preset", "Custom")
 
     def on_eq_slider_moved(self, band_idx: int, db_val: float):
         bands = [sl.value() / 10.0 for sl in self.eq_sliders]
-        self.engine.set_equalizer(0.0, bands)
+        preamp = self.eq_preamp_slider.value() / 10.0
+        self.engine.set_equalizer(preamp, bands)
+        self.db.set_setting("eq_preamp", str(preamp))
         self.db.set_setting("eq_preset", "Custom")
         self.db.set_setting("eq_bands", json.dumps(bands))
 
