@@ -437,3 +437,34 @@ The status column is the current candidate tracker status; baseline status is pr
 **Evidence boundary:** this is a source-level root cause and production layout correction, not yet a real Windows 11 playback acceptance. The regression test has not yet been confirmed green on the final candidate commit; the first CI run triggered while successive commits were being pushed was cancelled. No claim is made that the physical grey-band symptom or overlay/HWND z-order is fully resolved until a final Windows run and visible-frame test are recorded.
 
 **Current 286-criterion accounting:** unchanged from the candidate snapshot above (DONE 0, PARTIAL 225, BROKEN 5, MISSING 39, UNVERIFIED 17). This repair cycle does not mark any of the 286 criteria verified.
+
+
+## Repair-cycle update — playlist marker and Windows Audio mute (2026-12-17)
+
+### Playlist current-track marker
+
+**Production change:** `krai_player/ui/main_window.py`. The local music marker is now kept separate from QListWidget's current/selected row: synchronization no longer calls `setCurrentItem()` or clears the user's current selection. The marker styling is derived from the engine's active media path. A parallel `_sync_online_list_current_track()` matches the active LibVLC URL to the online result's `stream_url`, and both marker synchronizers run after `media_loaded` and state changes.
+
+**New tests:** `tests/test_playlist_playing_indicator.py` covers (1) local playback marker staying on the engine path while the user selection remains on another row, and (2) online stream URL marker staying on the active result without replacing the selected result. These are UI-state regression tests with a controlled engine state; they do not prove a real audio stream was decoded.
+
+### Windows Audio mute and endpoint changes
+
+**Production change:** `krai_player/ui/main_window.py`. `WindowsMasterVolume` now reads/writes the default endpoint mute state, refreshes the endpoint when the default playback device ID changes, and the 180-ms sync poll mirrors external Windows mute changes to LibVLC/UI without changing the master scalar. Application mute toggles Windows endpoint and LibVLC together; increasing volume explicitly unmutes even if the slider is already at its maximum and emits no valueChanged event. Moving the slider above zero also unmutes a muted Windows endpoint. The master scalar remains unchanged during mute/unmute.
+
+**New tests:** `tests/test_windows_volume_sync.py` covers endpoint mute round-trip, endpoint replacement, external Windows mute mirroring without changing volume, app mute propagation, and volume-up unmute at the slider ceiling. These are fake-endpoint tests; they do not establish actual Windows 11 Core Audio behaviour or absence of hardware/driver-specific jumps.
+
+### Candidate commit and verification boundary
+
+- Production fullscreen layout fix: `1e86992fdba3dc140d8d7379ce93266bde96284f`.
+- Fullscreen layout regression using production helper: `29c3829c57be67922b8cbfe6e8c996b17dcb5e7d`.
+- Playlist marker production fix: `8a1258b375d342138df89ea94bf5c99be605cbcb`.
+- Playlist marker tests: `10a76dda2c88c5c528ad5c7e5a7ea5e756b84f89`.
+- Windows endpoint mute/device production fix: `d13c187d3603f232f1bb7c5a74e5db62752a772e`.
+- Windows endpoint tests: `f59c9b0be5f696f217180cdce6cabb5b21ac4d09`.
+- Volume-up unmute production fix: `c5c0c7e7a1342823baeebb2e1479a1e44ae72df8`.
+- Volume-up unmute regression test: `0fc836fc968b7eb535747a8764e8e9d45870a731`.
+- Same-HWND/parent regression assertion: `4163771824c726b5bf32e0d8d5c86a320ec353eb`.
+
+The Windows workflow repeatedly cancelled earlier attempts while these sequential commits were being pushed. A final run on the settled candidate commit is required; no tests from these new modules are claimed as passing yet. Real Windows 11 playback, LibVLC visible-frame coverage, HWND z-order/overlay behaviour, physical endpoint mute/device switching and live online audio playback remain unverified. No installer built from this candidate is yet available.
+
+The 286-criterion totals remain unchanged until the final candidate regression and evidence review: DONE 0, PARTIAL 225, BROKEN 5, MISSING 39, UNVERIFIED 17.
