@@ -761,8 +761,14 @@ class KraiPlaybackEngine(QObject):
 
     def _start_audio_spectrum(self):
         if self._spectrum_worker is not None and self._spectrum_worker.isRunning():
-            self._spectrum_worker.set_active(True)
-            return
+            if not self._spectrum_worker.isInterruptionRequested():
+                return
+            # A paused recorder should exit as soon as its current WASAPI block
+            # returns. Never start a second capture thread over a live recorder.
+            self._spectrum_worker.wait(1000)
+            if self._spectrum_worker.isRunning():
+                return
+            self._spectrum_worker = None
         worker = AudioSpectrumWorker(self)
         worker.spectrum_ready.connect(self.spectrum_updated.emit)
         worker.capture_error.connect(self._on_spectrum_capture_error)
@@ -770,12 +776,19 @@ class KraiPlaybackEngine(QObject):
         worker.start()
 
     def _set_audio_spectrum_active(self, active: bool):
-        # The WASAPI signal is the mixed Windows speaker output. Animate it only for audio items.
+        # The WASAPI signal is the mixed Windows speaker output. A pause/video
+        # transition stops and releases the recorder; resume starts a new worker.
         should_run = bool(active and self.current_media_info.get("media_type") == "audio")
-        if self._spectrum_worker is not None and self._spectrum_worker.isRunning():
-            self._spectrum_worker.set_active(should_run)
-        elif not should_run:
-            self.spectrum_updated.emit([0.015] * 32)
+        if should_run:
+            self._start_audio_spectrum()
+            return
+        worker = self._spectrum_worker
+        if worker is not None and worker.isRunning():
+            worker.set_active(False)
+            worker.wait(1000)
+            if not worker.isRunning():
+                self._spectrum_worker = None
+        self.spectrum_updated.emit([0.015] * 32)
 
     def _on_spectrum_capture_error(self, message: str):
         if not self._spectrum_error_reported:
