@@ -158,3 +158,68 @@ def test_video_rebind_is_suppressed_outside_video_page(monkeypatch):
     KraiMainWindow._schedule_video_output_rebind(owner)
     assert scheduled == []
     assert bound == []
+
+
+
+def test_fullscreen_video_surface_uses_full_parent_client_rect():
+    class Rect:
+        def __init__(self, x, y, width, height):
+            self._rect = (x, y, width, height)
+
+        def width(self):
+            return self._rect[2]
+
+        def height(self):
+            return self._rect[3]
+
+        def getRect(self):
+            return self._rect
+
+    class Page:
+        def rect(self):
+            return Rect(0, 0, 1920, 1080)
+
+    class Surface:
+        def __init__(self):
+            self.current_geometry = Rect(0, 0, 900, 500)
+            self.native = False
+            self.raised = False
+
+        def setGeometry(self, rect):
+            self.current_geometry = rect
+
+        def geometry(self):
+            return self.current_geometry
+
+        def setAttribute(self, attribute, enabled):
+            self.native = bool(enabled)
+
+        def winId(self):
+            return 4242
+
+        def raise_(self):
+            self.raised = True
+
+    bound = []
+    surface = Surface()
+    owner = SimpleNamespace(
+        _is_fullscreen=True,
+        video_surface=surface,
+        _video_page=Page(),
+        _video_page_layout=SimpleNamespace(activate=lambda: None),
+        engine=SimpleNamespace(
+            player=SimpleNamespace(has_vout=lambda: True),
+            video_widget_id=4242,
+            current_path="sample.mp4",
+            set_video_output=lambda hwnd: bound.append(hwnd) or True,
+        ),
+        screen=lambda: None,
+        winId=lambda: 101,
+    )
+
+    KraiMainWindow._bind_fullscreen_video_output(owner)
+
+    assert surface.current_geometry.getRect() == (0, 0, 1920, 1080)
+    assert surface.native is True
+    assert surface.raised is True
+    assert bound == [4242]
