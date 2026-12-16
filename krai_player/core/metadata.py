@@ -44,9 +44,6 @@ def extract_metadata(file_path: str) -> dict:
         modified_at_ns = 0
     poster_path = ""
 
-    # Look for sidecar poster/cover image in the same folder
-    poster_path = _find_sidecar_image(p, media_type)
-
     # Extract rich audio/video tags via mutagen if available
     try:
         import mutagen
@@ -84,6 +81,11 @@ def extract_metadata(file_path: str) -> dict:
                         poster_path = extracted
     except Exception:
         pass
+
+    # Embedded artwork takes precedence over folder sidecars. The UI uses
+    # the KRAI logo only when neither source produced a valid cover path.
+    if not poster_path:
+        poster_path = _find_sidecar_image(p, media_type)
 
     return {
         "file_path": str(p),
@@ -176,6 +178,33 @@ def _extract_embedded_art(mf, file_path: str) -> str:
                     break
             except Exception:
                 continue
+
+    # Windows Media/ASF stores WM/Picture as type + byte length + UTF-16
+    # MIME/description strings + raw image data.
+    if art_bytes is None and tags:
+        try:
+            pictures = tags.get("WM/Picture", [])
+            if not isinstance(pictures, (list, tuple)):
+                pictures = [pictures]
+            for picture in pictures:
+                raw = bytes(picture)
+                if len(raw) < 6:
+                    continue
+                data_length = int.from_bytes(raw[1:5], "little")
+                offset = 5
+                for _ in range(2):
+                    end = offset
+                    while end + 1 < len(raw) and raw[end:end + 2] != b"\\x00\\x00":
+                        end += 2
+                    offset = min(len(raw), end + 2)
+                candidate = raw[offset:offset + data_length]
+                if candidate:
+                    art_bytes = candidate
+                    if candidate.startswith(b"\\x89PNG"):
+                        ext = ".png"
+                    break
+        except Exception:
+            pass
 
     # APEv2 cover art stores a filename, NUL, then the image bytes.
     if art_bytes is None and tags:
