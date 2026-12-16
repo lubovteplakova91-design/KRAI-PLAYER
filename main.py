@@ -60,7 +60,8 @@ def _forward_to_running_instance(paths: list[str]) -> bool:
 def main():
     args = list(sys.argv[1:])
     force_new_instance = "--new-instance" in args
-    args = [arg for arg in args if arg != "--new-instance"]
+    smoke_test = "--smoke-test" in args
+    args = [arg for arg in args if arg not in ("--new-instance", "--smoke-test")]
     initial_files = [arg for arg in args if os.path.exists(arg)]
     if not force_new_instance and _forward_to_running_instance(initial_files):
         return
@@ -101,6 +102,10 @@ def main():
     def finish_startup():
         window.show()
         splash.finish(window)
+        if smoke_test:
+            # Used only by the Windows build pipeline to verify the frozen EXE
+            # can initialize Qt, the app package, LibVLC and bundled resources.
+            QTimer.singleShot(1500, window.close)
 
     finish_startup()
     sys.exit(app.exec())
