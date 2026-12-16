@@ -68,8 +68,9 @@ Documentation-only branch created from the original baseline:
 - KRAI_DEVELOPMENT_TRACKER.md — commit ac91d19b3f772eaaf33a84e1ddf10bcee7587ca0
 - KRAI_TEST_PLAN.md — commit 91af9c5b613ef6bcad14226797eec255aba1aaf6
 - KRAI_ARCHITECTURE.md — commit 4dad8f08143c0bd8d4e02cb351490b72cd652783
+- KRAI_CHANGELOG.md — added on this documentation branch; this entry is maintained as append-only history.
 
-This branch is intended to receive the remaining KRAI_CHANGELOG.md and subsequent documentation-only corrections. No application source files were edited in this documentation branch.
+No application source files were edited in this documentation branch.
 
 ## Release record
 
