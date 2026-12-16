@@ -48,3 +48,40 @@ def test_stop_capture_exits_recorder_context(monkeypatch):
     worker.stop_capture()
     assert worker.wait(2500)
     assert loopback.recorder_instance.closed
+
+
+class FakeWorker:
+    def __init__(self):
+        self.stopped = False
+        self.deleted = False
+
+    def isRunning(self):
+        return True
+
+    def stop_capture(self):
+        self.stopped = True
+
+    def wait(self, timeout):
+        return True
+
+    def deleteLater(self):
+        self.deleted = True
+
+
+def test_engine_stops_loopback_capture_when_muted(monkeypatch):
+    from krai_player.core.engine import KraiPlaybackEngine
+
+    monkeypatch.setattr(KraiPlaybackEngine, "_init_vlc", lambda self: None)
+    engine = KraiPlaybackEngine()
+    engine.poll_timer.stop()
+    engine.current_media_info = {"media_type": "audio"}
+    engine._last_state = "playing"
+    worker = FakeWorker()
+    engine._spectrum_worker = worker
+
+    engine.set_mute(True)
+
+    assert worker.stopped
+    assert worker.deleted
+    assert engine._spectrum_worker is None
+    engine.release()
