@@ -98,7 +98,7 @@ class KraiPlaybackEngine(QObject):
         self._eq_bands: list[float] = [0.0] * 10
         self._spectrum_worker: AudioSpectrumWorker | None = None
         self._spectrum_error_reported = False
-        self._volume = 80
+        self._volume = 50
         self._crossfade_player = None
         self._crossfade_target_path = ""
         self._crossfade_target_info = {}
