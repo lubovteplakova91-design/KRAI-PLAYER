@@ -1864,6 +1864,36 @@ class KraiMainWindow(QMainWindow):
         opacity_hint.setStyleSheet("color: #AEBBC6; font-size: 11px;")
         pl.addWidget(opacity_hint)
 
+        hotkey_title = QLabel("Горячие клавиши")
+        hotkey_title.setStyleSheet("font-size:14px;font-weight:800;color:#F1F5F8;")
+        pl.addWidget(hotkey_title)
+        self._hotkey_edits = {}
+        hotkey_defaults = {
+            "next": "N", "previous": "P", "mini": "Ctrl+M", "open": "Ctrl+O",
+        }
+        hotkey_labels = {
+            "next": "Следующий трек:", "previous": "Предыдущий трек:",
+            "mini": "Mini Player:", "open": "Открыть файл:",
+        }
+        for key, default in hotkey_defaults.items():
+            row = QHBoxLayout()
+            row.addWidget(QLabel(hotkey_labels[key]))
+            edit = QKeySequenceEdit(QKeySequence(self.db.get_setting(f"hotkey_{key}", default)))
+            edit.setMaximumWidth(180)
+            row.addWidget(edit)
+            row.addStretch()
+            pl.addLayout(row)
+            self._hotkey_edits[key] = edit
+        hotkey_actions = QHBoxLayout()
+        save_hotkeys_btn = QPushButton("Сохранить сочетания")
+        save_hotkeys_btn.clicked.connect(self.apply_hotkey_settings)
+        reset_hotkeys_btn = QPushButton("По умолчанию")
+        reset_hotkeys_btn.clicked.connect(self.reset_hotkey_settings)
+        hotkey_actions.addWidget(save_hotkeys_btn)
+        hotkey_actions.addWidget(reset_hotkeys_btn)
+        hotkey_actions.addStretch()
+        pl.addLayout(hotkey_actions)
+
         self.folders_list = QListWidget()
         pl.addWidget(self.folders_list, 1)
 
@@ -2416,12 +2446,59 @@ class KraiMainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=self.play_next)
         QShortcut(QKeySequence(Qt.Key_PageUp), self, activated=self.play_previous)
         QShortcut(QKeySequence("M"), self, activated=self.toggle_mute)
-        QShortcut(QKeySequence("N"), self, activated=self.play_next)
-        QShortcut(QKeySequence("P"), self, activated=self.play_previous)
-        QShortcut(QKeySequence("Ctrl+M"), self, activated=self.toggle_mini_mode)
-        QShortcut(QKeySequence("Ctrl+O"), self, activated=self.dialog_open_files)
+        self._hotkey_shortcuts = {}
+        self._hotkey_callbacks = {
+            "next": self.play_next,
+            "previous": self.play_previous,
+            "mini": self.toggle_mini_mode,
+            "open": self.dialog_open_files,
+        }
+        for key, default in {"next": "N", "previous": "P", "mini": "Ctrl+M", "open": "Ctrl+O"}.items():
+            sequence = self.db.get_setting(f"hotkey_{key}", default)
+            self._bind_editable_shortcut(key, sequence)
         QShortcut(QKeySequence("F"), self, activated=self.toggle_fullscreen)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.exit_fullscreen)
+
+    def _bind_editable_shortcut(self, key: str, sequence: str):
+        old = self._hotkey_shortcuts.get(key)
+        if old is not None:
+            old.setEnabled(False)
+            old.deleteLater()
+        sequence = str(sequence or "").strip()
+        if not sequence:
+            self._hotkey_shortcuts.pop(key, None)
+            return
+        shortcut = QShortcut(QKeySequence(sequence), self, activated=self._hotkey_callbacks[key])
+        shortcut.setContext(Qt.WindowShortcut)
+        shortcut.setAutoRepeat(False)
+        self._hotkey_shortcuts[key] = shortcut
+
+    def apply_hotkey_settings(self):
+        values = {
+            key: edit.keySequence().toString(QKeySequence.PortableText)
+            for key, edit in self._hotkey_edits.items()
+        }
+        if any(not value for value in values.values()):
+            QMessageBox.warning(self, "Горячие клавиши", "Каждому действию нужно назначить сочетание.")
+            return
+        normalized = [value.casefold() for value in values.values()]
+        if len(set(normalized)) != len(normalized):
+            QMessageBox.warning(self, "Горячие клавиши", "Одно сочетание назначено нескольким действиям.")
+            return
+        reserved = {"space", "right", "left", "up", "down", "ctrl+right", "ctrl+left", "pagedown", "pageup", "m", "f", "escape"}
+        if any(value.casefold() in reserved for value in values.values()):
+            QMessageBox.warning(self, "Горячие клавиши", "Это сочетание уже используется системной командой KRAI PLAYER.")
+            return
+        for key, value in values.items():
+            self.db.set_setting(f"hotkey_{key}", value)
+            self._bind_editable_shortcut(key, value)
+        NeonToast(self, "Горячие клавиши сохранены")
+
+    def reset_hotkey_settings(self):
+        defaults = {"next": "N", "previous": "P", "mini": "Ctrl+M", "open": "Ctrl+O"}
+        for key, value in defaults.items():
+            self._hotkey_edits[key].setKeySequence(QKeySequence(value))
+        self.apply_hotkey_settings()
 
     def _on_sort_changed(self, _index: int = -1):
         """Persist the media-library sorting preference and refresh both lists."""
