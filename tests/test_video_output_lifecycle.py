@@ -173,6 +173,7 @@ def _ensure_qt_application():
 
 def test_fullscreen_collapses_hidden_list_row_stretch_and_restores_it():
     from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+    from krai_player.ui.main_window import _set_fullscreen_video_layout_stretch
 
     app = _ensure_qt_application()
     page = QWidget()
@@ -186,23 +187,19 @@ def test_fullscreen_collapses_hidden_list_row_stretch_and_restores_it():
     layout.addWidget(surface, 3)
     layout.addLayout(lists_row, 2)
 
-    # Reproduce the actual page structure: the list widgets are hidden but
-    # their nested layout remains as a stretchable item.
     library.hide()
     queue.hide()
+    saved = _set_fullscreen_video_layout_stretch(
+        layout, surface, lists_row, True
+    )
     lists_index = next(i for i in range(layout.count()) if layout.itemAt(i).layout() is lists_row)
-    assert layout.stretch(lists_index) == 2
-
-    layout.setStretch(layout.indexOf(surface), 1)
-    layout.setStretch(lists_index, 0)
-    layout.invalidate()
-    layout.activate()
+    assert saved == (3, 2)
     assert layout.stretch(lists_index) == 0
     assert layout.stretch(layout.indexOf(surface)) == 1
 
-    # Leaving fullscreen restores the original windowed layout proportions.
-    layout.setStretch(layout.indexOf(surface), 3)
-    layout.setStretch(lists_index, 2)
+    _set_fullscreen_video_layout_stretch(
+        layout, surface, lists_row, False, saved=saved
+    )
     assert layout.stretch(lists_index) == 2
     assert layout.stretch(layout.indexOf(surface)) == 3
 
