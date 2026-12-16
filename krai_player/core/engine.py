@@ -1,5 +1,6 @@
 import os
 import sys
+import logging
 import json
 import math
 import time
@@ -8,6 +9,8 @@ from urllib.parse import urlparse
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 from .audio_visualizer import AudioSpectrumWorker
 from .constants import DEFAULT_VOLUME
+
+logger = logging.getLogger(__name__)
 
 
 def setup_vlc_environment() -> str | None:
@@ -185,7 +188,18 @@ class KraiPlaybackEngine(QObject):
 
         previous = self.video_widget_id
         if previous == target:
+            logger.debug(
+                "LibVLC video HWND unchanged: hwnd=%#x state=%s",
+                target, self._last_state,
+            )
             return True
+
+        logger.info(
+            "LibVLC video HWND bind requested: old=%s new=%#x state=%s "
+            "current_path=%r",
+            (hex(previous) if previous else None), target,
+            self._last_state, self.current_path,
+        )
 
         def bind(handle: int):
             if sys.platform.startswith("win"):
@@ -206,6 +220,10 @@ class KraiPlaybackEngine(QObject):
                 except Exception:
                     rollback_ok = False
             self.video_widget_id = previous if rollback_ok else None
+            logger.exception(
+                "LibVLC video HWND bind failed: requested=%#x previous=%s rollback=%s",
+                target, (hex(previous) if previous else None), rollback_ok,
+            )
             detail = (
                 " Предыдущая привязка восстановлена."
                 if rollback_ok
@@ -217,6 +235,14 @@ class KraiPlaybackEngine(QObject):
             return False
 
         self.video_widget_id = target
+        try:
+            has_vout = bool(self.player.has_vout())
+        except Exception:
+            has_vout = None
+        logger.info(
+            "LibVLC video HWND bound: hwnd=%#x has_vout=%s state=%s",
+            target, has_vout, self._last_state,
+        )
         return True
 
     @property
