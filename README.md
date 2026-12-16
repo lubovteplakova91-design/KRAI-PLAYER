@@ -1,40 +1,16 @@
-# KRAI PLAYER
+# KRAI PLAYER — готовый установщик для Windows 11 x64
 
-A Windows-first desktop media player project built with Python, PySide6 and LibVLC.
+## Облачная сборка (без установки Python и инструментов на вашем ПК)
 
-## Current status
+1. Загрузите содержимое этой папки в новый GitHub-репозиторий.
+2. Откройте вкладку **Actions** и запустите workflow **Build KRAI PLAYER for Windows 11** кнопкой **Run workflow**.
+3. Дождитесь зелёной отметки успешной сборки.
+4. Откройте завершённый запуск workflow, внизу раздел **Artifacts**, скачайте `KRAI_Setup_Windows11_x64`.
+5. Распакуйте скачанный архив и запустите `KRAI_Setup.exe`.
 
-The first repository slice provides a runnable Qt application shell, media-file selection,
-basic play/pause/stop controls, an initial native video surface, smoke tests and a Windows
-x64 GitHub Actions build workflow.
+Для облачной сборки GitHub использует Windows runner. Python, VLC runtime, зависимости, PyInstaller, Inno Setup и Microsoft Visual C++ Redistributable автоматически включаются в процесс сборки. На целевом компьютере не нужно отдельно устанавливать Python, VLC или библиотеки; установщик включает VC++ Redistributable и устанавливает его при необходимости.
 
-**Important:** this is an early development foundation, not a finished player. The VLC
-runtime must be installed separately for playback at this stage. Fullscreen video lifecycle,
-frame-delivery diagnostics, audio library, equalizer, visualizer, online sources, RTSS
-integration and the installer are not implemented or verified yet.
-
-## Development
-
-- Python 3.11 x64
-- PySide6
-- python-vlc (requires a matching 64-bit VLC runtime)
-
-Install dependencies:
-
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-python main.py
-```
-
-Run tests:
-
-```powershell
-pytest -q
-```
-
-## Video validation policy
-
-A successful package build is not proof of working video output. Fullscreen behavior must
-be validated on Windows with real media frames and repeated window lifecycle transitions.
+## Важно
+- Для сборки требуется интернет на стороне GitHub Actions.
+- Этот проектный ZIP — ещё не готовый EXE. Сам EXE появляется как Artifact после успешной облачной сборки.
+- Архив предназначен для 64-разрядной Windows 11.

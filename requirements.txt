@@ -1,4 +1,7 @@
 PySide6>=6.7,<7
-python-vlc>=3.0.20123
-pytest>=8,<9
-pyinstaller>=6.10,<7
+python-vlc>=3.0.20123,<4
+mutagen>=1.47,<2
+soundcard>=0.4.4,<1
+numpy>=1.26,<3
+pyinstaller>=6.6,<7
+pycaw>=20240210
