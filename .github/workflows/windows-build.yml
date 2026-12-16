@@ -70,7 +70,7 @@ jobs:
           if (Test-Path $installDir) { throw "Installation directory remains after uninstall." }
           Write-Host "Installer install, application launch, VLC runtime and uninstall checks passed."
       - name: Upload offline installer
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/krai-release-20261216')
         uses: actions/upload-artifact@v4
         with:
           name: KRAI-PLAYER-windows-x64-installer
