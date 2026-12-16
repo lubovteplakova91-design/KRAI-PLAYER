@@ -84,3 +84,18 @@ def test_video_library_actions_stack_before_they_can_overlap():
     assert _video_actions_direction(379) == QBoxLayout.TopToBottom
     assert _video_actions_direction(380) == QBoxLayout.LeftToRight
     assert _video_actions_direction(520) == QBoxLayout.LeftToRight
+
+
+def test_windowed_transport_places_seek_bar_on_own_full_width_row():
+    import inspect
+    from krai_player.ui.main_window import KraiMainWindow
+
+    source = inspect.getsource(KraiMainWindow._build_transport_bar)
+    assert "tl = QVBoxLayout(self.transport_bar)" in source
+    assert "transport_header.addLayout(mid, 2)" in source
+    assert "tl.addLayout(transport_header)" in source
+    assert "tl.addLayout(seek)" in source
+    assert "self.cur_time_lbl.setMinimumWidth(54)" in source
+    assert "self.tot_time_lbl.setMinimumWidth(54)" in source
+    assert "self.seek_slider.setMinimumWidth(100)" in source
+    assert "mid.addLayout(seek)" not in source
