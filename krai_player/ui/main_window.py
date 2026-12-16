@@ -334,6 +334,8 @@ class FullscreenWindow(QWidget):
         self._cursor_poll_timer.setInterval(80)
         self._cursor_poll_timer.timeout.connect(self._poll_cursor_position)
         self._build_volume_osd()
+        if show_now_playing:
+            self._build_now_playing_overlay()
 
     def _build_volume_osd(self):
         self._volume_osd = QFrame(self)
@@ -413,8 +415,6 @@ class FullscreenWindow(QWidget):
         self._volume_osd_animation.finished.connect(self._on_volume_osd_animation_finished)
         self._volume_osd_hiding = False
         self._volume_osd.hide()
-        if show_now_playing:
-            self._build_now_playing_overlay()
 
     def _build_now_playing_overlay(self):
         """Show track metadata as clean, right-aligned text without a card."""
