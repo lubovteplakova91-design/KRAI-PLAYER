@@ -1168,8 +1168,11 @@ class KraiMainWindow(QMainWindow):
         self._ab_repeat_seek_in_progress = False
 
         self.setWindowTitle("KRAI PLAYER — Premium Silver")
-        self.setMinimumSize(760, 560)
-        self.resize(1380, 860)
+        self.setMinimumSize(680, 420)
+        available_geometry = self.screen().availableGeometry()
+        initial_width = min(1380, max(680, int(available_geometry.width() * 0.92)))
+        initial_height = min(860, max(420, int(available_geometry.height() * 0.90)))
+        self.resize(initial_width, initial_height)
         if os.path.exists(logo_path):
             self.setWindowIcon(QIcon(logo_path))
         self.setAcceptDrops(True)
