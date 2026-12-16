@@ -4,6 +4,8 @@ import json
 import time
 from pathlib import Path
 
+from .constants import DEFAULT_VOLUME
+
 
 def get_app_data_dir() -> Path:
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
@@ -94,7 +96,7 @@ class MediaDatabase:
 
     def _seed_defaults(self):
         defaults = {
-            "volume": "80",
+            "volume": str(DEFAULT_VOLUME),
             "muted": "0",
             "playback_rate": "1.0",
             "shuffle": "0",
