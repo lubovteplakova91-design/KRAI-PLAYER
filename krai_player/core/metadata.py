@@ -1,4 +1,5 @@
 import os
+import base64
 import hashlib
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal
@@ -8,7 +9,8 @@ VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv", ".m4v", ".ts", ".mpg", ".mpeg", ".3gp"
 }
 AUDIO_EXTENSIONS = {
-    ".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".wma", ".opus", ".alac", ".aiff"
+    ".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".wma", ".opus", ".alac", ".aiff",
+    ".ape", ".wv", ".mid", ".midi", ".mod", ".xm", ".it"
 }
 SUBTITLE_EXTENSIONS = {".srt", ".ass", ".ssa", ".sub", ".vtt"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -150,12 +152,44 @@ def _extract_embedded_art(mf, file_path: str) -> str:
                 if art_bytes.startswith(b"\x89PNG"):
                     ext = ".png"
 
-    # FLAC pictures
+    # FLAC and Ogg/Vorbis/Opus pictures. Vorbis comments store the
+    # FLAC picture block as base64 in METADATA_BLOCK_PICTURE.
     if art_bytes is None and hasattr(mf, "pictures") and mf.pictures:
         pic = mf.pictures[0]
         art_bytes = pic.data
         if "png" in getattr(pic, "mime", "").lower():
             ext = ".png"
+
+    if art_bytes is None and tags:
+        encoded_pictures = tags.get("metadata_block_picture", [])
+        if isinstance(encoded_pictures, (str, bytes)):
+            encoded_pictures = [encoded_pictures]
+        for encoded in encoded_pictures:
+            try:
+                from mutagen.flac import Picture
+                raw = base64.b64decode(encoded)
+                picture = Picture(raw)
+                art_bytes = picture.data
+                if "png" in (picture.mime or "").lower():
+                    ext = ".png"
+                if art_bytes:
+                    break
+            except Exception:
+                continue
+
+    # APEv2 cover art stores a filename, NUL, then the image bytes.
+    if art_bytes is None and tags:
+        for key in ("Cover Art (Front)", "Cover Art (Back)"):
+            try:
+                value = tags.get(key)
+                raw = bytes(value) if value is not None else b""
+                if b"\\x00" in raw:
+                    art_bytes = raw.split(b"\\x00", 1)[1]
+                    if art_bytes.startswith(b"\\x89PNG"):
+                        ext = ".png"
+                    break
+            except Exception:
+                continue
 
     if art_bytes:
         digest = hashlib.sha256(file_path.encode("utf-8", errors="ignore")).hexdigest()[:20]
