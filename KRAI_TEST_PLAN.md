@@ -199,3 +199,15 @@ Workflow 49824621659 on commit `ad40d4feed4474948ca1a1849a4b50cac521bcc4` comple
 - VLC runtime was copied and Inno Setup produced a 277.0 MB offline installer.
 
 This evidence predates the latest EQ, WASAPI, title-overlay, Ctrl+M and elapsed-time changes. It also predates the new frozen-EXE `--smoke-test` step. A new CI run for the current branch is pending. No install/uninstall, audio playback, video-frame or real WASAPI acceptance is implied.
+
+
+| `tests/test_video_controls.py` | VID-026–VID-032 | Fake LibVLC player verifies frame-step, snapshot, aspect-ratio, zoom clamping, and image-adjustment calls. |
+| `tests/test_time_display.py` | AUD-050, AUD-052 | Tests elapsed/remaining output and boundary conditions. |
+| `tests/test_visualizer_worker.py` | VIS-013–VIS-015 | Tests that capture exits and releases the recorder on pause/stop/mute. |
+
+Additional UI behavior added since the previous test-plan revision:
+- Ctrl+M toggles the same compact Mini Player used by the toolbar.
+- Clicking the elapsed-time label toggles elapsed/remaining display; the chosen mode is persisted and shared with compact mode.
+- Video context menu now includes A–B repeat markers, single-frame advance, PNG snapshot, aspect ratios, zoom, brightness, contrast and saturation.
+
+All these latest tests are pending in the current Windows CI run. Passing mocked API tests will not replace real video/audio hardware acceptance.
