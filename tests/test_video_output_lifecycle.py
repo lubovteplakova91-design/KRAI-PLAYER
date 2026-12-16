@@ -12,10 +12,20 @@ class FakeVideoPlayer:
         self.fail_on = None
 
     def set_hwnd(self, handle):
-        self.calls.append(handle)
+        self.calls.append(("hwnd", handle))
         if handle == self.fail_on:
             raise RuntimeError("simulated SetVideoOutput failure")
         self.bound = handle
+
+    def set_media(self, media):
+        self.calls.append(("media", media))
+
+    def play(self):
+        self.calls.append(("play",))
+        return 0
+
+    def has_vout(self):
+        return True
 
     def stop(self):
         pass
@@ -41,7 +51,7 @@ def test_engine_video_output_rebind_rolls_back_failed_hwnd(monkeypatch):
     player.fail_on = 222
 
     assert not engine.set_video_output(222)
-    assert player.calls == [111, 222, 111]
+    assert player.calls == [("hwnd", 111), ("hwnd", 222), ("hwnd", 111)]
     assert player.bound == 111
     assert engine.video_widget_id == 111
 
@@ -630,3 +640,49 @@ def test_video_music_tab_round_trips_keep_libvlc_on_current_surface_hwnd(monkeyp
     host.hide()
     host.deleteLater()
     app.processEvents()
+
+
+def test_engine_force_reapplies_same_hwnd_to_libvlc(monkeypatch):
+    player = FakeVideoPlayer()
+    engine = make_engine(monkeypatch, player)
+    engine.video_widget_id = 4242
+
+    assert engine.set_video_output(4242, force=True)
+    assert player.calls == [("hwnd", 4242)]
+    assert engine.video_widget_id == 4242
+
+    engine.release()
+
+
+def test_load_and_play_reapplies_current_hwnd_after_video_media_replacement(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    player = FakeVideoPlayer()
+    engine = make_engine(monkeypatch, player)
+    engine.video_widget_id = 4242
+    media_object = object()
+    engine.instance = SimpleNamespace(media_new=lambda _path: media_object)
+    engine._apply_equalizer = lambda: None
+    engine._autodetect_external_subtitle = lambda _path: None
+    monkeypatch.setattr(
+        "krai_player.core.engine.QTimer.singleShot",
+        lambda *_args: None,
+    )
+    video_file = tmp_path / "episode-02.mp4"
+    video_file.write_bytes(b"test media placeholder")
+
+    engine.load_and_play(
+        str(video_file),
+        {"media_type": "video", "title": "Episode 2"},
+    )
+
+    assert player.calls == [
+        ("media", media_object),
+        ("hwnd", 4242),
+        ("play",),
+    ]
+    assert engine.video_widget_id == 4242
+
+    engine.release()
