@@ -16,7 +16,10 @@ class AudioSpectrumWorker(QThread):
         self._active = True
 
     def set_active(self, active: bool):
-        self._active = bool(active)
+        # Pausing the player ends the WASAPI recorder thread; resume creates a
+        # fresh recorder instead of continuing to sample while KRAI is paused.
+        if not active:
+            self.requestInterruption()
 
     def run(self):
         try:
@@ -52,11 +55,6 @@ class AudioSpectrumWorker(QThread):
             while not self.isInterruptionRequested():
                 samples = recorder.record(numframes=self.BLOCK_SIZE)
                 if samples is None or len(samples) == 0:
-                    continue
-
-                if not self._active:
-                    smooth *= 0.72
-                    self.spectrum_ready.emit([float(v) for v in smooth])
                     continue
 
                 audio = np.asarray(samples, dtype=np.float32)
