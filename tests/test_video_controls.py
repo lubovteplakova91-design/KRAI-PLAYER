@@ -34,6 +34,9 @@ class FakeVideoPlayer:
         self.calls.append(("adjust", option, value))
         return 0
 
+    def audio_set_volume(self, value):
+        pass
+
     def stop(self):
         pass
 
