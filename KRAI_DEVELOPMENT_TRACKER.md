@@ -405,3 +405,14 @@ GitHub API вернул 0 pull requests для репозитория в тек�
 - `python -m pytest -q`: PASS (3 tests).
 - PyInstaller step: IN PROGRESS at the time of this update.
 - This is CI evidence for package importability and the three smoke tests only. It does not prove Windows GUI startup, audible playback, fullscreen video, RTSS export, or installer behavior.
+
+
+### Additional build evidence — baseline package CI run 49823577534
+
+- GitHub Actions conclusion: SUCCESS.
+- `compileall`: passed.
+- `pytest`: 3 passed in 0.49s.
+- PyInstaller one-folder build: completed successfully; 211 files were uploaded as a 51,550,655-byte artifact.
+- Artifact SHA-256: `579fa4771ece600a0a79a0ad5b1ad5c40cd9c440a50f588271fd3e284d0f6d2a`.
+- Artifact is from commit `34d4e6e68ddb839a032c281a23501ac4f3a85a60`, before the subsequent volume-default/keyboard-step changes and before switching CI to the full offline installer script.
+- This is not an accepted release: no bundled VLC runtime was verified, no EXE startup smoke test was run, no installer was created, and no Windows 11 manual/hardware acceptance was performed.
