@@ -128,3 +128,137 @@ def test_handle_media_keys_dispatch_to_the_existing_player_queue():
         KraiMainWindow.handle_media_key(host, command)
 
     assert calls == ["toggle", "next", "previous", "stop"]
+
+
+def test_configurable_shortcuts_accept_the_default_bindings():
+    from PySide6.QtGui import QKeySequence
+    from krai_player.ui.main_window import (
+        DEFAULT_CONFIGURABLE_SHORTCUTS, validate_shortcut_bindings,
+    )
+
+    valid, error = validate_shortcut_bindings({
+        action: QKeySequence(value)
+        for action, value in DEFAULT_CONFIGURABLE_SHORTCUTS.items()
+    })
+
+    assert valid
+    assert error == ""
+
+
+def test_configurable_shortcuts_reject_empty_bindings():
+    from PySide6.QtGui import QKeySequence
+    from krai_player.ui.main_window import validate_shortcut_bindings
+
+    valid, error = validate_shortcut_bindings({
+        "play_pause": QKeySequence("Space"),
+        "next_track": QKeySequence(),
+        "previous_track": QKeySequence("P"),
+        "mute": QKeySequence("M"),
+    })
+
+    assert not valid
+    assert "Следующий трек" in error
+
+
+def test_configurable_shortcuts_reject_duplicate_combinations():
+    from PySide6.QtGui import QKeySequence
+    from krai_player.ui.main_window import validate_shortcut_bindings
+
+    valid, error = validate_shortcut_bindings({
+        "play_pause": QKeySequence("Ctrl+Alt+1"),
+        "next_track": QKeySequence("Ctrl+Alt+1"),
+        "previous_track": QKeySequence("P"),
+        "mute": QKeySequence("M"),
+    })
+
+    assert not valid
+    assert "уже назначено" in error
+
+
+def test_configurable_shortcuts_reject_reserved_windows_and_player_keys():
+    from PySide6.QtGui import QKeySequence
+    from krai_player.ui.main_window import validate_shortcut_bindings
+
+    for reserved in ("Alt+Tab", "Alt+F4", "Ctrl+Shift+Esc", "Ctrl+Right", "Escape"):
+        valid, error = validate_shortcut_bindings({
+            "play_pause": QKeySequence(reserved),
+            "next_track": QKeySequence("N"),
+            "previous_track": QKeySequence("P"),
+            "mute": QKeySequence("M"),
+        })
+        assert not valid, reserved
+        assert "зарезервировано" in error, reserved
+
+
+def test_save_configurable_shortcuts_persists_and_rebinds_only_valid_input():
+    from types import SimpleNamespace
+    from PySide6.QtGui import QKeySequence
+    from krai_player.ui.main_window import KraiMainWindow
+
+    saved = {}
+    refresh_calls = []
+    class FakeLabel:
+        def setText(self, text):
+            self.text = text
+        def setStyleSheet(self, style):
+            self.style = style
+    class FakeEditor:
+        def __init__(self, value):
+            self.value = QKeySequence(value)
+        def keySequence(self):
+            return self.value
+
+    host = SimpleNamespace(
+        hotkey_editors={
+            "play_pause": FakeEditor("Space"),
+            "next_track": FakeEditor("Alt+N"),
+            "previous_track": FakeEditor("Alt+P"),
+            "mute": FakeEditor("Alt+M"),
+        },
+        db=SimpleNamespace(set_setting=lambda key, value: saved.__setitem__(key, value)),
+        hotkey_status_lbl=FakeLabel(),
+        _refresh_configurable_shortcuts=lambda: refresh_calls.append(True),
+    )
+
+    assert KraiMainWindow.save_configurable_shortcuts(host)
+    assert saved == {
+        "hotkey_play_pause": "Space",
+        "hotkey_next_track": "Alt+N",
+        "hotkey_previous_track": "Alt+P",
+        "hotkey_mute": "Alt+M",
+    }
+    assert refresh_calls == [True]
+    assert host.hotkey_status_lbl.text == "Сочетания сохранены."
+
+
+def test_invalid_configurable_shortcuts_are_not_persisted():
+    from types import SimpleNamespace
+    from PySide6.QtGui import QKeySequence
+    from krai_player.ui.main_window import KraiMainWindow
+
+    writes = []
+    class FakeLabel:
+        def setText(self, text):
+            self.text = text
+        def setStyleSheet(self, style):
+            self.style = style
+    class FakeEditor:
+        def __init__(self, value):
+            self.value = QKeySequence(value)
+        def keySequence(self):
+            return self.value
+
+    host = SimpleNamespace(
+        hotkey_editors={
+            "play_pause": FakeEditor("Space"),
+            "next_track": FakeEditor("N"),
+            "previous_track": FakeEditor("P"),
+            "mute": FakeEditor("M"),
+        },
+        db=SimpleNamespace(set_setting=lambda key, value: writes.append((key, value))),
+        hotkey_status_lbl=FakeLabel(),
+    )
+
+    assert not KraiMainWindow.save_configurable_shortcuts(host)
+    assert writes == []
+    assert "уже назначено" in host.hotkey_status_lbl.text
