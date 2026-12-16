@@ -927,6 +927,7 @@ class KraiMainWindow(QMainWindow):
         self.online_providers = create_online_providers()
         self.online_tracks: list[dict] = []
         self.online_worker: OnlineSearchWorker | None = None
+        self._shutdown_requested = False
         self._ab_repeat_a_ms = None
         self._ab_repeat_b_ms = None
         self._ab_repeat_seek_in_progress = False
@@ -4444,6 +4445,8 @@ class KraiMainWindow(QMainWindow):
         self.eq_preset_combo.setCurrentText("Custom")
 
     def start_online_search(self):
+        if self._shutdown_requested:
+            return
         query = self.online_search_input.text().strip()
         if not query:
             self.online_status_lbl.setText("Введите название трека или исполнителя.")
@@ -4461,6 +4464,8 @@ class KraiMainWindow(QMainWindow):
         worker.start()
 
     def _on_online_results_ready(self, results: list, errors: list):
+        if self._shutdown_requested:
+            return
         self.online_tracks = [track.as_dict() for track in results]
         self.online_results_list.clear()
         for track in self.online_tracks:
@@ -4687,6 +4692,8 @@ class KraiMainWindow(QMainWindow):
             NeonToast(self, "В этой папке нет новых видео для очереди")
 
     def start_folder_scan(self, folders: list[str], video_queue_folder: str | None = None):
+        if self._shutdown_requested:
+            return
         if self.scanner and self.scanner.isRunning():
             self._pending_folder_scans.append((list(folders), video_queue_folder))
             return
@@ -4700,6 +4707,9 @@ class KraiMainWindow(QMainWindow):
         self._update_video_library_controls()
 
     def _on_folder_scan_finished(self, count: int):
+        if self._shutdown_requested:
+            self._pending_folder_scans.clear()
+            return
         self.scan_status_lbl.setText(
             f"Обновлено: {count} файлов" if count else "Медиатека актуальна"
         )
@@ -4801,7 +4811,46 @@ class KraiMainWindow(QMainWindow):
             return True, 0
         return super().nativeEvent(eventType, message)
 
+    def _active_background_workers(self):
+        return [
+            worker
+            for worker in (self.online_worker, self.scanner)
+            if worker is not None and worker.isRunning()
+        ]
+
+    def _request_background_worker_shutdown(self) -> bool:
+        """Keep the parent window alive until its QThreads have really stopped."""
+        active = self._active_background_workers()
+        if not active:
+            return False
+
+        if not self._shutdown_requested:
+            self._shutdown_requested = True
+            self._pending_folder_scans.clear()
+            self.setEnabled(False)
+            for worker in active:
+                # The online worker checks interruption between providers;
+                # the scanner checks its cancellation flag while walking files.
+                if worker is self.scanner:
+                    worker.cancel()
+                else:
+                    worker.requestInterruption()
+                worker.finished.connect(self._finish_close_after_workers)
+
+        # Close can race with a worker finishing between isRunning() and
+        # signal connection. Re-check after connections and schedule a retry.
+        if not self._active_background_workers():
+            QTimer.singleShot(0, self.close)
+        return True
+
+    def _finish_close_after_workers(self):
+        if self._shutdown_requested and not self._active_background_workers():
+            self.close()
+
     def closeEvent(self, event):
+        if self._request_background_worker_shutdown():
+            event.ignore()
+            return
         self.save_current_progress()
         app = QCoreApplication.instance()
         if app is not None and getattr(self, "_fullscreen_input_filter", None):
