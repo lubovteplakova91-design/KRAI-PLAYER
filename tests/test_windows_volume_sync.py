@@ -106,3 +106,29 @@ def test_application_mute_toggles_windows_and_libvlc_together():
 
     assert endpoint.muted is True
     assert engine_state["muted"] is True
+
+
+def test_volume_up_unmutes_windows_even_when_slider_value_cannot_increase():
+    endpoint = FakeEndpoint(volume=1.0, muted=True)
+    volume = SimpleNamespace(
+        refresh_endpoint=lambda: None,
+        get_muted=lambda: endpoint.muted,
+        set_muted=lambda value: setattr(endpoint, "muted", bool(value)),
+    )
+    engine_state = {"muted": False}
+    engine = SimpleNamespace(
+        is_muted=lambda: engine_state["muted"],
+        set_mute=lambda value: engine_state.update(muted=bool(value)),
+    )
+    slider = SimpleNamespace(value=lambda: 100, setValue=lambda _value: None)
+    owner = SimpleNamespace(
+        _windows_volume=volume,
+        engine=engine,
+        vol_slider=slider,
+        _sync_mute_buttons=lambda _muted: None,
+        _show_fullscreen_volume_osd=lambda: None,
+    )
+
+    assert KraiMainWindow.handle_media_key(owner, 2) == 100
+    assert endpoint.muted is False
+    assert engine_state["muted"] is False
