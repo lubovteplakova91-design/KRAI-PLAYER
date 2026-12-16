@@ -27,15 +27,48 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install pytest
       - name: Compile application package
-        run: python -m compileall -q main.py krai_player
+        run: python -m compileall -q .
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q
       - name: Build standalone application and offline installer
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name != 'pull_request' || startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: .\build_windows.ps1
+      - name: Install, launch and uninstall the offline installer
+        if: github.event_name != 'pull_request' || startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Join-Path $PWD "release/KRAI_Setup.exe"
+          if (!(Test-Path $installer)) { throw "KRAI_Setup.exe was not created." }
+          if ((Get-Item $installer).Length -lt 10000000) { throw "Installer is unexpectedly small." }
+          $installDir = Join-Path $env:RUNNER_TEMP "KRAI_PLAYER_InstallTest"
+          $install = Start-Process -FilePath $installer -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$installDir") -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer returned exit code $($install.ExitCode)." }
+          $appExe = Join-Path $installDir "KRAI_PLAYER.exe"
+          if (!(Test-Path $appExe)) { throw "Installed application EXE is missing." }
+          if (!(Test-Path (Join-Path $installDir "vlc/libvlc.dll"))) { throw "Installed VLC runtime is missing." }
+          if (!(Test-Path (Join-Path $installDir "vlc/plugins"))) { throw "Installed VLC plugins are missing." }
+          $previousQt = $env:QT_QPA_PLATFORM
+          $env:QT_QPA_PLATFORM = "offscreen"
+          try {
+            $app = Start-Process -FilePath $appExe -PassThru
+            Start-Sleep -Seconds 10
+            $app.Refresh()
+            if ($app.HasExited) { throw "Installed application exited during the 10-second startup check." }
+            Stop-Process -Id $app.Id -Force
+          } finally {
+            if ($null -eq $previousQt) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
+            else { $env:QT_QPA_PLATFORM = $previousQt }
+          }
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          if (!(Test-Path $uninstaller)) { throw "Inno Setup uninstaller is missing." }
+          $remove = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { throw "Uninstaller returned exit code $($remove.ExitCode)." }
+          if (Test-Path $installDir) { throw "Installation directory remains after uninstall." }
+          Write-Host "Installer install, application launch, VLC runtime and uninstall checks passed."
       - name: Upload offline installer
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
