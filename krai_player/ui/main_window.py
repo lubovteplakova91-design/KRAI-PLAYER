@@ -4749,18 +4749,34 @@ class KraiMainWindow(QMainWindow):
         request.setRawHeader(b"User-Agent", b"KRAI-PLAYER/1.0")
         reply = self._online_artwork_manager.get(request)
         reply.setReadBufferSize(4 * 1024 * 1024)
-        self._online_artwork_replies[reply] = item
+        self._online_artwork_replies[reply] = {
+            "item": item, "data": bytearray(), "too_large": False
+        }
+        reply.readyRead.connect(
+            lambda current_reply=reply: self._consume_online_artwork_data(current_reply)
+        )
         reply.finished.connect(
             lambda current_reply=reply: self._finish_online_artwork(current_reply)
         )
 
+    def _consume_online_artwork_data(self, reply):
+        state = self._online_artwork_replies.get(reply)
+        if state is None:
+            return
+        state["data"].extend(bytes(reply.readAll()))
+        if len(state["data"]) > 4 * 1024 * 1024:
+            state["too_large"] = True
+            reply.abort()
+
     def _finish_online_artwork(self, reply):
-        item = self._online_artwork_replies.pop(reply, None)
+        state = self._online_artwork_replies.pop(reply, None)
+        item = state.get("item") if state else None
         try:
-            if item is None or reply.error():
+            if item is None or state["too_large"] or reply.error():
                 return
-            payload = bytes(reply.readAll())
-            if not payload or len(payload) > 4 * 1024 * 1024:
+            state["data"].extend(bytes(reply.readAll()))
+            payload = bytes(state["data"])
+            if not payload:
                 return
             pixmap = QPixmap()
             if not pixmap.loadFromData(payload):
