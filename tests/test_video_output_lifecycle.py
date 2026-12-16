@@ -883,7 +883,7 @@ def test_fullscreen_stays_full_size_during_twenty_video_episode_changes(
     player = FakeVideoPlayer()
     engine = make_engine(monkeypatch, player)
     engine.video_widget_id = surface_hwnd
-    engine.instance = SimpleNamespace(media_new=lambda path: path)
+    engine.instance = SimpleNamespace(media_new=lambda path: path, release=lambda: None)
     engine._apply_equalizer = lambda: None
     engine._autodetect_external_subtitle = lambda _path: None
     monkeypatch.setattr(
