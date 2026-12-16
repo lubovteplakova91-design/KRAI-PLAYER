@@ -2900,16 +2900,41 @@ class KraiMainWindow(QMainWindow):
             font.setBold(active)
             row.setFont(font)
 
-        # Keep the visible selection in sync with the track that is actually
-        # playing. This applies to manual Next/Previous, automatic advance,
-        # shuffle and crossfade handoff through on_engine_media_loaded().
+        # Do not change QListWidget's current/selected item here. Selection is
+        # user navigation state; the playing marker is the independent row
+        # background/font derived from the engine's active media path.
         if active_row is not None:
-            self.music_list.setCurrentItem(active_row)
             self.music_list.scrollToItem(active_row)
-        else:
-            # Do not leave a stale white selection on a previous track when
-            # the current media is not part of this playlist.
-            self.music_list.setCurrentItem(None)
+
+    def _sync_online_list_current_track(self):
+        """Mark the online result whose stream URL is currently loaded by LibVLC."""
+        if not hasattr(self, "online_results_list"):
+            return
+
+        current_path = str(getattr(self.engine, "current_path", "") or "")
+        active_row = None
+        for index in range(self.online_results_list.count()):
+            row = self.online_results_list.item(index)
+            track = row.data(Qt.UserRole)
+            if not isinstance(track, dict):
+                continue
+
+            stream_path = str(
+                track.get("stream_url") or track.get("file_path") or ""
+            )
+            active = bool(current_path and stream_path == current_path)
+            if active:
+                active_row = row
+            row.setBackground(QColor("#344B5C") if active else QColor(0, 0, 0, 0))
+            row.setForeground(QColor("#FFFFFF") if active else QColor("#D7DEE8"))
+            font = row.font()
+            font.setBold(active)
+            row.setFont(font)
+
+        # Keep the playback marker visible without moving the user's selected
+        # result or changing which item a subsequent Play button acts on.
+        if active_row is not None:
+            self.online_results_list.scrollToItem(active_row)
 
     def _populate_video_list(self, items: list[dict]):
         self.video_list.clear()
@@ -3423,6 +3448,8 @@ class KraiMainWindow(QMainWindow):
 
     def on_engine_state_changed(self, state: str):
         self._sync_video_list_current_item()
+        self._sync_music_list_current_track()
+        self._sync_online_list_current_track()
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         # The WASAPI analyser only captures music output. Do not let video
         # playback start phase-only animation that could look like a live FFT.
@@ -3551,6 +3578,7 @@ class KraiMainWindow(QMainWindow):
         # media_loaded fires for manual playback, automatic next-track changes,
         # and the crossfade handoff, so all paths update the same highlighted row.
         self._sync_music_list_current_track()
+        self._sync_online_list_current_track()
         self._crossfade_starting = False
         if getattr(self, "fullscreen_title_lbl", None):
             self.fullscreen_title_lbl.setText(info.get("title", "KRAI PLAYER"))
