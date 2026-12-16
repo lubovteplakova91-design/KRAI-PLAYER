@@ -934,3 +934,44 @@ def test_fullscreen_stays_full_size_during_twenty_video_episode_changes(
     host.deleteLater()
     app.processEvents()
     engine.release()
+
+
+def test_fullscreen_remains_open_when_playing_the_next_video_episode():
+    class PageStack:
+        def setCurrentIndex(self, index):
+            self.index = index
+
+    class Widget:
+        def setVisible(self, _visible):
+            pass
+
+    class Label:
+        def setText(self, _value):
+            pass
+
+    exits = []
+    owner = SimpleNamespace(
+        _is_fullscreen=True,
+        _current_page_key="video",
+        _visualizer_fullscreen=False,
+        _music_view_dirty=False,
+        _invalidate_video_output_rebind=lambda: 1,
+        engine=SimpleNamespace(
+            current_media_info={"media_type": "video"},
+        ),
+        pages=PageStack(),
+        transport_bar=Widget(),
+        search_input=Widget(),
+        sort_combo=Widget(),
+        page_header_lbl=Label(),
+        nav_buttons={},
+        _schedule_video_output_rebind=lambda: None,
+        exit_fullscreen=lambda: exits.append("exit"),
+    )
+
+    KraiMainWindow.switch_page(owner, "video", restore_playback=False)
+
+    assert owner._is_fullscreen is True
+    assert owner.pages.index == 0
+    assert owner._current_page_key == "video"
+    assert exits == []
