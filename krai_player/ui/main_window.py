@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
 from ..core.engine import KraiPlaybackEngine, EQ_PRESETS
+from ..core.online import InternetArchiveSearchWorker
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, NeonVisualizerWidget, NeonToast, PremiumIconButton
 
@@ -981,6 +982,9 @@ class KraiMainWindow(QMainWindow):
         self._visualizer_fullscreen = False
         self._visualizer_fullscreen_window = None
         self._mini_mode = False
+        self._mini_player_window = None
+        self._online_results = []
+        self._online_worker = None
         self._normal_window_size = None
         self._normal_minimum_size = None
         self._last_saved_pos = 0
@@ -1048,6 +1052,7 @@ class KraiMainWindow(QMainWindow):
         for key, text in [
             ("video", "🎬   Видео"),
             ("music", "🎵   Музыка"),
+            ("online", "☁   Онлайн-музыка"),
             ("settings", "⚙   Настройки"),
         ]:
             btn = QPushButton(text)
@@ -1111,6 +1116,7 @@ class KraiMainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_video_page())
         self.pages.addWidget(self._build_music_page())
+        self.pages.addWidget(self._build_online_page())
         self.pages.addWidget(self._build_settings_page())
         right_col.addWidget(self.pages, 1)
 
@@ -1616,6 +1622,54 @@ class KraiMainWindow(QMainWindow):
         self.playlist_tracks_list.itemDoubleClicked.connect(self.on_playlist_track_double_clicked)
         rl.addWidget(self.playlist_tracks_list, 1)
         lay.addWidget(right, 1)
+        return page
+
+    def _build_online_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        panel = QFrame()
+        panel.setProperty("class", "GlassPanel")
+        box = QVBoxLayout(panel)
+        box.setSpacing(12)
+
+        search_row = QHBoxLayout()
+        self.online_search_input = QLineEdit()
+        self.online_search_input.setPlaceholderText("Название композиции или исполнитель...")
+        self.online_search_input.returnPressed.connect(self.search_online_music)
+        search_row.addWidget(self.online_search_input, 1)
+        self.online_search_btn = QPushButton("Найти музыку")
+        self.online_search_btn.setProperty("class", "NeonPrimary")
+        self.online_search_btn.clicked.connect(self.search_online_music)
+        search_row.addWidget(self.online_search_btn)
+        self.online_play_all_btn = QPushButton("Играть найденное")
+        self.online_play_all_btn.setProperty("class", "NeonSecondary")
+        self.online_play_all_btn.clicked.connect(self.play_all_online_results)
+        self.online_play_all_btn.setEnabled(False)
+        search_row.addWidget(self.online_play_all_btn)
+        box.addLayout(search_row)
+
+        self.online_status_lbl = QLabel(
+            "Internet Archive · Бесплатные потоки без скачивания. Показываются только записи с CC BY / CC BY-SA / Public Domain / CC0."
+        )
+        self.online_status_lbl.setWordWrap(True)
+        self.online_status_lbl.setStyleSheet("color:#AEBBC6;font-size:11px;")
+        box.addWidget(self.online_status_lbl)
+
+        self.online_results_list = QListWidget()
+        self.online_results_list.setSelectionMode(QListWidget.SingleSelection)
+        self.online_results_list.setStyleSheet("""
+            QListWidget::item { color:#E8EDF2; padding:10px 12px; border:1px solid transparent; border-radius:9px; }
+            QListWidget::item:hover { background:rgba(160,184,202,0.16); border:1px solid rgba(205,220,232,0.22); }
+            QListWidget::item:selected { background:rgba(104,132,155,0.48); border:1px solid rgba(205,220,232,0.62); }
+        """)
+        self.online_results_list.itemDoubleClicked.connect(self._play_selected_online_result)
+        box.addWidget(self.online_results_list, 1)
+
+        hint = QLabel("Воспроизведение идёт через общий LibVLC-движок KRAI PLAYER: громкость Windows, эквалайзер и визуализатор остаются общими. Файлы не скачиваются.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#AEBBC6;font-size:11px;")
+        box.addWidget(hint)
+        layout.addWidget(panel, 1)
         return page
 
     def _build_settings_page(self) -> QWidget:
@@ -2621,8 +2675,8 @@ class KraiMainWindow(QMainWindow):
             QTimer.singleShot(delay_ms, self._reattach_video_output)
 
     def switch_page(self, key: str, restore_playback: bool = True):
-        mapping = {"video": 0, "music": 1, "settings": 2}
-        titles = {"video": "Видео", "music": "Музыка", "settings": "Настройки"}
+        mapping = {"video": 0, "music": 1, "online": 2, "settings": 3}
+        titles = {"video": "Видео", "music": "Музыка", "online": "Онлайн-музыка", "settings": "Настройки"}
         if key not in mapping:
             key = "video"
 
@@ -2652,6 +2706,66 @@ class KraiMainWindow(QMainWindow):
             # Rebind after Qt exposes the page and again after layout/native
             # surface creation has settled.
             self._schedule_video_output_rebind()
+
+    def search_online_music(self):
+        query = self.online_search_input.text().strip()
+        if not query:
+            self.online_status_lbl.setText("Введите название композиции или исполнителя.")
+            return
+        if self._online_worker is not None and self._online_worker.isRunning():
+            self.online_status_lbl.setText("Предыдущий поиск ещё выполняется.")
+            return
+        self.online_search_btn.setEnabled(False)
+        self.online_play_all_btn.setEnabled(False)
+        self.online_results_list.clear()
+        self._online_results = []
+        self.online_status_lbl.setText("Ищем записи с разрешающей лицензией в Internet Archive…")
+        worker = InternetArchiveSearchWorker(query, limit=12, parent=self)
+        worker.results_ready.connect(self._on_online_results)
+        worker.error_occurred.connect(self._on_online_search_error)
+        worker.finished.connect(self._on_online_search_finished)
+        self._online_worker = worker
+        worker.start()
+
+    def _on_online_results(self, results):
+        self._online_results = list(results or [])
+        self.online_results_list.clear()
+        for index, result in enumerate(self._online_results):
+            license_name = result.get("license_url", "").split("/licenses/")[-1].strip("/")
+            if "publicdomain" in result.get("license_url", ""):
+                license_name = "Public Domain / CC0"
+            label = f"{result.get('title', 'Без названия')}\n{result.get('artist', 'Неизвестный исполнитель')}  ·  Internet Archive  ·  {license_name or 'Creative Commons'}"
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, index)
+            item.setToolTip(f"{result.get('title', '')}\n{result.get('artist', '')}\nЛицензия: {result.get('license_url', '')}\nИсточник: Internet Archive")
+            self.online_results_list.addItem(item)
+        self.online_play_all_btn.setEnabled(bool(self._online_results))
+        self.online_status_lbl.setText(
+            f"Найдено разрешённых для повторного использования записей: {len(self._online_results)}. Двойной щелчок — воспроизвести."
+            if self._online_results else "Подходящих записей с проверенной лицензией не найдено. Попробуйте другой запрос."
+        )
+
+    def _on_online_search_error(self, message):
+        self.online_status_lbl.setText(message)
+        NeonToast(self, message, is_error=True)
+
+    def _on_online_search_finished(self):
+        self.online_search_btn.setEnabled(True)
+        self._online_worker = None
+
+    def _play_selected_online_result(self, list_item):
+        index = list_item.data(Qt.UserRole)
+        self.play_online_result(int(index))
+
+    def play_online_result(self, index: int):
+        if not (0 <= int(index) < len(self._online_results)):
+            return
+        queue = list(self._online_results)
+        self.play_media_item(queue[int(index)], queue=queue, prompt_resume=False)
+
+    def play_all_online_results(self):
+        if self._online_results:
+            self.play_online_result(0)
 
     def refresh_all_views(self):
         search = self.search_input.text()
@@ -2983,7 +3097,7 @@ class KraiMainWindow(QMainWindow):
     def save_current_progress(self):
         """Persist the active item's last position before a switch, pause or exit."""
         path = self.engine.current_path
-        if not path:
+        if not path or str(path).lower().startswith(("http://", "https://")):
             return
         position = self.engine.get_position_ms()
         duration = self.engine.get_duration_ms()
@@ -3023,7 +3137,9 @@ class KraiMainWindow(QMainWindow):
         queue: list[dict] | None = None,
         prompt_resume: bool = True,
     ):
-        target_path = os.path.normpath(item["file_path"])
+        raw_path = str(item["file_path"])
+        is_remote = raw_path.lower().startswith(("http://", "https://"))
+        target_path = raw_path if is_remote else os.path.normpath(raw_path)
         target_tab = "video" if item.get("media_type") == "video" else "music"
         same_active_file = bool(
             self.engine.current_path
@@ -3050,6 +3166,22 @@ class KraiMainWindow(QMainWindow):
                 else:
                     self._sync_video_list_current_item()
                 return
+        if is_remote:
+            if self.engine.current_path:
+                self.save_current_progress()
+            self.play_queue = list(queue) if queue is not None else [item]
+            self.queue_index = next(
+                (index for index, queued in enumerate(self.play_queue)
+                 if str(queued.get("file_path", "")) == target_path),
+                0,
+            )
+            self._tab_playback_state["music"] = None
+            online_info = dict(item)
+            online_info["media_type"] = "audio"
+            online_info["is_online"] = True
+            self.engine.load_and_play(target_path, online_info, 0)
+            return
+
         if self.engine.current_path:
             self.save_current_progress()
 
@@ -3354,7 +3486,11 @@ class KraiMainWindow(QMainWindow):
                 self._crossfade_starting = True
                 self.play_next()
 
-        if abs(cur_ms - self._last_saved_pos) >= 5000 and self.engine.current_path:
+        if (
+            abs(cur_ms - self._last_saved_pos) >= 5000
+            and self.engine.current_path
+            and not str(self.engine.current_path).lower().startswith(("http://", "https://"))
+        ):
             self._last_saved_pos = cur_ms
             self.db.update_playback_progress(self.engine.current_path, cur_ms, dur_ms)
 
@@ -4136,6 +4272,10 @@ class KraiMainWindow(QMainWindow):
         if mini is not None:
             mini._closing = True
             mini.close()
+        worker = getattr(self, "_online_worker", None)
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            worker.wait(6000)
         self.save_current_progress()
         app = QCoreApplication.instance()
         if app is not None and getattr(self, "_fullscreen_input_filter", None):
