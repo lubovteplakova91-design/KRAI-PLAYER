@@ -74,3 +74,19 @@ def test_windows_video_surface_does_not_change_invalid_hwnd(monkeypatch):
 
     assert not window_module._ensure_video_surface_clip_children(999)
     assert api.style == 0
+
+
+def test_hiding_video_surface_cancels_pending_single_click_action():
+    app = QApplication.instance() or QApplication([])
+    surface = window_module.VideoSurface(lambda: None)
+    surface.show()
+    app.processEvents()
+    surface._click_timer.start()
+    assert surface._click_timer.isActive()
+
+    surface.hide()
+    app.processEvents()
+
+    assert not surface._click_timer.isActive()
+    surface.deleteLater()
+    app.processEvents()
