@@ -412,7 +412,7 @@
 ### Архитектурные проблемы
 - Baseline package/import mismatch.
 - В baseline большая UI orchestration сосредоточена в одном `main_window.py`; целевые границы session, Windows volume, crossfade, video output и provider adapters не оформлены как независимые контроллеры.
-- В candidate появился пакет `krai_player`, но необходимо проверить, что root-level legacy modules не дублируют реализацию.
+- В candidate появился пакет `krai_player`; проверены root-level `main_window.py`, `engine.py`, `database.py`, `metadata.py`, `widgets.py` и `theme.py`: это короткие compatibility wrappers, импортирующие canonical package, а не независимые копии runtime-логики.
 - Нужна единая authoritative playback session и проверка отсутствия конфликтующих источников состояния.
 - Mini Player должен оставаться контроллером общей сессии, а не отдельным player.
 
@@ -457,3 +457,11 @@
 
 Полный реестр 286 требований восстановлен без изменения оригинальных формулировок и нумерации. Построчная матрица содержит все 286 пунктов. Исходный baseline имеет подтверждённые структурные и build blockers, а несколько подсистем отсутствовали или были неполными. Release candidate заметно расширен: package tree, online adapters, 13 EQ presets, новые тесты и более строгий Windows pipeline. Однако актуальная installer build на момент среза ещё выполнялась, а физическая Windows 11 acceptance не проводилась. Поэтому проект **не может быть объявлен готовым**, и VERIFIED остаётся 0.
 
+
+
+## 9. Дополнительная проверка файлов candidate после подготовки матрицы
+
+- Проверены root-level `main_window.py`, `engine.py`, `database.py`, `metadata.py`, `widgets.py`, `theme.py`: каждый является тонким compatibility wrapper к `krai_player.*`. Это снимает конкретное опасение о двух независимых копиях этих модулей на уровне данных файлов.
+- В candidate присутствуют обе копии Inno Setup script: `installer/KRAI_Setup.iss` (используется build script) и корневой `KRAI_Setup.iss`. Они имеют одинаковую длину и видимое содержимое; желательно оставить один canonical script и генерировать/проверять идентичность второго, чтобы избежать расхождения в будущем.
+- Повторная статическая проверка `build_windows.ps1` не обнаружила вычисления/сверки SHA-256 скачиваемых Python/VLC/VC++/Inno Setup архивов. `Download-File` проверяет минимальный размер и повторяет загрузку, но минимальный размер не является криптографической проверкой целостности. Поэтому BLD-018 остаётся нерешённым и в candidate.
+- Candidate run #270 остаётся выполняющимся на момент этого дополнения: compileall и pytest завершились успешно, installer build ещё не завершён; install/launch/uninstall и artifact upload ещё не подтверждены.
