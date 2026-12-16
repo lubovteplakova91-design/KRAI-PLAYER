@@ -794,7 +794,7 @@ def test_natural_video_episode_end_uses_same_next_episode_path():
     assert owner.queue_index == 0
 
 
-def test_switching_back_to_video_does_not_destroy_active_fullscreen_session():
+def test_switching_tabs_safely_exits_fullscreen_and_allows_video_return():
     class PageStack:
         def setCurrentIndex(self, index):
             self.index = index
@@ -810,7 +810,7 @@ def test_switching_back_to_video_does_not_destroy_active_fullscreen_session():
     exits = []
     owner = SimpleNamespace(
         _is_fullscreen=True,
-        _current_page_key="music",
+        _current_page_key="video",
         _visualizer_fullscreen=False,
         _invalidate_video_output_rebind=lambda: 1,
         engine=SimpleNamespace(
@@ -823,12 +823,22 @@ def test_switching_back_to_video_does_not_destroy_active_fullscreen_session():
         page_header_lbl=Label(),
         nav_buttons={},
         _schedule_video_output_rebind=lambda: None,
-        exit_fullscreen=lambda: exits.append("exit"),
     )
 
-    KraiMainWindow.switch_page(owner, "video", restore_playback=False)
+    def exit_fullscreen():
+        exits.append("exit")
+        owner._is_fullscreen = False
 
-    assert owner._is_fullscreen is True
+    owner.exit_fullscreen = exit_fullscreen
+
+    KraiMainWindow.switch_page(owner, "music", restore_playback=False)
+    assert owner._is_fullscreen is False
+    assert owner.pages.index == 1
+    assert owner._current_page_key == "music"
+    assert exits == ["exit"]
+
+    KraiMainWindow.switch_page(owner, "video", restore_playback=False)
+    assert owner._is_fullscreen is False
     assert owner.pages.index == 0
     assert owner._current_page_key == "video"
-    assert exits == []
+    assert exits == ["exit"]
