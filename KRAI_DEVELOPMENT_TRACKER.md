@@ -429,3 +429,12 @@ GitHub API вернул 0 pull requests для репозитория в тек�
 - Root-level modules are now compatibility re-export wrappers to the canonical `krai_player` package; tests assert the legacy imports resolve to the canonical classes.
 - Added `--smoke-test` to the application entrypoint and wired the full build script to run the frozen EXE with Qt offscreen before creating the installer. This tests Qt/LibVLC startup only, not sound output or video frames.
 - The full offline installer workflow is in progress; no installer result is claimed yet.
+
+
+### Feature implementation in progress — visualizer lifecycle and overlay
+
+- WASAPI worker no longer keeps calling `recorder.record()` while paused/inactive. It exits its capture loop on interruption and closes the recorder context.
+- Engine now stops capture on pause/stop, stops it while muted, and creates a fresh worker on resume/unmute; shutdown uses a bounded wait and reports a timeout.
+- Added tests with a fake loopback recorder for recorder-context closure, engine mute behavior, and pause/stop lifecycle.
+- Fullscreen visualizer now shows title only, at the top-right, without artist or a card. Long titles are allowed to wrap. Added an offscreen Qt layout test.
+- These changes await the latest Windows CI run. They do not prove actual WASAPI device behavior or measured 60 FPS.
