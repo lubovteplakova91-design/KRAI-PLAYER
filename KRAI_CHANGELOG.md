@@ -145,3 +145,9 @@ No accepted Windows 11 x64 KRAI PLAYER release or offline installer is recorded 
 - CI run #256 for the candidate was queued at the time of this entry. No result is claimed.
 - Earlier successful installer artifacts from `implementation-foundation` (e.g. run #139) are from older commits and are not release artifacts for this candidate.
 - No physical Windows 11 hardware acceptance has been performed. No requirement is promoted to DONE based on static source inspection or build compilation alone.
+
+## 2026-12-16 — Release candidate CI correction
+- Fixed fullscreen visualizer overlay initialization: the optional now-playing overlay is now initialized from `FullscreenWindow.__init__`, not from the volume OSD builder.
+- CI exposed the regression: compile passed; 25 tests passed and the visualizer overlay test failed before this correction.
+- Configure the release-candidate branch push to publish the installer artifact after successful install/launch/uninstall checks.
+- Awaiting the rerun for the corrected branch head; no installer artifact is claimed until it is produced and verified.
