@@ -1733,7 +1733,7 @@ class KraiMainWindow(QMainWindow):
         self.vol_slider.valueChanged.connect(self.on_volume_changed)
         vol.addWidget(self.vol_slider)
 
-        self.vol_lbl = QLabel("80%")
+        self.vol_lbl = QLabel(f"{DEFAULT_VOLUME}%")
         vol.addWidget(self.vol_lbl)
 
         self.mini_mode_btn = PremiumIconButton("mini")
