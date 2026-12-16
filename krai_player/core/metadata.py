@@ -1,5 +1,7 @@
 import os
+import base64
 import hashlib
+import struct
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from .database import get_app_data_dir
@@ -128,9 +130,124 @@ def _find_sidecar_image(media_path: Path, media_type: str) -> str:
     return ""
 
 
+def _picture_values(tags, keys: tuple[str, ...]):
+    """Yield picture tag values without assuming a Mutagen tag container type."""
+    for key in keys:
+        try:
+            value = tags.get(key)
+        except AttributeError:
+            value = tags[key] if key in tags else None
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            yield from value
+        else:
+            yield value
+
+
+def _tag_payload(value) -> bytes:
+    """Return bytes from Mutagen ASF attributes or ordinary bytes-like values."""
+    raw = getattr(value, "value", value)
+    if isinstance(raw, memoryview):
+        return raw.tobytes()
+    if isinstance(raw, bytes):
+        return raw
+    try:
+        return bytes(raw)
+    except (TypeError, ValueError):
+        return b""
+
+
+def _decode_base64_tag(value) -> bytes:
+    raw = value if isinstance(value, bytes) else str(value or "").encode("ascii", errors="ignore")
+    raw = b"".join(raw.split())
+    if not raw:
+        return b""
+    try:
+        return base64.b64decode(raw, validate=True)
+    except (ValueError, base64.binascii.Error):
+        return b""
+
+
+def _parse_flac_picture_block(payload: bytes) -> tuple[bytes, str]:
+    """Decode a FLAC picture block embedded as a Vorbis comment's base64 value."""
+    try:
+        offset = 0
+
+        def read_u32() -> int:
+            nonlocal offset
+            if offset + 4 > len(payload):
+                raise ValueError("truncated FLAC picture block")
+            result = struct.unpack_from(">I", payload, offset)[0]
+            offset += 4
+            return result
+
+        read_u32()  # picture type
+        mime_length = read_u32()
+        if mime_length > len(payload) - offset:
+            raise ValueError("invalid FLAC picture MIME length")
+        mime = payload[offset:offset + mime_length].decode("ascii", errors="replace")
+        offset += mime_length
+
+        description_length = read_u32()
+        if description_length > len(payload) - offset:
+            raise ValueError("invalid FLAC picture description length")
+        offset += description_length
+
+        # Width, height, colour depth and indexed-colour count.
+        if offset + 16 > len(payload):
+            raise ValueError("truncated FLAC picture dimensions")
+        offset += 16
+        image_length = read_u32()
+        if image_length <= 0 or image_length > len(payload) - offset:
+            raise ValueError("invalid FLAC picture data length")
+        return payload[offset:offset + image_length], mime
+    except (ValueError, struct.error):
+        return b"", ""
+
+
+def _parse_asf_picture(payload: bytes) -> tuple[bytes, str]:
+    """Decode the ASF WM/Picture byte-array structure."""
+    if len(payload) < 6:
+        return b"", ""
+    image_length = int.from_bytes(payload[1:5], "little", signed=False)
+    if image_length <= 0:
+        return b"", ""
+
+    offset = 5
+    mime_end = payload.find(b"\0", offset)
+    if mime_end < 0:
+        return b"", ""
+    mime = payload[offset:mime_end].decode("utf-8", errors="replace").strip()
+    offset = mime_end + 1
+
+    description_end = payload.find(b"\0", offset)
+    if description_end < 0:
+        return b"", ""
+    offset = description_end + 1
+
+    image = payload[offset:offset + image_length]
+    if len(image) != image_length:
+        return b"", ""
+    return image, mime
+
+
+def _image_extension(art_bytes: bytes, mime: str = "") -> str:
+    mime = str(mime or "").lower()
+    if "png" in mime or art_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if "webp" in mime or (len(art_bytes) >= 12 and art_bytes[:4] == b"RIFF" and art_bytes[8:12] == b"WEBP"):
+        return ".webp"
+    if "bmp" in mime or art_bytes.startswith(b"BM"):
+        return ".bmp"
+    if "gif" in mime or art_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    return ".jpg"
+
+
 def _extract_embedded_art(mf, file_path: str) -> str:
     art_bytes = None
-    ext = ".jpg"
+    mime = ""
     tags = getattr(mf, "tags", None)
     if tags:
         # ID3 APIC frames (MP3)
@@ -139,28 +256,58 @@ def _extract_embedded_art(mf, file_path: str) -> str:
                 frame = tags[key]
                 art_bytes = getattr(frame, "data", None)
                 mime = getattr(frame, "mime", "")
-                if "png" in mime.lower():
-                    ext = ".png"
                 break
+
         # MP4/M4A covr atom
         if art_bytes is None and "covr" in tags:
             covers = tags["covr"]
             if covers:
                 art_bytes = bytes(covers[0])
-                if art_bytes.startswith(b"\x89PNG"):
-                    ext = ".png"
 
-    # FLAC pictures
-    if art_bytes is None and hasattr(mf, "pictures") and mf.pictures:
-        pic = mf.pictures[0]
-        art_bytes = pic.data
-        if "png" in getattr(pic, "mime", "").lower():
-            ext = ".png"
+        # Ogg Vorbis and Opus commonly store FLAC picture blocks as
+        # base64-encoded METADATA_BLOCK_PICTURE comments.
+        if art_bytes is None:
+            for value in _picture_values(
+                tags, ("metadata_block_picture", "METADATA_BLOCK_PICTURE")
+            ):
+                block = _decode_base64_tag(value)
+                if block:
+                    art_bytes, mime = _parse_flac_picture_block(block)
+                    if art_bytes:
+                        break
+
+        # Legacy Vorbis comments may carry the raw image in COVERART.
+        if art_bytes is None:
+            mime_values = list(_picture_values(tags, ("coverartmime", "COVERARTMIME")))
+            cover_mime = str(mime_values[0]) if mime_values else ""
+            for value in _picture_values(tags, ("coverart", "COVERART")):
+                art_bytes = _decode_base64_tag(value)
+                if art_bytes:
+                    mime = cover_mime
+                    break
+
+        # WMA/ASF stores one or more binary ASF picture structures in WM/Picture.
+        if art_bytes is None:
+            for value in _picture_values(tags, ("WM/Picture", "wm/picture")):
+                art_bytes, mime = _parse_asf_picture(_tag_payload(value))
+                if art_bytes:
+                    break
+
+    # FLAC files expose decoded picture objects through mf.pictures.
+    if art_bytes is None and getattr(mf, "pictures", None):
+        for pic in mf.pictures:
+            art_bytes = getattr(pic, "data", None)
+            mime = getattr(pic, "mime", "")
+            if art_bytes:
+                break
 
     if art_bytes:
+        art_bytes = bytes(art_bytes)
+        ext = _image_extension(art_bytes, mime)
         digest = hashlib.sha256(file_path.encode("utf-8", errors="ignore")).hexdigest()[:20]
         out_path = get_app_data_dir() / "covers" / f"{digest}{ext}"
         if not out_path.exists():
+            out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(art_bytes)
         return str(out_path)
     return ""
