@@ -321,6 +321,7 @@ class FullscreenWindow(QWidget):
         self._controls_animation = None
         self._hide_after_fade = False
         self._last_cursor_position = None
+        self._screen_change_window = None
         self._wheel_delta_accum = 0
 
         self._hide_controls_timer = QTimer(self)
@@ -541,15 +542,41 @@ class FullscreenWindow(QWidget):
         self._controls_animation.finished.connect(self._on_controls_fade_finished)
 
     def _position_controls_overlay(self):
-        if not self._controls_overlay:
+        overlay = self._controls_overlay
+        if not overlay:
             return
-        top_left = self.mapToGlobal(
-            QPoint(0, max(0, self.height() - self.CONTROLS_HEIGHT))
+
+        # Qt geometry is expressed in device-independent (logical) pixels.
+        # Keep the panel's size and local bottom offset in that same space;
+        # Qt applies the active monitor's device-pixel ratio at the native
+        # window boundary. Never multiply these values by DPR ourselves.
+        panel_height = min(
+            max(1, int(self.CONTROLS_HEIGHT)),
+            max(1, int(self.height())),
         )
-        self._controls_overlay.setGeometry(
-            top_left.x(), top_left.y(), self.width(), self.CONTROLS_HEIGHT
-        )
-        self._controls_overlay.raise_()
+        panel_width = max(1, int(self.width()))
+        local_y = max(0, int(self.height()) - panel_height)
+
+        if overlay.isWindow():
+            # The transport panel is a Qt.Tool top-level window even though
+            # setParent(self, Qt.Tool) retains an owner relationship. Its
+            # setGeometry() therefore needs virtual-desktop/global coordinates.
+            # Resolve the fullscreen host's global origin first, then add the
+            # local bottom offset. This also handles monitors with negative or
+            # non-zero virtual-desktop origins.
+            origin = self.mapToGlobal(QPoint(0, 0))
+            x = int(origin.x())
+            y = int(origin.y()) + local_y
+        else:
+            # A true child widget is positioned in its parent's local space.
+            x = 0
+            y = local_y
+
+        overlay.setGeometry(x, y, panel_width, panel_height)
+        # Both the fullscreen host and transport window are topmost on Windows.
+        # Raising the separate tool HWND keeps the controls above VLC's native
+        # child video HWND without reparenting VideoSurface or changing VLC.
+        overlay.raise_()
 
     def _fade_controls(self, visible):
         if not self._controls_overlay or not self._controls_animation:
@@ -604,6 +631,32 @@ class FullscreenWindow(QWidget):
         super().resizeEvent(event)
         self._position_volume_osd()
         self._position_now_playing_overlay()
+        self._position_controls_overlay()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._position_controls_overlay()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # A window can be shown before Windows finishes assigning it to the
+        # target monitor. Reposition after show and whenever QWindow reports a
+        # monitor transition; geometry and DPR are always taken from Qt's
+        # current logical coordinate space.
+        handle = self.windowHandle()
+        if handle is not None and handle is not self._screen_change_window:
+            if self._screen_change_window is not None:
+                try:
+                    self._screen_change_window.screenChanged.disconnect(
+                        self._on_screen_changed
+                    )
+                except (RuntimeError, TypeError):
+                    pass
+            handle.screenChanged.connect(self._on_screen_changed)
+            self._screen_change_window = handle
+        self._position_controls_overlay()
+
+    def _on_screen_changed(self, _screen):
         self._position_controls_overlay()
 
     def _poll_cursor_position(self):
