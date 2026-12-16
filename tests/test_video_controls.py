@@ -7,6 +7,9 @@ class FakeVideoPlayer:
     def __init__(self):
         self.calls = []
 
+    def is_playing(self):
+        return True
+
     def pause(self):
         self.calls.append(("pause",))
 
