@@ -167,3 +167,47 @@ Covers ONL-001–ONL-026.
 - Clean installer test passes.
 - Every PASS is linked to exact commit SHA, workflow run/build number and test evidence.
 - All other statuses remain explicit; do not silently convert UNVERIFIED to DONE.
+
+
+## Implementation-foundation evidence update
+
+Workflow run: 49823577534 (Windows 11 GitHub-hosted runner, Python 3.11 x64).
+- Dependency installation: PASS.
+- Package compile step (`python -m compileall -q main.py krai_player`): PASS.
+- Automated smoke tests (`python -m pytest -q`): PASS, 3 tests.
+- PyInstaller build step: still running when this update was recorded.
+- The tests currently cover the entrypoint, actual `KraiMainWindow` import and audio/video/unknown extension classification. They do not cover actual media playback or Windows hardware.
+
+
+## Additional tests added on implementation-foundation
+
+| Test file | Coverage | Observable contract |
+|---|---|---|
+| `tests/test_settings.py` | AUD-026, AUD-027, AUD-050 | First-run volume is 50%; keyboard step is 2%; elapsed display is the default setting. |
+| `tests/test_equalizer.py` | AUD-060 | Exact thirteen preset names, ten bands each, bounded gain and preamp. |
+| `tests/test_visualizer_worker.py` | VIS-013–VIS-015 | Fake loopback recorder exits and closes its context on stop; engine mute/pause/stop paths request shutdown. |
+| `tests/test_visualizer_overlay.py` | VIS-025–VIS-028 | Offscreen Qt test for title-only top-right overlay and long-title layout. |
+| `tests/test_time_display.py` | AUD-050, AUD-052 | Elapsed/remaining formatter and zero/unknown-duration boundaries. |
+| `tests/test_app.py` | PRJ-002, BLD-014 | Real package imports and root compatibility wrappers resolve to canonical classes. |
+
+### Offline installer evidence
+
+Workflow 49824621659 on commit `ad40d4feed4474948ca1a1849a4b50cac521bcc4` completed successfully:
+- compileall passed;
+- 4 tests passed in 1.20s;
+- custom bootloader and final EXE both passed RTSS export verification;
+- VLC runtime was copied and Inno Setup produced a 277.0 MB offline installer.
+
+This evidence predates the latest EQ, WASAPI, title-overlay, Ctrl+M and elapsed-time changes. It also predates the new frozen-EXE `--smoke-test` step. A new CI run for the current branch is pending. No install/uninstall, audio playback, video-frame or real WASAPI acceptance is implied.
+
+
+| `tests/test_video_controls.py` | VID-026–VID-032 | Fake LibVLC player verifies frame-step, snapshot, aspect-ratio, zoom clamping, and image-adjustment calls. |
+| `tests/test_time_display.py` | AUD-050, AUD-052 | Tests elapsed/remaining output and boundary conditions. |
+| `tests/test_visualizer_worker.py` | VIS-013–VIS-015 | Tests that capture exits and releases the recorder on pause/stop/mute. |
+
+Additional UI behavior added since the previous test-plan revision:
+- Ctrl+M toggles the same compact Mini Player used by the toolbar.
+- Clicking the elapsed-time label toggles elapsed/remaining display; the chosen mode is persisted and shared with compact mode.
+- Video context menu now includes A–B repeat markers, single-frame advance, PNG snapshot, aspect ratios, zoom, brightness, contrast and saturation.
+
+All these latest tests are pending in the current Windows CI run. Passing mocked API tests will not replace real video/audio hardware acceptance.

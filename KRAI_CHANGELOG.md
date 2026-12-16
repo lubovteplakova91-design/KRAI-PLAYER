@@ -81,3 +81,54 @@ No accepted Windows 11 x64 KRAI PLAYER release or offline installer is recorded 
 - automated test results;
 - real Windows 11 acceptance results;
 - known limitations and rollback reference.
+
+
+## 2026-12-16 — Package and CI foundation (implementation-foundation)
+
+- Created branch `implementation-foundation` from `audit-documentation`; default/original branch `KRAI-PLAYER` remains untouched.
+- Added canonical package files under `krai_player/core/` and `krai_player/ui/`, plus package initializers. The code is copied from the baseline root-level modules; this is a structural repair, not a feature-completion claim.
+- Replaced placeholder test that referenced nonexistent `main.KraiPlayer` with import test for the actual `KraiMainWindow`, plus audio/video/unknown extension classification checks.
+- Updated Windows CI to install pytest explicitly, run `compileall`, and invoke `python -m pytest -q`.
+- CI run 49823577534 was created and was still queued at the time of this entry. No test pass is claimed yet.
+- No Windows 11 GUI, audio endpoint, LibVLC playback, visualizer, or native video HWND acceptance has been performed.
+- No requirement is marked DONE by this change.
+
+
+## CI milestone — package build artifact (not a release)
+
+- Workflow run: 49823577534 on commit `34d4e6e68ddb839a032c281a23501ac4f3a85a60`.
+- Result: SUCCESS. `compileall` passed, `pytest` reported 3 passed in 0.49s, and PyInstaller completed.
+- Artifact: `KRAI-PLAYER-windows-x64`, 51,550,655 bytes.
+- Artifact SHA-256: `579fa4771ece600a0a79a0ad5b1ad5c40cd9c440a50f588271fd3e284d0f6d2a`.
+- Limitation: this earlier workflow run used the simple PyInstaller step. It did not prove bundled VLC, RTSS export, offline installation, app startup, audible playback, or video output. Do not distribute as a release.
+- The workflow has since been changed to run `build_windows.ps1` and upload `release/KRAI_Setup.exe`. The updated workflow is being checked in the draft PR; its result is pending.
+
+
+## 2026-12-16 — Audio settings and packaging smoke-test work
+
+- Added `DEFAULT_VOLUME = 50` and applied it to new-library settings, engine fallback, and initial volume UI values. Existing saved volume is preserved.
+- Added `KEYBOARD_VOLUME_STEP = 2` for Up/Down in Qt and native key handling.
+- Added all thirteen EQ presets required by the specification: Flat, Bass, Rock, Pop, Jazz, Classical, Electronic, Hip-Hop, R&B, Vocal, Dance, Reggae and Podcast.
+- Added Preamp UI and persisted user-defined EQ preset save/select/delete behavior.
+- Added automated structural tests for EQ preset definitions and first-run volume defaults. Latest CI is pending; no DSP listening test is claimed.
+- Replaced root module duplicates with compatibility re-export wrappers to the canonical package.
+- Added `--smoke-test` mode and integrated a frozen EXE startup test into `build_windows.ps1`. It validates process startup and LibVLC player creation, not audible playback.
+
+
+## 2026-12-16 — Visualizer capture lifecycle and title overlay
+
+- Reworked WASAPI loopback lifecycle so pause/stop/mute request recorder shutdown rather than continuing to read blocks and merely decaying bars.
+- Resume/unmute starts a new worker after the previous recorder exits; engine release uses the same bounded stop path.
+- Added mocked tests for recorder context closure and engine stop paths.
+- Changed fullscreen visualizer overlay to title-only, small, top-right, no artist, no card; long text wraps. Added offscreen layout test.
+- Runtime capture quality, actual system loopback devices, and FPS remain unverified.
+
+
+## Offline installer CI milestone — successful, not yet release-accepted
+
+- Workflow run 49824621659, commit `ad40d4feed4474948ca1a1849a4b50cac521bcc4`: SUCCESS.
+- Automated tests: 4 passed in 1.20s; compileall passed.
+- RTSS export verified in both custom PyInstaller bootloader and final `KRAI_PLAYER.exe`: `RTSSHooksCompatibility = 0x00000000`.
+- VLC runtime bundled; Inno Setup successfully produced `release/KRAI_Setup.exe` (277.0 MB).
+- Artifact ID: 17012174633; SHA-256 of uploaded artifact archive: `79e6460051ebcdcf51e77d6dbac6412730debccc9c0d5ffe232f9d653fd79f0b`.
+- This build predates the later EQ/WASAPI/visualizer/time-display edits and predates the `--smoke-test` integration. It does not prove EXE startup, installation on a clean Windows 11 machine, audible playback, or visible video frames.
