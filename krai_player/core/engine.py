@@ -870,6 +870,65 @@ class KraiPlaybackEngine(QObject):
     def get_rate(self) -> float:
         return float(self.player.get_rate()) if self.player else 1.0
 
+    # --- Video presentation controls ---
+    def video_next_frame(self) -> bool:
+        if not self.player:
+            return False
+        try:
+            self.player.pause()
+            return int(self.player.next_frame()) == 0
+        except Exception as exc:
+            self.error_occurred.emit(f"Frame step failed: {exc}")
+            return False
+
+    def video_take_snapshot(self, filepath: str) -> bool:
+        if not self.player or not filepath:
+            return False
+        try:
+            return int(self.player.video_take_snapshot(0, str(filepath), 0, 0)) == 0
+        except Exception as exc:
+            self.error_occurred.emit(f"Video snapshot failed: {exc}")
+            return False
+
+    def set_video_aspect_ratio(self, aspect_ratio: str | None) -> bool:
+        if not self.player:
+            return False
+        try:
+            result = self.player.video_set_aspect_ratio(aspect_ratio)
+            return result in (None, 0)
+        except Exception as exc:
+            self.error_occurred.emit(f"Aspect ratio change failed: {exc}")
+            return False
+
+    def set_video_scale(self, scale: float) -> bool:
+        if not self.player:
+            return False
+        try:
+            result = self.player.video_set_scale(max(0.25, min(2.0, float(scale))))
+            return result in (None, 0)
+        except Exception as exc:
+            self.error_occurred.emit(f"Video zoom change failed: {exc}")
+            return False
+
+    def set_video_adjustment(self, adjustment: str, value: float) -> bool:
+        if not self.player or self.vlc is None:
+            return False
+        options = {
+            "brightness": self.vlc.VideoAdjustOption.Brightness,
+            "contrast": self.vlc.VideoAdjustOption.Contrast,
+            "saturation": self.vlc.VideoAdjustOption.Saturation,
+        }
+        option = options.get(str(adjustment).lower())
+        if option is None:
+            return False
+        try:
+            self.player.video_set_adjust_int(self.vlc.VideoAdjustOption.Enable, 1)
+            result = self.player.video_set_adjust_float(option, float(value))
+            return result in (None, 0)
+        except Exception as exc:
+            self.error_occurred.emit(f"Video adjustment failed: {exc}")
+            return False
+
     # --- Audio & Subtitle Tracks ---
     def _refresh_tracks(self):
         if not self.player:
