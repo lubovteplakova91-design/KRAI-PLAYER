@@ -167,3 +167,13 @@ Covers ONL-001–ONL-026.
 - Clean installer test passes.
 - Every PASS is linked to exact commit SHA, workflow run/build number and test evidence.
 - All other statuses remain explicit; do not silently convert UNVERIFIED to DONE.
+
+
+## Implementation-foundation evidence update
+
+Workflow run: 49823577534 (Windows 11 GitHub-hosted runner, Python 3.11 x64).
+- Dependency installation: PASS.
+- Package compile step (`python -m compileall -q main.py krai_player`): PASS.
+- Automated smoke tests (`python -m pytest -q`): PASS, 3 tests.
+- PyInstaller build step: still running when this update was recorded.
+- The tests currently cover the entrypoint, actual `KraiMainWindow` import and audio/video/unknown extension classification. They do not cover actual media playback or Windows hardware.
