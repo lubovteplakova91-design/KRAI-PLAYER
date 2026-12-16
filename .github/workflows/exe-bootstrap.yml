@@ -31,14 +31,14 @@ jobs:
           $root = Get-ChildItem "$env:RUNNER_TEMP\vlc" -Directory | Select-Object -First 1
           if (-not (Test-Path "$($root.FullName)\libvlc.dll")) { throw "libvlc.dll missing" }
           New-Item -ItemType Directory -Force -Path "vendor\vlc" | Out-Null
-          Copy-Item "$($root.FullName)\libvlc.dll","$($root.FullName)\libvlccore.dll" "vendor\vlc\"
+          Copy-Item "$($root.FullName)\*.dll" "vendor\vlc\"
           Copy-Item "$($root.FullName)\plugins" "vendor\vlc\plugins" -Recurse
       - name: Compile Python sources
         run: python -m compileall -q krai_app.py krai_player
       - name: Build EXE
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --windowed --name KRAI_PLAYER --onedir --collect-all vlc --add-binary "vendor\vlc\libvlc.dll;." --add-binary "vendor\vlc\libvlccore.dll;." --add-data "vendor\vlc\plugins;plugins" krai_app.py
+          pyinstaller --noconfirm --clean --windowed --name KRAI_PLAYER --onedir --collect-all vlc --add-data "vendor\vlc;vlc" krai_app.py
           if (-not (Test-Path "dist\KRAI_PLAYER\KRAI_PLAYER.exe")) { throw "EXE not produced" }
       - name: Smoke test startup
         shell: pwsh
