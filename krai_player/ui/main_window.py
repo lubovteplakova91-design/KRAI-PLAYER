@@ -2378,6 +2378,7 @@ class KraiMainWindow(QMainWindow):
             self._set_volume_widgets(vol)
             self.engine.set_volume(vol)
             self.db.set_setting("volume", str(vol))
+            self.engine.set_mute(self.db.get_setting("muted", "0") == "1")
         self._sync_mute_buttons(self.engine.is_muted())
         bands = json.loads(self.db.get_setting("eq_bands", "[0,0,0,0,0,0,0,0,0,0]"))
         preamp = float(self.db.get_setting("eq_preamp", "0.0"))
@@ -3334,6 +3335,7 @@ class KraiMainWindow(QMainWindow):
                     self._volume_sync_timer.stop()
                 self.engine.set_volume(val)
                 self._set_volume_widgets(val)
+                self.db.set_setting("volume", str(val))
         else:
             self.engine.set_volume(val)
             self._set_volume_widgets(val)
