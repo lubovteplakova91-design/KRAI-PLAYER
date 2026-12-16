@@ -3722,7 +3722,7 @@ class KraiMainWindow(QMainWindow):
             return {}
         valid = {}
         for name, preset in stored.items():
-            if not isinstance(name, str) or not name.strip() or name in EQ_PRESETS:
+            if not isinstance(name, str) or not name.strip() or name in EQ_PRESETS or name == "Custom":
                 continue
             if not isinstance(preset, dict) or not isinstance(preset.get("bands"), list):
                 continue
@@ -3761,7 +3761,7 @@ class KraiMainWindow(QMainWindow):
         name = name.strip()[:40]
         if not accepted or not name:
             return
-        if name in EQ_PRESETS:
+        if name in EQ_PRESETS or name == "Custom":
             QMessageBox.warning(self, "Эквалайзер", "Это имя зарезервировано встроенным пресетом.")
             return
         presets = self._get_custom_eq_presets()
