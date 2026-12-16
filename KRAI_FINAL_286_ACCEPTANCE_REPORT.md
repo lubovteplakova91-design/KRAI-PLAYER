@@ -384,3 +384,12 @@ The status column is the current candidate tracker status; baseline status is pr
 6. Повторный fullscreen; смена файла; закрытие видео; повторное открытие.
 7. Второй монитор и смена монитора, если доступны.
 8. Снимки/видеозапись до и после с видимой нижней частью кадра и панелью.
+
+
+## Дополнение: сквозная громкость Windows — обязательная приёмка (2026-12-17)
+
+**Статус: НЕ ПРИНЯТО; AUD-030 остаётся BROKEN.** В `krai_player/ui/main_window.py` обнаружены `WindowsMasterVolume`, 180-мс polling default endpoint, обратное обновление KRAI sliders/labels и запись из KRAI в Windows. В `krai_player/core/constants.py` задан `KEYBOARD_VOLUME_STEP = 2`. В Windows endpoint режиме `on_volume_changed` устанавливает LibVLC volume в 100%, чтобы избежать двойного attenuation.
+
+Однако реализация пока не удовлетворяет всему запросу: `toggle_mute` вызывает только LibVLC mute; Windows endpoint mute не читается/не задаётся этим адаптером. Не найдено подтверждённого механизма сохранения/точного восстановления последнего ненулевого уровня при mute/unmute и переобнаружения endpoint при смене default playback device. Наличие polling и обработчиков не является доказательством отсутствия скачков или feedback loop. Физическая проверка Windows 11 не выполнялась.
+
+Обязательные автоматические проверки: TST-VOL-001..008 — двусторонний round-trip endpoint/UI; external change; точный шаг 2%; mute/unmute с восстановлением; отсутствие echo/скачков; LibVLC gain без двойного attenuation и software fallback; смена/отключение/возврат аудиоустройства; COM failure/degraded state. Обязательная ручная матрица: Windows 11 x64, системный микшер, Quick Settings/Settings, аппаратные volume/mute keys, смена default playback device, воспроизведение и все режимы окна. AUD-018–AUD-030 не переводить в DONE/VERIFIED до прикрепления логов и видеодоказательств с реального Windows 11.
