@@ -1158,6 +1158,11 @@ class KraiMainWindow(QMainWindow):
         # queue must never remove media from the library or from disk.
         lists_row = QHBoxLayout()
         lists_row.setSpacing(10)
+        # Keep a reference to the row layout itself. Hiding its child panels
+        # during fullscreen does not remove this nested layout from the parent
+        # QVBoxLayout; its stretch factor would otherwise reserve a large blank
+        # region below the video surface.
+        self._video_lists_layout = lists_row
 
         library_panel = QFrame()
         library_panel.setProperty("class", "GlassPanel")
@@ -3878,6 +3883,12 @@ class KraiMainWindow(QMainWindow):
             "page_spacing": self._video_page_layout.spacing(),
             "surface_minimum_size": self.video_surface.minimumSize(),
             "surface_maximum_size": self.video_surface.maximumSize(),
+            "surface_stretch": self._video_page_layout.stretch(
+                self._video_page_layout.indexOf(self.video_surface)
+            ),
+            "lists_stretch": self._video_page_layout.stretch(
+                self._video_page_layout.indexOf(self._video_lists_layout)
+            ),
             "widgets": [],
         }
         chrome = [
@@ -3902,6 +3913,18 @@ class KraiMainWindow(QMainWindow):
         self._right_col_layout.setSpacing(0)
         self._video_page_layout.setContentsMargins(0, 0, 0, 0)
         self._video_page_layout.setSpacing(0)
+        # The list panels below the video are hidden in fullscreen, but their
+        # nested layout remains in the QVBoxLayout. A non-zero stretch on that
+        # now-empty layout reserves a blank/grey band at the bottom of the
+        # monitor. Give all available vertical space to VideoSurface instead.
+        surface_index = self._video_page_layout.indexOf(self.video_surface)
+        lists_index = self._video_page_layout.indexOf(self._video_lists_layout)
+        if surface_index >= 0:
+            self._video_page_layout.setStretch(surface_index, 1)
+        if lists_index >= 0:
+            self._video_page_layout.setStretch(lists_index, 0)
+        self._video_page_layout.invalidate()
+        self._video_page_layout.activate()
         # Remove stale windowed minimum constraints from the native child surface.
         # The layout remains its sole geometry owner; no second VLC surface/window
         # is created and the original size constraints are restored on exit.
@@ -4069,6 +4092,18 @@ class KraiMainWindow(QMainWindow):
             *saved.get("page_margins", (9, 9, 9, 9))
         )
         self._video_page_layout.setSpacing(saved.get("page_spacing", 6))
+        surface_index = self._video_page_layout.indexOf(self.video_surface)
+        lists_layout = getattr(self, "_video_lists_layout", None)
+        lists_index = self._video_page_layout.indexOf(lists_layout) if lists_layout is not None else -1
+        if surface_index >= 0:
+            self._video_page_layout.setStretch(
+                surface_index, saved.get("surface_stretch", 3)
+            )
+        if lists_index >= 0:
+            self._video_page_layout.setStretch(
+                lists_index, saved.get("lists_stretch", 2)
+            )
+        self._video_page_layout.invalidate()
         if self.video_surface:
             minimum = saved.get("surface_minimum_size")
             maximum = saved.get("surface_maximum_size")
