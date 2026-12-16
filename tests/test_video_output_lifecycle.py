@@ -608,6 +608,24 @@ def test_video_music_tab_round_trips_keep_libvlc_on_current_surface_hwnd(monkeyp
                 else:
                     assert not surface.isVisible()
 
+            # Exercise fullscreen only after the Video -> Music -> Video
+            # round-trip, which is the user's reported failure sequence.
+            host.showFullScreen()
+            app.processEvents()
+            video_layout.activate()
+            app.processEvents()
+            assert surface.isVisible()
+            assert surface.geometry() == video_page.rect(), (
+                f"scenario {scenario_index + 1}, cycle {cycle + 1}: "
+                f"fullscreen surface={surface.geometry().getRect()}, "
+                f"page={video_page.rect().getRect()}"
+            )
+            assert int(surface.winId()) == bound_handles[-1]
+            host.showNormal()
+            app.processEvents()
+            video_layout.activate()
+            assert surface.geometry() == video_page.rect()
+
     assert len(bound_handles) >= 120
     host.hide()
     host.deleteLater()
