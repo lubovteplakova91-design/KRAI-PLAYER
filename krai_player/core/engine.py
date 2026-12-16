@@ -89,6 +89,7 @@ class KraiPlaybackEngine(QObject):
         self._spectrum_worker: AudioSpectrumWorker | None = None
         self._spectrum_error_reported = False
         self._volume = DEFAULT_VOLUME
+        self._muted = False
         self._crossfade_player = None
         self._crossfade_target_path = ""
         self._crossfade_target_info = {}
@@ -139,6 +140,7 @@ class KraiPlaybackEngine(QObject):
             ]
             self.instance = vlc.Instance(args)
             self.player = self.instance.media_player_new()
+            self.player.audio_set_mute(self._muted)
             self._attach_end_event()
             # The video surface is embedded in Qt. Let Qt receive mouse and
             # keyboard events so double-click, right-click menus and shortcuts
@@ -857,26 +859,38 @@ class KraiPlaybackEngine(QObject):
     def get_volume(self) -> int:
         return self._volume
 
-    def set_mute(self, muted: bool):
+    def set_mute(self, muted: bool) -> bool:
+        """Set mute consistently on active and crossfade players.
+
+        The requested state is retained even before a player is created, and
+        applied to a newly-created LibVLC player during initialization.
+        """
         muted = bool(muted)
-        if self.player:
-            self.player.audio_set_mute(muted)
-        if self._crossfade_player is not None:
+        try:
+            if self.player is not None:
+                self.player.audio_set_mute(muted)
+            if self._crossfade_player is not None:
+                self._crossfade_player.audio_set_mute(muted)
+            self._muted = muted
             self._crossfade_muted = muted
-            self._crossfade_player.audio_set_mute(muted)
-        if self._last_state == "playing":
-            self._set_audio_spectrum_active(not muted)
+            if self._last_state == "playing":
+                self._set_audio_spectrum_active(not muted)
+            return self.player is not None
+        except Exception as exc:
+            self.error_occurred.emit(f"Не удалось изменить состояние Mute: {exc}")
+            return False
 
     def is_muted(self) -> bool:
-        if not self.player:
-            return False
-        try:
-            state = self.player.audio_get_mute()
-            # LibVLC returns -1 when mute state is unavailable; bool(-1)
-            # incorrectly reports that playback is muted.
-            return bool(state) if state in (0, 1, False, True) else False
-        except Exception:
-            return False
+        if self.player is not None:
+            try:
+                state = self.player.audio_get_mute()
+                # LibVLC returns -1 when the state is unavailable. In that
+                # case use the last successfully requested state, not bool(-1).
+                if state in (0, 1, False, True):
+                    self._muted = bool(state)
+            except Exception as exc:
+                self.error_occurred.emit(f"Не удалось прочитать состояние Mute: {exc}")
+        return self._muted
 
     def set_rate(self, rate: float):
         if self.player:
