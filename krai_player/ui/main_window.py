@@ -809,6 +809,7 @@ class KraiMainWindow(QMainWindow):
         self.repeat_mode = self.db.get_setting("repeat_mode", "off")
         self._is_seeking = False
         self._is_fullscreen = False
+        self._video_output_rebind_generation = 0
         self._visualizer_fullscreen = False
         self._visualizer_fullscreen_window = None
         self._mini_mode = False
@@ -2566,16 +2567,36 @@ class KraiMainWindow(QMainWindow):
             start_paused=not was_playing,
         )
 
-    def _reattach_video_output(self):
-        """Rebind LibVLC to the currently exposed native video surface."""
+    def _invalidate_video_output_rebind(self) -> int:
+        """Invalidate all delayed HWND callbacks scheduled for an older UI state."""
+        self._video_output_rebind_generation = (
+            int(getattr(self, "_video_output_rebind_generation", 0)) + 1
+        )
+        return self._video_output_rebind_generation
+
+    def _reattach_video_output(self, generation=None, expected_path=None) -> bool:
+        """Bind only the HWND belonging to the current page and media generation."""
+        if (
+            generation is not None
+            and generation != getattr(self, "_video_output_rebind_generation", 0)
+        ):
+            return False
+        if getattr(self, "_current_page_key", "video") != "video":
+            return False
+        if getattr(self, "_visualizer_fullscreen", False):
+            return False
+
         surface = getattr(self, "video_surface", None)
         pages = getattr(self, "pages", None)
         if surface is None or pages is None or pages.currentIndex() != 0:
-            return
+            return False
 
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         if media_info.get("media_type") != "video":
-            return
+            return False
+        current_path = str(getattr(self.engine, "current_path", "") or "")
+        if expected_path is not None and current_path != expected_path:
+            return False
 
         try:
             # A hidden QStackedWidget page can recreate its native HWND when
@@ -2588,16 +2609,39 @@ class KraiMainWindow(QMainWindow):
             surface.setAttribute(Qt.WA_NativeWindow, True)
             surface.raise_()
             win_id = int(surface.winId())
-            if win_id:
-                self.engine.set_video_output(win_id)
-                surface.raise_()
+            if not win_id:
+                return False
+            bound = self.engine.set_video_output(win_id)
+            if bound is False:
+                return False
+            surface.raise_()
+            return True
         except (RuntimeError, TypeError, ValueError):
-            return
+            return False
 
     def _schedule_video_output_rebind(self):
-        """Retry the VLC video HWND binding after page/media transitions settle."""
+        """Schedule retries tied to the media and page state that requested them."""
+        generation = self._invalidate_video_output_rebind()
+        if (
+            getattr(self, "_current_page_key", "video") != "video"
+            or getattr(self, "_visualizer_fullscreen", False)
+        ):
+            return generation
+
+        media_info = getattr(self.engine, "current_media_info", {}) or {}
+        if media_info.get("media_type") != "video":
+            return generation
+        expected_path = str(getattr(self.engine, "current_path", "") or "")
+        if not expected_path:
+            return generation
+
         for delay_ms in (0, 120, 350, 750, 1300):
-            QTimer.singleShot(delay_ms, self._reattach_video_output)
+            QTimer.singleShot(
+                delay_ms,
+                lambda token=generation, path=expected_path:
+                    self._reattach_video_output(token, path),
+            )
+        return generation
 
     def switch_page(self, key: str, restore_playback: bool = True):
         mapping = {"video": 0, "music": 1, "settings": 2, "online": 3}
@@ -2607,6 +2651,8 @@ class KraiMainWindow(QMainWindow):
         }
         if key not in mapping:
             key = "video"
+        if key != "video":
+            self._invalidate_video_output_rebind()
 
         target_tab = "video" if key == "video" else ("music" if key in ("music", "online") else None)
         media_info = getattr(self.engine, "current_media_info", {}) or {}
@@ -3740,6 +3786,9 @@ class KraiMainWindow(QMainWindow):
         if not self.engine.current_path or not self.video_surface:
             return
 
+        # Invalidate callbacks queued before the fullscreen layout transition.
+        self._invalidate_video_output_rebind()
+
         # Preserve LibVLC's native HWND: never reparent VideoSurface into a
         # second top-level window. On Windows, SetParent can leave VLC's child
         # HWND floating above its former parent and make fullscreen look like
@@ -3897,6 +3946,8 @@ class KraiMainWindow(QMainWindow):
             self.exit_visualizer_fullscreen()
             return
 
+        # Keep delayed video HWND callbacks from crossing a fullscreen host change.
+        self._invalidate_video_output_rebind()
         # Keep the main window (including the EQ panel) out of the
         # compositor while the transparent visualizer is hosted fullscreen.
         self._visualizer_was_maximized = self.isMaximized()

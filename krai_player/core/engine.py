@@ -174,15 +174,50 @@ class KraiPlaybackEngine(QObject):
         # signal marshals the slot safely to the receiver's thread.
         self.media_ended.emit(self.current_path or "")
 
-    def set_video_output(self, win_id: int):
-        self.video_widget_id = win_id
-        if self.player is not None and win_id:
+    def set_video_output(self, win_id: int) -> bool:
+        """Bind LibVLC to a native window and retain only a confirmed handle."""
+        try:
+            target = int(win_id)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if target <= 0 or self.player is None:
+            return False
+
+        previous = self.video_widget_id
+        if previous == target:
+            return True
+
+        def bind(handle: int):
             if sys.platform.startswith("win"):
-                self.player.set_hwnd(int(win_id))
+                self.player.set_hwnd(handle)
             elif sys.platform == "darwin":
-                self.player.set_nsobject(int(win_id))
+                self.player.set_nsobject(handle)
             else:
-                self.player.set_xwindow(int(win_id))
+                self.player.set_xwindow(handle)
+
+        try:
+            bind(target)
+        except Exception as exc:
+            rollback_ok = False
+            if previous:
+                try:
+                    bind(int(previous))
+                    rollback_ok = True
+                except Exception:
+                    rollback_ok = False
+            self.video_widget_id = previous if rollback_ok else None
+            detail = (
+                " Предыдущая привязка восстановлена."
+                if rollback_ok
+                else " Восстановить предыдущую привязку не удалось."
+            )
+            self.error_occurred.emit(
+                f"Не удалось привязать видеовывод LibVLC к HWND {target}: {exc}.{detail}"
+            )
+            return False
+
+        self.video_widget_id = target
+        return True
 
     @property
     def crossfade_active(self) -> bool:
