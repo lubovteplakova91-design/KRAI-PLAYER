@@ -512,3 +512,103 @@ def test_qt_native_video_surface_layout_survives_20_fullscreen_cycles_offscreen(
     host.hide()
     host.deleteLater()
     app.processEvents()
+
+
+def test_video_music_tab_round_trips_keep_libvlc_on_current_surface_hwnd(monkeypatch):
+    from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
+    from krai_player.ui.main_window import VideoSurface
+
+    app = _ensure_qt_application()
+    host = QWidget()
+    host.resize(1280, 720)
+    stack = QStackedWidget(host)
+    video_page = QWidget()
+    video_layout = QVBoxLayout(video_page)
+    video_layout.setContentsMargins(0, 0, 0, 0)
+    music_page = QWidget()
+    surface = VideoSurface(lambda: None)
+    video_layout.addWidget(surface)
+    stack.addWidget(video_page)
+    stack.addWidget(music_page)
+    host_layout = QVBoxLayout(host)
+    host_layout.setContentsMargins(0, 0, 0, 0)
+    host_layout.addWidget(stack)
+
+    bound_handles = []
+    engine = SimpleNamespace(
+        current_media_info={"media_type": "video"},
+        current_path="round-trip.mp4",
+        video_widget_id=0,
+        set_video_output=lambda hwnd: (
+            bound_handles.append(int(hwnd)) or True
+        ),
+    )
+    owner = SimpleNamespace(
+        _video_output_rebind_generation=0,
+        _current_page_key="video",
+        _visualizer_fullscreen=False,
+        _shutdown_requested=False,
+        _is_fullscreen=False,
+        engine=engine,
+        pages=stack,
+        video_surface=surface,
+        _video_page_layout=video_layout,
+    )
+    owner._invalidate_video_output_rebind = (
+        lambda: KraiMainWindow._invalidate_video_output_rebind(owner)
+    )
+    owner._reattach_video_output = (
+        lambda generation, expected_path:
+            KraiMainWindow._reattach_video_output(owner, generation, expected_path)
+    )
+    owner._schedule_video_output_rebind = (
+        lambda: KraiMainWindow._schedule_video_output_rebind(owner)
+    )
+    owner._on_video_surface_native_handle_changed = (
+        lambda: KraiMainWindow._on_video_surface_native_handle_changed(owner)
+    )
+    surface._native_handle_changed_callback = owner._on_video_surface_native_handle_changed
+
+    host.show()
+    app.processEvents()
+    original_parent = surface.parentWidget()
+    original_hwnd = int(surface.winId())
+    assert original_hwnd > 0
+
+    scenarios = [
+        ["video", "music", "video"],
+        ["video", "music", "video", "music", "video"],
+        ["video", "music", "video", "music", "video", "music", "video"],
+        ["video", "music", "video"],
+        ["video", "music", "video"],
+        ["video", "music", "video", "music", "video"],
+    ]
+    for scenario_index, scenario in enumerate(scenarios):
+        for cycle in range(20):
+            for page_key in scenario:
+                owner._current_page_key = page_key
+                stack.setCurrentIndex(0 if page_key == "video" else 1)
+                app.processEvents()
+                if page_key == "video":
+                    assert surface.isVisible(), (
+                        f"scenario {scenario_index + 1}, cycle {cycle + 1}: "
+                        "VideoSurface did not become visible"
+                    )
+                    assert surface.parentWidget() is original_parent
+                    current_hwnd = int(surface.winId())
+                    assert current_hwnd > 0
+                    assert bound_handles, (
+                        f"scenario {scenario_index + 1}, cycle {cycle + 1}: "
+                        "no LibVLC bind was requested"
+                    )
+                    assert bound_handles[-1] == current_hwnd, (
+                        f"scenario {scenario_index + 1}, cycle {cycle + 1}: "
+                        f"LibVLC={bound_handles[-1]:#x}, surface={current_hwnd:#x}"
+                    )
+                else:
+                    assert not surface.isVisible()
+
+    assert len(bound_handles) >= 120
+    host.hide()
+    host.deleteLater()
+    app.processEvents()
