@@ -812,7 +812,9 @@ def test_switching_tabs_safely_exits_fullscreen_and_allows_video_return():
         _is_fullscreen=True,
         _current_page_key="video",
         _visualizer_fullscreen=False,
+        _music_view_dirty=False,
         _invalidate_video_output_rebind=lambda: 1,
+        _capture_tab_playback_state=lambda _tab: None,
         engine=SimpleNamespace(
             current_media_info={"media_type": "video"},
         ),
