@@ -1,0 +1,58 @@
+name: KRAI PLAYER Windows EXE (bootstrap)
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exe-bootstrap" ]
+    paths: [ "krai_app.py", "krai_player/**", "requirements-exe.txt", ".github/workflows/exe-bootstrap.yml" ]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: "x64"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-exe.txt
+      - name: Download VLC runtime
+        shell: pwsh
+        run: |
+          $url = "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.zip"
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\vlc.zip"
+          if ((Get-Item "$env:RUNNER_TEMP\vlc.zip").Length -lt 10000000) { throw "VLC archive unexpectedly small" }
+          Expand-Archive "$env:RUNNER_TEMP\vlc.zip" "$env:RUNNER_TEMP\vlc" -Force
+          $root = Get-ChildItem "$env:RUNNER_TEMP\vlc" -Directory | Select-Object -First 1
+          if (-not (Test-Path "$($root.FullName)\libvlc.dll")) { throw "libvlc.dll missing" }
+          New-Item -ItemType Directory -Force -Path "vendor\vlc" | Out-Null
+          Copy-Item "$($root.FullName)\libvlc.dll","$($root.FullName)\libvlccore.dll" "vendor\vlc\"
+          Copy-Item "$($root.FullName)\plugins" "vendor\vlc\plugins" -Recurse
+      - name: Compile Python sources
+        run: python -m compileall -q krai_app.py krai_player
+      - name: Build EXE
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --windowed --name KRAI_PLAYER --onedir --collect-all vlc --add-binary "vendor\vlc\libvlc.dll;." --add-binary "vendor\vlc\libvlccore.dll;." --add-data "vendor\vlc\plugins;plugins" krai_app.py
+          if (-not (Test-Path "dist\KRAI_PLAYER\KRAI_PLAYER.exe")) { throw "EXE not produced" }
+      - name: Smoke test startup
+        shell: pwsh
+        run: |
+          $p = Start-Process "dist\KRAI_PLAYER\KRAI_PLAYER.exe" -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "Application exited during startup (exit $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+      - name: Create portable ZIP
+        shell: pwsh
+        run: Compress-Archive -Path "dist\KRAI_PLAYER\*" -DestinationPath "KRAI_PLAYER_Windows_x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KRAI_PLAYER_Windows_x64
+          path: KRAI_PLAYER_Windows_x64.zip
+          if-no-files-found: error
+          retention-days: 14
