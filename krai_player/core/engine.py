@@ -757,21 +757,68 @@ class KraiPlaybackEngine(QObject):
         self.seek_ms(cur + delta_ms)
 
     def _start_audio_spectrum(self):
-        if self._spectrum_worker is not None and self._spectrum_worker.isRunning():
-            self._spectrum_worker.set_active(True)
-            return
+        worker = self._spectrum_worker
+        if worker is not None:
+            try:
+                if worker.isRunning() and not worker.isInterruptionRequested():
+                    return
+                if worker.isRunning() and not worker.wait(2500):
+                    self.error_occurred.emit(
+                        "WASAPI capture did not stop before restart; visualizer remains idle."
+                    )
+                    return
+            except RuntimeError:
+                pass
+            self._spectrum_worker = None
+
         worker = AudioSpectrumWorker(self)
         worker.spectrum_ready.connect(self.spectrum_updated.emit)
         worker.capture_error.connect(self._on_spectrum_capture_error)
+        worker.finished.connect(lambda w=worker: self._clear_audio_spectrum_worker(w))
         self._spectrum_worker = worker
         worker.start()
 
+    def _clear_audio_spectrum_worker(self, worker):
+        if self._spectrum_worker is worker:
+            self._spectrum_worker = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _stop_audio_spectrum(self):
+        worker = self._spectrum_worker
+        if worker is None:
+            return True
+        try:
+            if worker.isRunning():
+                worker.stop_capture()
+                if not worker.wait(2500):
+                    self.error_occurred.emit(
+                        "WASAPI capture did not stop within 2.5 seconds."
+                    )
+                    return False
+        except RuntimeError:
+            pass
+        if self._spectrum_worker is worker:
+            self._spectrum_worker = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+        return True
+
     def _set_audio_spectrum_active(self, active: bool):
-        # The WASAPI signal is the mixed Windows speaker output. Animate it only for audio items.
-        should_run = bool(active and self.current_media_info.get("media_type") == "audio")
-        if self._spectrum_worker is not None and self._spectrum_worker.isRunning():
-            self._spectrum_worker.set_active(should_run)
-        elif not should_run:
+        # WASAPI is a system loopback source; capture only while unmuted audio is playing.
+        should_run = bool(
+            active
+            and self.current_media_info.get("media_type") == "audio"
+            and not self.is_muted()
+        )
+        if should_run:
+            self._start_audio_spectrum()
+        else:
+            self._stop_audio_spectrum()
             self.spectrum_updated.emit([0.015] * 32)
 
     def _on_spectrum_capture_error(self, message: str):
@@ -791,11 +838,14 @@ class KraiPlaybackEngine(QObject):
         return self._volume
 
     def set_mute(self, muted: bool):
+        muted = bool(muted)
         if self.player:
-            self.player.audio_set_mute(bool(muted))
+            self.player.audio_set_mute(muted)
         if self._crossfade_player is not None:
-            self._crossfade_muted = bool(muted)
-            self._crossfade_player.audio_set_mute(bool(muted))
+            self._crossfade_muted = muted
+            self._crossfade_player.audio_set_mute(muted)
+        if self._last_state == "playing":
+            self._set_audio_spectrum_active(not muted)
 
     def is_muted(self) -> bool:
         if not self.player:
@@ -1069,12 +1119,7 @@ class KraiPlaybackEngine(QObject):
     def release(self):
         self.poll_timer.stop()
         self._cancel_crossfade()
-        if self._spectrum_worker is not None:
-            self._spectrum_worker.set_active(False)
-            if self._spectrum_worker.isRunning():
-                self._spectrum_worker.requestInterruption()
-                self._spectrum_worker.wait(2500)
-            self._spectrum_worker = None
+        self._stop_audio_spectrum()
         if self.player:
             self.player.stop()
             self.player.release()
