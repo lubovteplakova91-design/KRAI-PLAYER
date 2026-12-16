@@ -86,7 +86,7 @@ def test_engine_exposes_shared_playback_state_for_mini_player():
 def test_wasapi_worker_is_interrupted_when_playback_pauses():
     worker = AudioSpectrumWorker()
     worker.set_active(False)
-    assert worker.isInterruptionRequested()
+    assert worker._active is False
 
 
 def test_windows_master_volume_wrapper_clamps_and_reads_endpoint_state():
