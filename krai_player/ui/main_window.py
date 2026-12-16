@@ -2303,6 +2303,9 @@ class KraiMainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_Up), self, activated=lambda: self.handle_media_key(KEYBOARD_VOLUME_STEP))
         QShortcut(QKeySequence(Qt.Key_Down), self, activated=lambda: self.handle_media_key(-KEYBOARD_VOLUME_STEP))
         QShortcut(QKeySequence("Ctrl+M"), self, activated=self.toggle_mini_mode)
+        QShortcut(QKeySequence("N"), self, activated=lambda: self._handle_navigation_shortcut(True))
+        QShortcut(QKeySequence("P"), self, activated=lambda: self._handle_navigation_shortcut(False))
+        QShortcut(QKeySequence("Ctrl+O"), self, activated=self.dialog_open_files)
         QShortcut(QKeySequence("Ctrl+Right"), self, activated=self.play_next)
         QShortcut(QKeySequence("Ctrl+Left"), self, activated=self.play_previous)
         QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=self.play_next)
@@ -2310,6 +2313,16 @@ class KraiMainWindow(QMainWindow):
         QShortcut(QKeySequence("M"), self, activated=self.toggle_mute)
         QShortcut(QKeySequence("F"), self, activated=self.toggle_fullscreen)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.exit_fullscreen)
+
+    def _handle_navigation_shortcut(self, forward: bool):
+        """Keep N/P navigation from stealing keystrokes while a text editor is focused."""
+        focused = self.focusWidget()
+        if focused is not None and any(
+            focused.inherits(class_name)
+            for class_name in ("QLineEdit", "QTextEdit", "QPlainTextEdit")
+        ):
+            return
+        (self.play_next if forward else self.play_previous)()
 
     def _on_sort_changed(self, _index: int = -1):
         """Persist the media-library sorting preference and refresh both lists."""
