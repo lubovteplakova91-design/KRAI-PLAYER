@@ -1,7 +1,7 @@
 name: Windows build
 
 concurrency:
-  group: krai-${{ github.workflow }}-${{ github.ref }}
+  group: krai-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 on:
