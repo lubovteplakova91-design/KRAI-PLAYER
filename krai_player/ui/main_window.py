@@ -266,6 +266,25 @@ def _set_fullscreen_video_layout_stretch(layout, surface, lists_layout, fullscre
     return saved
 
 
+def _format_audio_stats(info: dict) -> str:
+    """Append available numeric/codec details without inventing missing metadata."""
+    artist = str((info or {}).get("artist") or "")
+    info = info or {}
+    if info.get("media_type") != "audio":
+        return artist
+    details = []
+    codec = str(info.get("codec") or "").strip().upper()
+    if codec:
+        details.append(codec)
+    try:
+        bitrate = int(info.get("bitrate", 0) or 0)
+    except (TypeError, ValueError):
+        bitrate = 0
+    if bitrate > 0:
+        details.append(f"{bitrate} кбит/с")
+    return " · ".join([artist, *details]) if details else artist
+
+
 def _music_splitter_orientation(available_width: int):
     """Use columns on roomy windows and stacked, scrollable panels when narrow."""
     return Qt.Vertical if int(available_width) < 900 else Qt.Horizontal
@@ -4049,8 +4068,9 @@ class KraiMainWindow(QMainWindow):
         self._last_auto_advanced_path = None
         self.now_title_lbl.setText(info.get("title", "Без названия"))
         self.now_title_lbl.setToolTip(info.get("title", "Без названия"))
-        self.now_sub_lbl.setText(info.get("artist", ""))
-        self.now_sub_lbl.setToolTip(info.get("artist", ""))
+        audio_details = _format_audio_stats(info)
+        self.now_sub_lbl.setText(audio_details)
+        self.now_sub_lbl.setToolTip(audio_details)
         self.video_meta_lbl.setText(f"🎬 {info.get('title', '')} {info.get('resolution', '')}")
         initial_duration = int(info.get("duration_ms", 0) or 0)
         self._ab_repeat_a_ms = None
@@ -4078,8 +4098,8 @@ class KraiMainWindow(QMainWindow):
             self.fullscreen_tot_time_lbl.setText(f"−{format_ms(initial_duration)}" if initial_duration > 0 else "−00:00")
         self.music_title_lbl.setText(info.get("title", ""))
         self.music_title_lbl.setToolTip(info.get("title", ""))
-        self.music_artist_lbl.setText(info.get("artist", ""))
-        self.music_artist_lbl.setToolTip(info.get("artist", ""))
+        self.music_artist_lbl.setText(audio_details)
+        self.music_artist_lbl.setToolTip(audio_details)
         # media_loaded fires for manual playback, automatic next-track changes,
         # and the crossfade handoff, so all paths update the same highlighted row.
         self._sync_music_list_current_track()
