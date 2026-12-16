@@ -285,6 +285,11 @@ def _format_audio_stats(info: dict) -> str:
     return " · ".join([artist, *details]) if details else artist
 
 
+def _video_actions_direction(panel_width: int):
+    """Stack text actions before a video list panel becomes too narrow."""
+    return QBoxLayout.TopToBottom if int(panel_width) < 380 else QBoxLayout.LeftToRight
+
+
 def _music_splitter_orientation(available_width: int):
     """Use columns on roomy windows and stacked, scrollable panels when narrow."""
     return Qt.Vertical if int(available_width) < 900 else Qt.Horizontal
@@ -1224,11 +1229,7 @@ class KraiMainWindow(QMainWindow):
             actions_layout = getattr(self, layout_attr, None)
             actions_panel = getattr(self, panel_attr, None)
             if actions_layout is not None and actions_panel is not None:
-                direction = (
-                    QBoxLayout.TopToBottom
-                    if actions_panel.width() < 380
-                    else QBoxLayout.LeftToRight
-                )
+                direction = _video_actions_direction(actions_panel.width())
                 if actions_layout.direction() != direction:
                     actions_layout.setDirection(direction)
         splitter = getattr(self, "music_splitter", None)
