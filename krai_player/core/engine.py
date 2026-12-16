@@ -875,7 +875,11 @@ class KraiPlaybackEngine(QObject):
         if not self.player:
             return False
         try:
-            self.player.pause()
+            if self.player.is_playing():
+                self.player.pause()
+                self._last_state = "paused"
+                self._set_audio_spectrum_active(False)
+                self.state_changed.emit("paused")
             return int(self.player.next_frame()) == 0
         except Exception as exc:
             self.error_occurred.emit(f"Frame step failed: {exc}")
