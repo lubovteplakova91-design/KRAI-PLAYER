@@ -3241,7 +3241,9 @@ class KraiMainWindow(QMainWindow):
         self.now_sub_lbl.setText(info.get("artist", ""))
         self.video_meta_lbl.setText(f"🎬 {info.get('title', '')} {info.get('resolution', '')}")
         initial_duration = int(info.get("duration_ms", 0) or 0)
-        self.clear_ab_repeat()
+        self._ab_repeat_a_ms = None
+        self._ab_repeat_b_ms = None
+        self._ab_repeat_seek_in_progress = False
         self.cur_time_lbl.setText(format_track_position(0, initial_duration, self._show_remaining_time))
         is_video = info.get("media_type") == "video"
         if is_video and getattr(self, "_current_page_key", "") == "video":
