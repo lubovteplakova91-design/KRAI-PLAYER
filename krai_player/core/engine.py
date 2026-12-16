@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 from .audio_visualizer import AudioSpectrumWorker
+from .constants import DEFAULT_VOLUME
 
 
 def setup_vlc_environment() -> str | None:
@@ -80,7 +81,7 @@ class KraiPlaybackEngine(QObject):
         self._eq_bands: list[float] = [0.0] * 10
         self._spectrum_worker: AudioSpectrumWorker | None = None
         self._spectrum_error_reported = False
-        self._volume = 80
+        self._volume = DEFAULT_VOLUME
         self._crossfade_player = None
         self._crossfade_target_path = ""
         self._crossfade_target_info = {}
