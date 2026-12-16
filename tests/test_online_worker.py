@@ -69,3 +69,32 @@ def test_online_worker_can_query_a_single_selected_provider():
     worker.run()
 
     assert emitted == [([("solo", 10)], [])]
+
+
+def test_slow_provider_is_reported_at_deadline_without_blocking_other_results():
+    from time import sleep
+
+    class SlowProvider:
+        def search(self, query, limit=10):
+            sleep(0.25)
+            return ["too-late"]
+
+    class FastProvider:
+        def search(self, query, limit=10):
+            return ["fast-result"]
+
+    worker = OnlineSearchWorker(
+        {"slow": SlowProvider(), "fast": FastProvider()},
+        "all",
+        "test query",
+        timeout_seconds=0.05,
+    )
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+
+    worker.run()
+
+    assert emitted == [(
+        ["fast-result"],
+        ["slow: поиск превысил лимит 0.05 с"],
+    )]
