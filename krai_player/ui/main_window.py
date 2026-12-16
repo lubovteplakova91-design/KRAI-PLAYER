@@ -268,6 +268,133 @@ class ClickableTimeLabel(QLabel):
         super().mousePressEvent(event)
 
 
+class MiniPlayerWindow(QWidget):
+    """Independent compact controller bound to the main KRAI playback engine."""
+
+    def __init__(self, owner):
+        super().__init__(None, Qt.Tool | Qt.WindowStaysOnTopHint)
+        self.owner = owner
+        self._closing = False
+        self.setWindowTitle("KRAI PLAYER — Mini")
+        self.setFixedSize(690, 126)
+        self.setWindowOpacity(max(0.10, min(1.0, int(owner.db.get_setting("mini_window_opacity", "100")) / 100.0)))
+        self.setStyleSheet("""
+            QWidget { background: #171D24; color: #F1F5F8; font-family: Segoe UI; }
+            QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #AEBBC6,stop:1 #46535E); color:#10161C; border:1px solid #E4EBF0; border-radius:9px; padding:5px 10px; font-weight:700; }
+            QPushButton:hover { border:1px solid white; }
+            QLabel { color:#E8EDF2; background:transparent; }
+            QSlider::groove:horizontal { height:6px; background:#3B4650; border-radius:3px; }
+            QSlider::sub-page:horizontal { background:#D7E0E7; border-radius:3px; }
+            QSlider::handle:horizontal { width:13px; margin:-5px 0; border-radius:7px; background:#F4F7F9; border:1px solid #8997A2; }
+        """)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 9, 12, 9)
+        root.setSpacing(7)
+        header = QHBoxLayout()
+        self.title_label = QLabel("Нет воспроизводимой композиции")
+        self.title_label.setStyleSheet("font-size:13px;font-weight:700;color:#FFFFFF;")
+        self.title_label.setMinimumWidth(300)
+        header.addWidget(self.title_label, 1)
+        restore = QPushButton("Развернуть KRAI")
+        restore.clicked.connect(owner.restore_mini_mode)
+        header.addWidget(restore)
+        root.addLayout(header)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(7)
+        self.previous_button = QPushButton("⏮")
+        self.previous_button.setFixedWidth(38)
+        self.previous_button.clicked.connect(owner.play_previous)
+        controls.addWidget(self.previous_button)
+        self.play_button = QPushButton("▶")
+        self.play_button.setFixedWidth(42)
+        self.play_button.clicked.connect(owner.engine.toggle_play_pause)
+        controls.addWidget(self.play_button)
+        self.next_button = QPushButton("⏭")
+        self.next_button.setFixedWidth(38)
+        self.next_button.clicked.connect(owner.play_next)
+        controls.addWidget(self.next_button)
+        self.time_label = ClickableTimeLabel("00:00")
+        self.time_label.setFixedWidth(54)
+        self.time_label.clicked.connect(self._toggle_time_mode)
+        controls.addWidget(self.time_label)
+        self.seek_slider = QSlider(Qt.Horizontal)
+        self.seek_slider.setRange(0, 1000)
+        self.seek_slider.sliderPressed.connect(lambda: setattr(owner, "_is_seeking", True))
+        self.seek_slider.sliderReleased.connect(self._seek_released)
+        controls.addWidget(self.seek_slider, 1)
+        self.duration_label = QLabel("00:00")
+        self.duration_label.setFixedWidth(48)
+        controls.addWidget(self.duration_label)
+        self.mute_button = QPushButton("🔊")
+        self.mute_button.setFixedWidth(38)
+        self.mute_button.clicked.connect(owner.toggle_mute)
+        controls.addWidget(self.mute_button)
+        self.volume_slider = QSlider(Qt.Horizontal)
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setFixedWidth(92)
+        self.volume_slider.valueChanged.connect(owner.on_volume_changed)
+        controls.addWidget(self.volume_slider)
+        self.volume_label = QLabel("50%")
+        self.volume_label.setFixedWidth(38)
+        controls.addWidget(self.volume_label)
+        root.addLayout(controls)
+
+        owner.engine.position_changed.connect(self._on_position)
+        owner.engine.media_loaded.connect(self._on_media_loaded)
+        owner.engine.state_changed.connect(self._on_state)
+        self._on_media_loaded(owner.engine.current_media_info or {})
+        self._on_state(owner.engine.get_state())
+        self._on_position(owner.engine.get_position_ms(), owner.engine.get_duration_ms())
+        self._set_volume(owner.vol_slider.value())
+        self._set_muted(owner.engine.is_muted())
+
+    def _toggle_time_mode(self):
+        self.owner.toggle_time_display_mode()
+        self._on_position(self.owner.engine.get_position_ms(), self.owner.engine.get_duration_ms())
+
+    def _seek_released(self):
+        self.owner._is_seeking = False
+        duration = self.owner.engine.get_duration_ms()
+        if duration > 0:
+            self.owner.engine.seek_ms(int(self.seek_slider.value() * duration / 1000.0))
+
+    def _on_position(self, current_ms, duration_ms):
+        current = max(0, int(current_ms or 0))
+        duration = max(0, int(duration_ms or 0))
+        if not self.owner._is_seeking and duration > 0:
+            self.seek_slider.setValue(int(current * 1000 / duration))
+        if self.owner._time_display_mode == "remaining" and duration > 0:
+            self.time_label.setText(f"−{format_ms(max(0, duration - current))}")
+        else:
+            self.time_label.setText(format_ms(current))
+        self.duration_label.setText(format_ms(duration))
+
+    def _on_media_loaded(self, info):
+        info = info or {}
+        title = info.get("title") or os.path.basename(info.get("file_path", "")) or "Нет воспроизводимой композиции"
+        self.title_label.setText(title)
+
+    def _on_state(self, state):
+        self.play_button.setText("Ⅱ" if state == "playing" else "▶")
+
+    def _set_volume(self, value):
+        value = max(0, min(100, int(value)))
+        self.volume_slider.blockSignals(True)
+        self.volume_slider.setValue(value)
+        self.volume_slider.blockSignals(False)
+        self.volume_label.setText(f"{value}%")
+
+    def _set_muted(self, muted):
+        self.mute_button.setText("🔇" if muted else "🔊")
+
+    def closeEvent(self, event):
+        if not self._closing:
+            self._closing = True
+            self.owner.restore_mini_mode()
+        event.accept()
+
+
 def _style_chrome_volume_slider(slider: QSlider):
     """Metallic capsule groove and silver circular thumb for the volume control."""
     slider.setObjectName("ChromeVolumeSlider")
@@ -1769,71 +1896,29 @@ class KraiMainWindow(QMainWindow):
         parent_layout.addWidget(self.transport_bar)
 
     def toggle_mini_mode(self):
-        """Switch between the full player and a Winamp-like button-only compact window."""
-        if not self._mini_mode:
-            self._normal_window_size = QSize(self.size())
-            self._normal_minimum_size = QSize(self.minimumSize())
-            self._mini_mode = True
-            opacity = max(10, min(100, int(self.db.get_setting("mini_window_opacity", "100"))))
-            self.setWindowOpacity(opacity / 100.0)
-
-            self.main_content.hide()
-            # Video pages hide the regular transport strip; compact mode must
-            # explicitly expose it or the mini window becomes completely blank.
-            self.transport_bar.show()
-            for widget in (
-                self.now_title_lbl,
-                self.now_sub_lbl,
-                self.cur_time_lbl,
-                self.seek_slider,
-                self.tot_time_lbl,
-                self.vol_slider,
-                self.vol_lbl,
-            ):
-                widget.hide()
-
-            self.transport_bar.setFixedHeight(78)
-            self.transport_bar.layout().setContentsMargins(9, 7, 9, 7)
-            self.mini_mode_btn.set_icon_name("restore")
-            self.mini_mode_btn.setToolTip("Вернуть полный режим")
-            self.setMinimumSize(390, 108)
-            self.setMaximumSize(16777215, 16777215)
-            self.resize(430, 112)
-            self.setWindowTitle("KRAI PLAYER — Mini")
-            self.mini_mode_btn.setFocus(Qt.OtherFocusReason)
+        """Open or close a compact controller bound to the same playback engine."""
+        if self._mini_mode:
+            self.restore_mini_mode()
             return
+        self._mini_mode = True
+        self._mini_player_window = MiniPlayerWindow(self)
+        self.hide()
+        self._mini_player_window.show()
 
+    def restore_mini_mode(self):
+        if not self._mini_mode:
+            return
         self._mini_mode = False
-        self.setWindowOpacity(1.0)
-        self.main_content.show()
-        for widget in (
-            self.now_title_lbl,
-            self.now_sub_lbl,
-            self.cur_time_lbl,
-            self.seek_slider,
-            self.tot_time_lbl,
-            self.vol_slider,
-            self.vol_lbl,
-        ):
-            widget.show()
-
-        self.transport_bar.setFixedHeight(92)
-        self.transport_bar.layout().setContentsMargins(20, 10, 20, 10)
-        self.transport_bar.setVisible(getattr(self, "_current_page_key", "music") != "video")
-        self.mini_mode_btn.set_icon_name("mini")
-        self.mini_mode_btn.setToolTip("Компактный режим Winamp")
-        self.setMinimumSize(
-            self._normal_minimum_size or QSize(0, 0)
-        )
-        self.setWindowTitle("KRAI PLAYER — Premium Silver")
-        if self._normal_window_size and self._normal_window_size.isValid():
-            self.resize(self._normal_window_size)
-        else:
-            self.resize(1380, 860)
-        self._normal_window_size = None
-        self._normal_minimum_size = None
+        mini = getattr(self, "_mini_player_window", None)
+        self._mini_player_window = None
+        if mini is not None:
+            mini._closing = True
+            mini.hide()
+        self.showNormal()
         self.raise_()
         self.activateWindow()
+        self.setWindowOpacity(1.0)
+        self.setWindowTitle("KRAI PLAYER — Premium Silver")
 
     def _create_visualizer_style_selector(self, large=False):
         button = QPushButton("ОФОРМЛЕНИЕ  ▾")
@@ -2177,9 +2262,7 @@ class KraiMainWindow(QMainWindow):
         # Build the fullscreen overlay from the current playback state, including paused playback.
         current_ms = self.engine.get_position_ms()
         duration_ms = self.engine.get_duration_ms()
-        self.fullscreen_cur_time_lbl.setText(format_ms(current_ms))
-        remaining_ms = max(0, duration_ms - current_ms)
-        self.fullscreen_tot_time_lbl.setText(f"−{format_ms(remaining_ms)}" if duration_ms > 0 else "−00:00")
+        self._update_time_labels(current_ms, duration_ms)
         if duration_ms > 0:
             self.fullscreen_seek_slider.setValue(int((current_ms / duration_ms) * 1000))
         return panel
@@ -2283,8 +2366,8 @@ class KraiMainWindow(QMainWindow):
         percent = max(10, min(100, int(percent)))
         self.mini_opacity_lbl.setText(f"{percent}%")
         self.db.set_setting("mini_window_opacity", str(percent))
-        if self._mini_mode:
-            self.setWindowOpacity(percent / 100.0)
+        if self._mini_mode and getattr(self, "_mini_player_window", None):
+            self._mini_player_window.setWindowOpacity(percent / 100.0)
 
     def apply_ui_scale(self, *_):
         """Apply and persist the selected interface scale."""
@@ -2343,6 +2426,9 @@ class KraiMainWindow(QMainWindow):
             label = getattr(self, label_name, None)
             if label is not None:
                 label.setText(f"{value}%")
+        mini = getattr(self, "_mini_player_window", None)
+        if mini is not None:
+            mini._set_volume(value)
 
     def _poll_windows_volume(self):
         if self._windows_volume is None:
@@ -3189,6 +3275,9 @@ class KraiMainWindow(QMainWindow):
             self.fullscreen_play_pause_btn.set_icon_name(icon)
         if getattr(self, "visualizer_fullscreen_play_pause_btn", None):
             self.visualizer_fullscreen_play_pause_btn.set_icon_name(icon)
+        mini = getattr(self, "_mini_player_window", None)
+        if mini is not None:
+            mini._on_state(state)
         if state in ("paused", "ended"):
             self.save_current_progress()
         if state == "ended":
@@ -3262,6 +3351,9 @@ class KraiMainWindow(QMainWindow):
         self._last_auto_advanced_path = None
         self.now_title_lbl.setText(info.get("title", "Без названия"))
         self.now_sub_lbl.setText(info.get("artist", ""))
+        mini = getattr(self, "_mini_player_window", None)
+        if mini is not None:
+            mini._on_media_loaded(info)
         self.video_meta_lbl.setText(f"🎬 {info.get('title', '')} {info.get('resolution', '')}")
         initial_duration = int(info.get("duration_ms", 0) or 0)
         self._update_time_labels(0, initial_duration)
@@ -3327,6 +3419,9 @@ class KraiMainWindow(QMainWindow):
             self.fullscreen_mute_btn.set_icon_name(icon)
         if getattr(self, "visualizer_fullscreen_mute_btn", None):
             self.visualizer_fullscreen_mute_btn.set_icon_name(icon)
+        mini = getattr(self, "_mini_player_window", None)
+        if mini is not None:
+            mini._set_muted(muted)
 
     def handle_media_key(self, command):
         if command == "toggle":
@@ -4005,6 +4100,12 @@ class KraiMainWindow(QMainWindow):
         return super().nativeEvent(eventType, message)
 
     def closeEvent(self, event):
+        mini = getattr(self, "_mini_player_window", None)
+        self._mini_mode = False
+        self._mini_player_window = None
+        if mini is not None:
+            mini._closing = True
+            mini.close()
         self.save_current_progress()
         app = QCoreApplication.instance()
         if app is not None and getattr(self, "_fullscreen_input_filter", None):
