@@ -8,5 +8,6 @@ def test_new_library_uses_conservative_volume_default(tmp_path):
         assert DEFAULT_VOLUME == 50
         assert KEYBOARD_VOLUME_STEP == 2
         assert db.get_setting("volume") == "50"
+        assert db.get_setting("time_display_mode") == "elapsed"
     finally:
         db.conn.close()
