@@ -3183,6 +3183,9 @@ class KraiMainWindow(QMainWindow):
     def play_previous(self):
         if not self.play_queue:
             return
+        active_index = self._find_queue_index_for_current_media()
+        if active_index >= 0:
+            self.queue_index = active_index
         self.queue_index = (self.queue_index - 1) % len(self.play_queue)
         previous_item = self.play_queue[self.queue_index]
         if previous_item.get("is_online"):
