@@ -95,6 +95,15 @@ def make_window_owner(path="first.mp4"):
         video_surface=surface,
         _video_page_layout=SimpleNamespace(activate=lambda: None),
     )
+    # Bind the production methods to the light-weight owner used by these
+    # unbound-method tests, just as a KraiMainWindow instance would expose them.
+    owner._invalidate_video_output_rebind = (
+        lambda: KraiMainWindow._invalidate_video_output_rebind(owner)
+    )
+    owner._reattach_video_output = (
+        lambda generation, expected_path:
+            KraiMainWindow._reattach_video_output(owner, generation, expected_path)
+    )
     return owner, bound
 
 

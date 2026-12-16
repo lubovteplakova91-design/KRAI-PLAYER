@@ -3328,7 +3328,13 @@ class KraiMainWindow(QMainWindow):
 
     def on_engine_state_changed(self, state: str):
         self._sync_video_list_current_item()
-        self.visualizer.set_playback_active(state == "playing")
+        media_info = getattr(self.engine, "current_media_info", {}) or {}
+        # The WASAPI analyser only captures music output. Do not let video
+        # playback start phase-only animation that could look like a live FFT.
+        visualizer_active = (
+            state == "playing" and media_info.get("media_type") == "audio"
+        )
+        self.visualizer.set_playback_active(visualizer_active)
         icon = "pause" if state == "playing" else "play"
         self.play_pause_btn.set_icon_name(icon)
         if getattr(self, "fullscreen_play_pause_btn", None):
