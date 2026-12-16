@@ -472,3 +472,42 @@ def test_fullscreen_sync_does_not_rebind_an_already_current_hwnd(monkeypatch):
     main_window.hide()
     main_window.deleteLater()
     app.processEvents()
+
+
+def test_qt_native_video_surface_layout_survives_20_fullscreen_cycles_offscreen():
+    from PySide6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
+    from krai_player.ui.main_window import VideoSurface
+
+    app = _ensure_qt_application()
+    host = QMainWindow()
+    host.resize(1280, 720)
+    page = QWidget()
+    layout = QVBoxLayout(page)
+    layout.setContentsMargins(0, 0, 0, 0)
+    surface = VideoSurface(lambda: None, parent=page)
+    surface.setMinimumSize(0, 0)
+    layout.addWidget(surface)
+    host.setCentralWidget(page)
+    host.show()
+    app.processEvents()
+    original_hwnd = int(surface.winId())
+
+    for cycle in range(20):
+        host.showFullScreen()
+        app.processEvents()
+        layout.activate()
+        app.processEvents()
+        assert surface.geometry() == page.rect(), f"fullscreen cycle {cycle + 1}"
+        assert int(surface.winId()) == original_hwnd, f"HWND changed in cycle {cycle + 1}"
+
+        host.showNormal()
+        host.resize(1280 + (cycle % 3) * 80, 720 + (cycle % 2) * 60)
+        app.processEvents()
+        layout.activate()
+        app.processEvents()
+        assert surface.geometry() == page.rect(), f"windowed cycle {cycle + 1}"
+        assert int(surface.winId()) == original_hwnd, f"HWND changed after exit {cycle + 1}"
+
+    host.hide()
+    host.deleteLater()
+    app.processEvents()
