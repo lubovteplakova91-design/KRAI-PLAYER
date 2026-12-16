@@ -3818,6 +3818,8 @@ class KraiMainWindow(QMainWindow):
             "right_spacing": self._right_col_layout.spacing(),
             "page_margins": self._video_page_layout.getContentsMargins(),
             "page_spacing": self._video_page_layout.spacing(),
+            "surface_minimum_size": self.video_surface.minimumSize(),
+            "surface_maximum_size": self.video_surface.maximumSize(),
             "widgets": [],
         }
         chrome = [
@@ -3842,12 +3844,27 @@ class KraiMainWindow(QMainWindow):
         self._right_col_layout.setSpacing(0)
         self._video_page_layout.setContentsMargins(0, 0, 0, 0)
         self._video_page_layout.setSpacing(0)
+        # Remove stale windowed minimum constraints from the native child surface.
+        # The layout remains its sole geometry owner; no second VLC surface/window
+        # is created and the original size constraints are restored on exit.
+        self.video_surface.setMinimumSize(0, 0)
+        self.video_surface.setMaximumSize(16777215, 16777215)
         self.pages.setCurrentIndex(0)
         self._current_page_key = "video"
         self._is_fullscreen = True
         self.showFullScreen()
         self.raise_()
         self.activateWindow()
+        for layout_owner in (
+            self.centralWidget(),
+            self.main_content,
+            self._right_col_layout,
+            self.pages,
+            self._video_page,
+        ):
+            layout = layout_owner.layout() if layout_owner is not None else None
+            if layout is not None:
+                layout.activate()
         self._right_col_layout.activate()
         self._video_page_layout.activate()
 
@@ -3863,12 +3880,22 @@ class KraiMainWindow(QMainWindow):
             transparent_overlay=True,
         )
         self._fullscreen_window.setWindowTitle("KRAI PLAYER — Видео")
-        self._fullscreen_window.setGeometry(self.geometry())
+        # Use the actual target monitor's screen geometry. QMainWindow.geometry()
+        # may still reflect the pre-fullscreen client rectangle during the
+        # asynchronous Windows maximize transition, which can clip the overlay
+        # and make the transport panel appear missing.
+        target_screen = self.screen()
+        target_geometry = (
+            target_screen.geometry() if target_screen is not None
+            else self.geometry()
+        )
+        self._fullscreen_window.setGeometry(target_geometry)
         self._fullscreen_controls = self._build_fullscreen_controls(
             self._fullscreen_window
         )
         self._fullscreen_window.set_controls_overlay(self._fullscreen_controls)
         self._fullscreen_window.show()
+        self._fullscreen_window.setGeometry(target_geometry)
         self._fullscreen_window.raise_()
         self._fullscreen_window._position_controls_overlay()
         self._fullscreen_window.start_mouse_tracking()
@@ -3925,11 +3952,16 @@ class KraiMainWindow(QMainWindow):
                 has_vout = None
             logger.info(
                 "Fullscreen video geometry settled: main_hwnd=%s surface_hwnd=%s "
-                "libvlc_hwnd=%s page_rect=%s surface_rect=%s screen_geometry=%s "
+                "libvlc_hwnd=%s main_rect=%s central_rect=%s content_rect=%s "
+                "pages_rect=%s page_rect=%s surface_rect=%s screen_geometry=%s "
                 "dpr=%s logical_dpi=%s physical_dpi=%s has_vout=%s",
                 hex(int(self.winId())), hex(win_id) if win_id else None,
                 (hex(int(getattr(self.engine, "video_widget_id", 0)))
                  if getattr(self.engine, "video_widget_id", None) else None),
+                self.geometry().getRect(),
+                (self.centralWidget().geometry().getRect() if self.centralWidget() else None),
+                self.main_content.geometry().getRect(),
+                self.pages.geometry().getRect(),
                 page.rect().getRect(), self.video_surface.geometry().getRect(),
                 (screen.geometry().getRect() if screen else None),
                 (screen.devicePixelRatio() if screen else None),
@@ -3979,6 +4011,13 @@ class KraiMainWindow(QMainWindow):
             *saved.get("page_margins", (9, 9, 9, 9))
         )
         self._video_page_layout.setSpacing(saved.get("page_spacing", 6))
+        if self.video_surface:
+            minimum = saved.get("surface_minimum_size")
+            maximum = saved.get("surface_maximum_size")
+            if minimum is not None:
+                self.video_surface.setMinimumSize(minimum)
+            if maximum is not None:
+                self.video_surface.setMaximumSize(maximum)
         for widget, was_visible in saved.get("widgets", []):
             widget.setVisible(bool(was_visible))
 
