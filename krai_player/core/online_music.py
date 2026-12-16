@@ -368,12 +368,24 @@ class SoundCloudProvider:
             if not track_id:
                 continue
             try:
-                # /tracks/{track_urn}/stream returns the playable CDN redirect.
-                # Resolve only the redirect metadata; never download audio here.
-                stream_url = _resolve_redirect_url(
-                    self.API_BASE + "/tracks/" + quote(track_id, safe=":") + "/stream",
+                # The current API exposes stream transcodings from /streams
+                # (not the legacy /stream redirect). Prefer MP3 HLS, then AAC;
+                # resolve the selected API URL to its CDN target without reading
+                # any audio bytes into the application process.
+                stream_data = _json_request(
+                    self.API_BASE + "/tracks/" + quote(track_id, safe=":") + "/streams",
                     headers=headers,
                 )
+                stream_endpoint = ""
+                if isinstance(stream_data, dict):
+                    stream_endpoint = str(
+                        stream_data.get("hls_mp3_128_url")
+                        or stream_data.get("hls_aac_160_url")
+                        or ""
+                    ).strip()
+                if not stream_endpoint or not _https_url(stream_endpoint):
+                    continue
+                stream_url = _resolve_redirect_url(stream_endpoint, headers=headers)
             except OnlineProviderError:
                 continue
             if not _https_url(stream_url):
