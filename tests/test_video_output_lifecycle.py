@@ -857,3 +857,80 @@ def test_switching_tabs_safely_exits_fullscreen_and_allows_video_return():
     assert owner.pages.index == 0
     assert owner._current_page_key == "video"
     assert exits == ["exit"]
+
+
+def test_fullscreen_stays_full_size_during_twenty_video_episode_changes(
+    monkeypatch, tmp_path
+):
+    from PySide6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
+    from krai_player.ui.main_window import VideoSurface
+
+    app = _ensure_qt_application()
+    host = QMainWindow()
+    host.resize(1280, 720)
+    page = QWidget()
+    layout = QVBoxLayout(page)
+    layout.setContentsMargins(0, 0, 0, 0)
+    surface = VideoSurface(lambda: None, parent=page)
+    surface.setMinimumSize(0, 0)
+    layout.addWidget(surface)
+    host.setCentralWidget(page)
+    host.show()
+    app.processEvents()
+
+    surface_hwnd = int(surface.winId())
+    assert surface_hwnd > 0
+    player = FakeVideoPlayer()
+    engine = make_engine(monkeypatch, player)
+    engine.video_widget_id = surface_hwnd
+    engine.instance = SimpleNamespace(media_new=lambda path: path)
+    engine._apply_equalizer = lambda: None
+    engine._autodetect_external_subtitle = lambda _path: None
+    monkeypatch.setattr(
+        "krai_player.core.engine.QTimer.singleShot",
+        lambda *_args: None,
+    )
+
+    episode_paths = []
+    for index in range(1, 6):
+        path = tmp_path / f"S02E{index:02d}.mp4"
+        path.write_bytes(b"test media placeholder")
+        episode_paths.append(str(path))
+    sequence = (
+        episode_paths
+        + list(reversed(episode_paths[:-1]))
+        + episode_paths[1:]
+        + [episode_paths[0]]
+    ) * 2
+
+    host.showFullScreen()
+    app.processEvents()
+    layout.activate()
+    app.processEvents()
+    assert surface.geometry() == page.rect()
+
+    for cycle, path in enumerate(sequence, start=1):
+        player.calls.clear()
+        engine.load_and_play(path, {"media_type": "video", "title": path})
+        app.processEvents()
+        layout.activate()
+
+        assert player.calls == [
+            ("media", path),
+            ("hwnd", surface_hwnd),
+            ("play",),
+        ], f"episode handoff {cycle} did not rebind the current HWND"
+        assert int(surface.winId()) == surface_hwnd
+        assert engine.video_widget_id == surface_hwnd
+        assert surface.geometry() == page.rect(), (
+            f"episode handoff {cycle} left a partial fullscreen surface: "
+            f"surface={surface.geometry().getRect()}, page={page.rect().getRect()}"
+        )
+
+    host.showNormal()
+    app.processEvents()
+    layout.activate()
+    host.hide()
+    host.deleteLater()
+    app.processEvents()
+    engine.release()
