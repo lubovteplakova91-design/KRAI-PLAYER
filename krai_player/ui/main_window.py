@@ -18,7 +18,7 @@ from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasin
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QDesktopServices
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
     QScrollArea, QGridLayout, QListWidget, QListWidgetItem, QInputDialog,
     QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit
@@ -1163,6 +1163,7 @@ class KraiMainWindow(QMainWindow):
         self._ab_repeat_seek_in_progress = False
 
         self.setWindowTitle("KRAI PLAYER — Premium Silver")
+        self.setMinimumSize(760, 560)
         self.resize(1380, 860)
         if os.path.exists(logo_path):
             self.setWindowIcon(QIcon(logo_path))
@@ -1186,6 +1187,23 @@ class KraiMainWindow(QMainWindow):
         if initial_files:
             QTimer.singleShot(300, lambda: self.open_external_paths(initial_files))
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        splitter = getattr(self, "music_splitter", None)
+        pages = getattr(self, "pages", None)
+        if splitter is None or pages is None:
+            return
+        # Keep both the equalizer and playlist usable: switch to a vertical,
+        # scrollable composition before the two columns become cramped.
+        available_width = max(0, pages.width())
+        orientation = Qt.Vertical if available_width < 900 else Qt.Horizontal
+        if splitter.orientation() != orientation:
+            splitter.setOrientation(orientation)
+            if orientation == Qt.Vertical:
+                splitter.setSizes([470, 300])
+            else:
+                splitter.setSizes([430, max(300, available_width - 440)])
+
     def _build_ui(self):
         central = QWidget()
         central.setObjectName("CentralRoot")
@@ -1201,7 +1219,9 @@ class KraiMainWindow(QMainWindow):
 
         self.sidebar = QFrame()
         self.sidebar.setObjectName("Sidebar")
-        self.sidebar.setFixedWidth(245)
+        self.sidebar.setMinimumWidth(190)
+        self.sidebar.setMaximumWidth(245)
+        self.sidebar.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         side_lay = QVBoxLayout(self.sidebar)
         side_lay.setContentsMargins(16, 20, 16, 16)
         side_lay.setSpacing(8)
@@ -1252,16 +1272,18 @@ class KraiMainWindow(QMainWindow):
         self.page_header_lbl = QLabel("Видео")
         self.page_header_lbl.setStyleSheet("font-size: 24px; font-weight: 800; color: #FFFFFF;")
         top_bar.addWidget(self.page_header_lbl)
-        top_bar.addStretch()
-
         self.scan_status_lbl = QLabel("")
         self.scan_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 10px;")
-        self.scan_status_lbl.setMaximumWidth(260)
+        self.scan_status_lbl.setMaximumWidth(190)
+        self.scan_status_lbl.setMinimumWidth(0)
+        self.scan_status_lbl.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         top_bar.addWidget(self.scan_status_lbl)
 
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("🔍 Поиск фильмов, треков, исполнителей...")
-        self.search_input.setFixedWidth(340)
+        self.search_input.setMinimumWidth(120)
+        self.search_input.setMaximumWidth(420)
+        self.search_input.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.search_input.textChanged.connect(self.refresh_all_views)
         top_bar.addWidget(self.search_input)
 
@@ -1279,6 +1301,10 @@ class KraiMainWindow(QMainWindow):
         saved_sort_index = self.sort_combo.findData(saved_sort)
         if saved_sort_index >= 0:
             self.sort_combo.setCurrentIndex(saved_sort_index)
+        self.sort_combo.setMinimumContentsLength(12)
+        self.sort_combo.setMinimumWidth(120)
+        self.sort_combo.setMaximumWidth(260)
+        self.sort_combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.sort_combo.currentIndexChanged.connect(self._on_sort_changed)
         top_bar.addWidget(self.sort_combo)
         right_col.addLayout(top_bar)
@@ -1307,7 +1333,8 @@ class KraiMainWindow(QMainWindow):
             geometry_changed_callback=self._on_video_surface_geometry_changed,
         )
         self.video_surface.setObjectName("VideoSurface")
-        self.video_surface.setMinimumHeight(340)
+        self.video_surface.setMinimumHeight(220)
+        self.video_surface.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._video_page = page
         self._video_page_layout = lay
         self.video_surface.setStyleSheet("background-color: #000000; border: 1px solid rgba(210,223,234,0.30); border-radius: 12px;")
@@ -1559,11 +1586,24 @@ class KraiMainWindow(QMainWindow):
         return page
 
     def _build_music_page(self) -> QWidget:
-        page = QWidget()
-        lay = QHBoxLayout(page)
+        page = QScrollArea()
+        page.setObjectName("MusicPageScrollArea")
+        page.setWidgetResizable(True)
+        page.setFrameShape(QFrame.NoFrame)
+        page.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        page.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        content = QWidget()
+        content.setObjectName("MusicPageContent")
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(2, 2, 2, 2)
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setObjectName("MusicPageSplitter")
+        splitter.setChildrenCollapsible(False)
+        self.music_splitter = splitter
         left = QFrame()
         left.setProperty("class", "GlassPanel")
-        left.setFixedWidth(430)
+        left.setMinimumWidth(340)
+        left.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         ll = QVBoxLayout(left)
 
         self.music_title_lbl = QLabel("Выберите трек")
@@ -1678,21 +1718,36 @@ class KraiMainWindow(QMainWindow):
         ll.addWidget(self._visualizer_host, 0)
         self._sync_visualizer_style_buttons()
 
+        eq_section = QVBoxLayout()
+        eq_section.setSpacing(7)
+        eq_title = QLabel("Эквалайзер (10 полос)")
+        eq_title.setWordWrap(True)
+        eq_title.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        eq_section.addWidget(eq_title)
         eq_top = QHBoxLayout()
-        eq_top.addWidget(QLabel("Эквалайзер (10 полос)"))
-        eq_top.addStretch()
+        eq_top.setSpacing(6)
         self.eq_preset_combo = QComboBox()
         for name in list(EQ_PRESETS.keys()) + ["Custom"]:
             self.eq_preset_combo.addItem(name)
         self.eq_preset_combo.currentTextChanged.connect(self.on_eq_preset_changed)
-        eq_top.addWidget(self.eq_preset_combo)
+        self.eq_preset_combo.setMinimumWidth(0)
+        self.eq_preset_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        eq_top.addWidget(self.eq_preset_combo, 1)
         save_eq_preset_btn = QPushButton("Сохранить пресет")
         save_eq_preset_btn.clicked.connect(self.save_eq_preset)
         delete_eq_preset_btn = QPushButton("Удалить пресет")
         delete_eq_preset_btn.clicked.connect(self.delete_eq_preset)
-        eq_top.addWidget(save_eq_preset_btn)
-        eq_top.addWidget(delete_eq_preset_btn)
-        ll.addLayout(eq_top)
+        save_eq_preset_btn.setMinimumHeight(32)
+        delete_eq_preset_btn.setMinimumHeight(32)
+        save_eq_preset_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        delete_eq_preset_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        preset_actions = QHBoxLayout()
+        preset_actions.setSpacing(6)
+        preset_actions.addWidget(save_eq_preset_btn, 1)
+        preset_actions.addWidget(delete_eq_preset_btn, 1)
+        eq_section.addLayout(eq_top)
+        eq_section.addLayout(preset_actions)
+        ll.addLayout(eq_section)
 
         bands_row = QHBoxLayout()
         self.eq_sliders = []
@@ -1704,7 +1759,7 @@ class KraiMainWindow(QMainWindow):
             sl.valueChanged.connect(lambda val, idx=i: self.on_eq_slider_moved(idx, val / 10.0))
             col.addWidget(sl, 1, Qt.AlignHCenter)
             col.addWidget(QLabel(fl), 0, Qt.AlignHCenter)
-            bands_row.addLayout(col)
+            bands_row.addLayout(col, 1)
             self.eq_sliders.append(sl)
         ll.addLayout(bands_row)
 
@@ -1720,10 +1775,10 @@ class KraiMainWindow(QMainWindow):
         self.eq_preamp_value_label.setMinimumWidth(66)
         preamp_row.addWidget(self.eq_preamp_value_label)
         ll.addLayout(preamp_row)
-        lay.addWidget(left)
-
         right = QFrame()
         right.setProperty("class", "GlassPanel")
+        right.setMinimumWidth(260)
+        right.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         rl = QVBoxLayout(right)
         music_actions = QHBoxLayout()
         music_actions.setSpacing(8)
@@ -1775,7 +1830,14 @@ class KraiMainWindow(QMainWindow):
         self.music_list.paths_dropped.connect(self.add_music_paths_to_playlist)
         self.music_list.setToolTip("Перетащите сюда аудиофайлы или папки с музыкой")
         rl.addWidget(self.music_list, 1)
-        lay.addWidget(right, 1)
+        splitter.addWidget(left)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([430, 650])
+        lay.addWidget(splitter, 1)
+        page.setWidget(content)
+        self._music_page_content = content
         return page
 
     def _build_playlists_page(self) -> QWidget:
@@ -1783,7 +1845,9 @@ class KraiMainWindow(QMainWindow):
         lay = QHBoxLayout(page)
         left = QFrame()
         left.setProperty("class", "GlassPanel")
-        left.setFixedWidth(290)
+        left.setMinimumWidth(190)
+        left.setMaximumWidth(320)
+        left.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         ll = QVBoxLayout(left)
         b_new = QPushButton("+ Создать плейлист")
         b_new.setProperty("class", "NeonPrimary")
@@ -1796,17 +1860,18 @@ class KraiMainWindow(QMainWindow):
         b_del.setProperty("class", "NeonSecondary")
         b_del.clicked.connect(self.delete_selected_playlist)
         ll.addWidget(b_del)
-        lay.addWidget(left)
+        lay.addWidget(left, 1)
 
         right = QFrame()
         right.setProperty("class", "GlassPanel")
+        right.setMinimumWidth(240)
         rl = QVBoxLayout(right)
         self.pl_title_lbl = QLabel("Выберите плейлист")
         rl.addWidget(self.pl_title_lbl)
         self.playlist_tracks_list = QListWidget()
         self.playlist_tracks_list.itemDoubleClicked.connect(self.on_playlist_track_double_clicked)
         rl.addWidget(self.playlist_tracks_list, 1)
-        lay.addWidget(right, 1)
+        lay.addWidget(right, 3)
         return page
 
     def _build_online_page(self) -> QWidget:
@@ -1838,7 +1903,8 @@ class KraiMainWindow(QMainWindow):
                 if missing_credentials else f"{provider_name} · ключ настроен"
             )
             self.online_provider_combo.addItem(display_name, provider_name)
-        self.online_provider_combo.setMinimumWidth(170)
+        self.online_provider_combo.setMinimumWidth(110)
+        self.online_provider_combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         search_row.addWidget(self.online_provider_combo)
 
         self.online_search_button = QPushButton("Найти")
@@ -2126,20 +2192,27 @@ class KraiMainWindow(QMainWindow):
     def _build_transport_bar(self, parent_layout: QVBoxLayout):
         self.transport_bar = QFrame()
         self.transport_bar.setObjectName("TransportBar")
-        self.transport_bar.setFixedHeight(92)
+        self.transport_bar.setMinimumHeight(82)
+        self.transport_bar.setMaximumHeight(108)
         tl = QHBoxLayout(self.transport_bar)
         tl.setContentsMargins(20, 10, 20, 10)
 
         info = QVBoxLayout()
         self.now_title_lbl = QLabel("KRAI PLAYER готов")
         self.now_title_lbl.setStyleSheet("font-weight: 800; color: #FFFFFF;")
-        self.now_title_lbl.setFixedWidth(250)
+        self.now_title_lbl.setMinimumWidth(0)
+        self.now_title_lbl.setMaximumWidth(250)
+        self.now_title_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.now_title_lbl.setWordWrap(True)
         self.now_sub_lbl = QLabel("Выберите файл")
         self.now_sub_lbl.setStyleSheet("color: #AEBBC6;")
-        self.now_sub_lbl.setFixedWidth(250)
+        self.now_sub_lbl.setMinimumWidth(0)
+        self.now_sub_lbl.setMaximumWidth(250)
+        self.now_sub_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.now_sub_lbl.setWordWrap(True)
         info.addWidget(self.now_title_lbl)
         info.addWidget(self.now_sub_lbl)
-        tl.addLayout(info)
+        tl.addLayout(info, 1)
 
         mid = QVBoxLayout()
         btns = QHBoxLayout()
@@ -2215,7 +2288,10 @@ class KraiMainWindow(QMainWindow):
         self.mini_mode_btn.clicked.connect(self.toggle_mini_mode)
         vol.addWidget(self.mini_mode_btn)
 
-        tl.addLayout(vol)
+        self.vol_slider.setMinimumWidth(64)
+        self.vol_slider.setMaximumWidth(110)
+        self.vol_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        tl.addLayout(vol, 1)
         parent_layout.addWidget(self.transport_bar)
 
     def toggle_mini_mode(self):
