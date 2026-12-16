@@ -30,7 +30,7 @@ ALLOWED_LICENSES = {
 AUDIO_SUFFIXES = (".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wav")
 
 
-def _get_json(url: str, timeout: int = 12):
+def _get_json(url: str, timeout: int = 5):
     request = Request(url, headers={"User-Agent": "KRAI-PLAYER/1.0 (online audio search)"})
     with urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8", errors="replace"))
