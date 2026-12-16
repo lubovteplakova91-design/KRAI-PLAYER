@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication
 from krai_player.ui.main_window import (
     KraiMainWindow,
     _music_splitter_orientation,
+    _format_audio_stats,
 )
 
 
@@ -64,3 +65,15 @@ def test_qt_uses_requested_windows_dpi_scale_factor():
         return
     expected = float(configured_scale)
     assert abs(float(screen.devicePixelRatio()) - expected) < 0.05
+
+
+def test_numeric_audio_statistics_are_shown_when_metadata_exists():
+    assert _format_audio_stats({
+        "media_type": "audio", "artist": "Artist", "codec": "mp3", "bitrate": 320
+    }) == "Artist · MP3 · 320 кбит/с"
+    assert _format_audio_stats({
+        "media_type": "audio", "artist": "Artist", "codec": "flac", "bitrate": 0
+    }) == "Artist · FLAC"
+    assert _format_audio_stats({
+        "media_type": "video", "artist": "Audio track", "codec": "aac", "bitrate": 256
+    }) == "Audio track"
