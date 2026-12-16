@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
     QScrollArea, QGridLayout, QListWidget, QListWidgetItem, QInputDialog,
-    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox
+    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit
 )
 from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
@@ -32,6 +32,59 @@ from .widgets import apply_neon_glow, format_ms, format_track_position, Clickabl
 from .online_worker import OnlineSearchWorker
 
 logger = logging.getLogger(__name__)
+
+
+DEFAULT_CONFIGURABLE_SHORTCUTS = {
+    "play_pause": "Space",
+    "next_track": "N",
+    "previous_track": "P",
+    "mute": "M",
+}
+
+CONFIGURABLE_SHORTCUT_LABELS = {
+    "play_pause": "Воспроизведение / пауза",
+    "next_track": "Следующий трек",
+    "previous_track": "Предыдущий трек",
+    "mute": "Выкл. / вкл. звук",
+}
+
+WINDOWS_RESERVED_SHORTCUTS = (
+    "Alt+Tab", "Alt+F4", "Ctrl+Alt+Delete", "Ctrl+Alt+Del",
+    "Ctrl+Shift+Esc", "Meta+L",
+)
+
+KRAI_RESERVED_SHORTCUTS = (
+    "Right", "Left", "Up", "Down", "Ctrl+M", "Ctrl+O",
+    "Ctrl+Right", "Ctrl+Left", "PageDown", "PageUp", "F", "Esc",
+)
+
+
+def _shortcut_text(sequence) -> str:
+    """Return a stable portable representation for comparing persisted shortcuts."""
+    key_sequence = sequence if isinstance(sequence, QKeySequence) else QKeySequence(str(sequence or ""))
+    return key_sequence.toString(QKeySequence.PortableText).strip()
+
+
+def validate_shortcut_bindings(bindings: dict) -> tuple[bool, str]:
+    """Reject empty, duplicate and operating-system/application-reserved bindings."""
+    used = {}
+    reserved = {
+        "".join(_shortcut_text(value).casefold().split()): value
+        for value in (*WINDOWS_RESERVED_SHORTCUTS, *KRAI_RESERVED_SHORTCUTS)
+    }
+    for action in DEFAULT_CONFIGURABLE_SHORTCUTS:
+        sequence = bindings.get(action)
+        text = _shortcut_text(sequence)
+        if not text:
+            return False, f"Не задано сочетание: {CONFIGURABLE_SHORTCUT_LABELS[action]}"
+        canonical = "".join(text.casefold().split())
+        if canonical in reserved:
+            return False, f"Сочетание {text} зарезервировано системой или KRAI PLAYER"
+        if canonical in used:
+            other = CONFIGURABLE_SHORTCUT_LABELS[used[canonical]]
+            return False, f"Сочетание {text} уже назначено: {other}"
+        used[canonical] = action
+    return True, ""
 
 
 def _read_native_message(message):
@@ -1914,6 +1967,39 @@ class KraiMainWindow(QMainWindow):
         opacity_hint.setStyleSheet("color: #AEBBC6; font-size: 11px;")
         pl.addWidget(opacity_hint)
 
+        hotkey_title = QLabel("Настраиваемые горячие клавиши")
+        hotkey_title.setStyleSheet("font-weight: 800; color: #E8EEF3; font-size: 13px;")
+        pl.addWidget(hotkey_title)
+        hotkey_grid = QGridLayout()
+        self.hotkey_editors = {}
+        for index, (action, default_sequence) in enumerate(DEFAULT_CONFIGURABLE_SHORTCUTS.items()):
+            row = index // 2
+            column = (index % 2) * 2
+            label = QLabel(CONFIGURABLE_SHORTCUT_LABELS[action] + ":")
+            editor = QKeySequenceEdit(self)
+            saved_sequence = self.db.get_setting(f"hotkey_{action}", default_sequence)
+            editor.setKeySequence(QKeySequence(saved_sequence))
+            editor.setMaximumSequenceLength(1)
+            editor.setMaximumWidth(150)
+            hotkey_grid.addWidget(label, row, column)
+            hotkey_grid.addWidget(editor, row, column + 1)
+            self.hotkey_editors[action] = editor
+        pl.addLayout(hotkey_grid)
+
+        hotkey_actions = QHBoxLayout()
+        self.hotkey_save_btn = QPushButton("Сохранить сочетания")
+        self.hotkey_save_btn.setProperty("class", "NeonPrimary")
+        self.hotkey_save_btn.clicked.connect(self.save_configurable_shortcuts)
+        hotkey_actions.addWidget(self.hotkey_save_btn)
+        self.hotkey_reset_btn = QPushButton("По умолчанию")
+        self.hotkey_reset_btn.setProperty("class", "NeonSecondary")
+        self.hotkey_reset_btn.clicked.connect(self.reset_configurable_shortcuts)
+        hotkey_actions.addWidget(self.hotkey_reset_btn)
+        self.hotkey_status_lbl = QLabel("Нажмите поле и введите одно сочетание клавиш.")
+        self.hotkey_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 10px;")
+        hotkey_actions.addWidget(self.hotkey_status_lbl, 1)
+        pl.addLayout(hotkey_actions)
+
         self.folders_list = QListWidget()
         pl.addWidget(self.folders_list, 1)
 
@@ -2493,28 +2579,72 @@ class KraiMainWindow(QMainWindow):
         self.engine.toggle_play_pause()
 
     def _setup_shortcuts(self):
-        self._space_shortcut = QShortcut(
-            QKeySequence(Qt.Key_Space), self,
-            activated=self._handle_space_shortcut,
-        )
-        self._space_shortcut.setContext(Qt.ApplicationShortcut)
-        # A held key must still produce exactly one Play/Pause transition.
-        self._space_shortcut.setAutoRepeat(False)
+        self._configured_shortcuts = {}
+        self._refresh_configurable_shortcuts()
         QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self.engine.seek_relative_ms(10000))
         QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.engine.seek_relative_ms(-10000))
         QShortcut(QKeySequence(Qt.Key_Up), self, activated=lambda: self.handle_media_key(KEYBOARD_VOLUME_STEP))
         QShortcut(QKeySequence(Qt.Key_Down), self, activated=lambda: self.handle_media_key(-KEYBOARD_VOLUME_STEP))
         QShortcut(QKeySequence("Ctrl+M"), self, activated=self.toggle_mini_mode)
-        QShortcut(QKeySequence("N"), self, activated=lambda: self._handle_navigation_shortcut(True))
-        QShortcut(QKeySequence("P"), self, activated=lambda: self._handle_navigation_shortcut(False))
         QShortcut(QKeySequence("Ctrl+O"), self, activated=self.dialog_open_files)
         QShortcut(QKeySequence("Ctrl+Right"), self, activated=self.play_next)
         QShortcut(QKeySequence("Ctrl+Left"), self, activated=self.play_previous)
         QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=self.play_next)
         QShortcut(QKeySequence(Qt.Key_PageUp), self, activated=self.play_previous)
-        QShortcut(QKeySequence("M"), self, activated=self.toggle_mute)
         QShortcut(QKeySequence("F"), self, activated=self.toggle_fullscreen)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.exit_fullscreen)
+
+    def _refresh_configurable_shortcuts(self):
+        """Replace the four user-editable key bindings from persisted settings."""
+        for shortcut in getattr(self, "_configured_shortcuts", {}).values():
+            shortcut.setEnabled(False)
+            shortcut.deleteLater()
+        self._configured_shortcuts = {}
+
+        callbacks = {
+            "play_pause": self._handle_space_shortcut,
+            "next_track": lambda: self._handle_navigation_shortcut(True),
+            "previous_track": lambda: self._handle_navigation_shortcut(False),
+            "mute": self.toggle_mute,
+        }
+        for action, default_sequence in DEFAULT_CONFIGURABLE_SHORTCUTS.items():
+            value = self.db.get_setting(f"hotkey_{action}", default_sequence)
+            sequence = QKeySequence(value)
+            if sequence.isEmpty():
+                logger.warning("Skipping empty configured shortcut: %s", action)
+                continue
+            shortcut = QShortcut(sequence, self)
+            shortcut.setContext(
+                Qt.ApplicationShortcut if action == "play_pause" else Qt.WindowShortcut
+            )
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(callbacks[action])
+            self._configured_shortcuts[action] = shortcut
+        self._space_shortcut = self._configured_shortcuts.get("play_pause")
+
+    def save_configurable_shortcuts(self):
+        bindings = {
+            action: editor.keySequence()
+            for action, editor in self.hotkey_editors.items()
+        }
+        valid, error = validate_shortcut_bindings(bindings)
+        if not valid:
+            self.hotkey_status_lbl.setText(error)
+            self.hotkey_status_lbl.setStyleSheet("color: #FF9B9B; font-size: 10px;")
+            return False
+
+        for action, sequence in bindings.items():
+            self.db.set_setting(f"hotkey_{action}", _shortcut_text(sequence))
+        self._refresh_configurable_shortcuts()
+        self.hotkey_status_lbl.setText("Сочетания сохранены.")
+        self.hotkey_status_lbl.setStyleSheet("color: #B8D9C8; font-size: 10px;")
+        return True
+
+    def reset_configurable_shortcuts(self):
+        for action, value in DEFAULT_CONFIGURABLE_SHORTCUTS.items():
+            self.hotkey_editors[action].setKeySequence(QKeySequence(value))
+        self.hotkey_status_lbl.setText("Стандартные сочетания подставлены. Нажмите «Сохранить сочетания».")
+        self.hotkey_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 10px;")
 
     def _handle_navigation_shortcut(self, forward: bool):
         """Keep N/P navigation from stealing keystrokes while a text editor is focused."""
