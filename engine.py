@@ -16,7 +16,7 @@ def setup_vlc_environment() -> str | None:
         exe_dir = Path(sys.executable).parent
         candidates.extend([exe_dir / "vlc", base / "vlc", exe_dir, base])
     else:
-        root = Path(__file__).resolve().parents[2]
+        root = Path(__file__).resolve().parent
         candidates.extend([
             root / "vlc_runtime",
             root / "vlc",
