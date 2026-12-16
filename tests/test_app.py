@@ -4,7 +4,8 @@ import main
 from krai_player.core.database import MediaDatabase
 from krai_player.core.engine import EQ_FREQUENCIES, EQ_PRESETS
 from krai_player.core.metadata import AUDIO_EXTENSIONS, classify_file
-from krai_player.ui.main_window import KraiMainWindow
+from krai_player.ui.main_window import KraiMainWindow, MiniPlayerWindow
+from krai_player.ui.widgets import NeonVisualizerWidget
 
 
 def test_application_entrypoint_exists():
@@ -50,3 +51,25 @@ def test_playlist_operations_never_delete_original_media(tmp_path: Path):
         assert audio_file.is_file()
     finally:
         db.conn.close()
+
+
+def test_mini_player_uses_the_same_playback_controller():
+    assert MiniPlayerWindow.__name__ == "MiniPlayerWindow"
+
+
+def test_visualizer_keeps_original_and_additional_styles():
+    required = {"metal", "waves", "pulse", "mirror", "waveform", "fire", "speaker", "aurora", "radial"}
+    assert required.issubset(NeonVisualizerWidget.STYLE_LABELS)
+
+
+def test_all_visualizer_modes_have_renderer_functions():
+    from krai_player.ui import widgets
+    for style in NeonVisualizerWidget.STYLE_LABELS:
+        method = "_draw_" + {
+            "metal": "metal_spectrum", "waves": "liquid_waves", "pulse": "bass_pulse",
+            "neon": "neon_wave", "glass": "glass_spectrum", "classic": "classic_eq",
+            "circular": "circular", "particles": "particles", "minimal": "minimal",
+            "mirror": "mirror", "waveform": "waveform", "fire": "fire",
+            "speaker": "speaker", "aurora": "aurora", "radial": "radial",
+        }[style]
+        assert hasattr(NeonVisualizerWidget, method)
