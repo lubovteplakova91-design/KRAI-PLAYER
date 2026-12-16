@@ -183,9 +183,9 @@ def _extract_embedded_art(mf, file_path: str) -> str:
             try:
                 value = tags.get(key)
                 raw = bytes(value) if value is not None else b""
-                if b"\\x00" in raw:
+                if b"\x00" in raw:
                     art_bytes = raw.split(b"\\x00", 1)[1]
-                    if art_bytes.startswith(b"\\x89PNG"):
+                    if art_bytes.startswith(b"\x89PNG"):
                         ext = ".png"
                     break
             except Exception:
