@@ -2,7 +2,8 @@ from pathlib import Path
 
 import main
 from krai_player.core.database import MediaDatabase
-from krai_player.core.engine import EQ_FREQUENCIES, EQ_PRESETS
+from krai_player.core.engine import EQ_FREQUENCIES, EQ_PRESETS, KraiPlaybackEngine
+from krai_player.core.audio_visualizer import AudioSpectrumWorker
 from krai_player.core.metadata import AUDIO_EXTENSIONS, classify_file
 from krai_player.ui.main_window import KraiMainWindow, MiniPlayerWindow
 from krai_player.ui.widgets import NeonVisualizerWidget
@@ -73,3 +74,13 @@ def test_all_visualizer_modes_have_renderer_functions():
             "speaker": "speaker", "aurora": "aurora", "radial": "radial",
         }[style]
         assert hasattr(NeonVisualizerWidget, method)
+
+
+def test_engine_exposes_shared_playback_state_for_mini_player():
+    assert callable(KraiPlaybackEngine.get_state)
+
+
+def test_wasapi_worker_is_interrupted_when_playback_pauses():
+    worker = AudioSpectrumWorker()
+    worker.set_active(False)
+    assert worker.isInterruptionRequested()
