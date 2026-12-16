@@ -90,6 +90,25 @@ def _https_url(value: str) -> bool:
     return isinstance(value, str) and value.startswith("https://")
 
 
+def _resolve_redirect_url(url: str, headers: dict[str, str] | None = None,
+                          timeout: int = 12) -> str:
+    """Resolve an authenticated provider redirect without downloading the media."""
+    request_headers = {"User-Agent": "KRAI-PLAYER/1.0 (online music client)"}
+    if headers:
+        request_headers.update(headers)
+    request = Request(url, headers=request_headers)
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            final_url = str(response.geturl() or "")
+        if not _https_url(final_url):
+            raise OnlineProviderError("Provider returned a non-HTTPS stream URL.")
+        return final_url
+    except HTTPError as exc:
+        raise OnlineProviderError(f"HTTP {exc.code} while resolving provider stream.") from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        raise OnlineProviderError(f"Provider stream resolution failed: {exc}") from exc
+
+
 class InternetArchiveProvider:
     name = "Internet Archive"
 
@@ -336,24 +355,19 @@ class SoundCloudProvider:
             license_url = license_map.get(license_value)
             if not license_url:
                 continue
-            urn = str(item.get("urn") or "")
-            if not urn:
+            track_id = str(item.get("id") or "")
+            if not track_id:
                 continue
-            stream_data = _json_request(
-                self.API_BASE + "/tracks/" + quote(urn, safe="") + "/streams",
-                headers=headers,
-            )
-            stream_url = ""
-            if isinstance(stream_data, dict):
-                stream_url = str(stream_data.get("http_mp3_128_url") or "")
-                if not stream_url:
-                    transcodings = stream_data.get("transcodings", [])
-                    for transcoding in transcodings:
-                        fmt = transcoding.get("format") or {}
-                        if fmt.get("protocol") == "progressive":
-                            stream_url = str(transcoding.get("url") or "")
-                            if stream_url:
-                                break
+            try:
+                # The current SoundCloud API exposes GET /tracks/{id}/stream.
+                # It redirects to a playable CDN URL; follow only the redirect
+                # metadata here, never read/download the audio body in Python.
+                stream_url = _resolve_redirect_url(
+                    self.API_BASE + "/tracks/" + quote(track_id, safe="") + "/stream",
+                    headers=headers,
+                )
+            except OnlineProviderError:
+                continue
             if not _https_url(stream_url):
                 continue
             user = item.get("user") or {}
@@ -365,7 +379,7 @@ class SoundCloudProvider:
                 duration_ms = 0
             results.append(OnlineTrack(
                 provider=self.name,
-                track_id=urn,
+                track_id=track_id,
                 title=title,
                 artist=artist,
                 duration_ms=duration_ms,
