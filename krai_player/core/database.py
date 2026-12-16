@@ -105,6 +105,7 @@ class MediaDatabase:
             "eq_preamp": "0.0",
             "eq_custom_presets": "{}",
             "time_display_mode": "elapsed",
+            "auto_next_episode": "0",
             "eq_bands": json.dumps([0.0] * 10),
             "ui_scale": "1.0",
             "ui_palette": "silver",
