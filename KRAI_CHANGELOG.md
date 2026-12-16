@@ -132,3 +132,16 @@ No accepted Windows 11 x64 KRAI PLAYER release or offline installer is recorded 
 - VLC runtime bundled; Inno Setup successfully produced `release/KRAI_Setup.exe` (277.0 MB).
 - Artifact ID: 17012174633; SHA-256 of uploaded artifact archive: `79e6460051ebcdcf51e77d6dbac6412730debccc9c0d5ffe232f9d653fd79f0b`.
 - This build predates the later EQ/WASAPI/visualizer/time-display edits and predates the `--smoke-test` integration. It does not prove EXE startup, installation on a clean Windows 11 machine, audible playback, or visible video frames.
+
+
+## 2026-12-16 — Release candidate branch krai-release-20261216
+
+- Candidate branch created from `implementation-foundation`, not from `exe-bootstrap`. This preserves the canonical `krai_player/core` and `krai_player/ui` package, existing online provider adapters, expanded tests, and offline installer build path.
+- Added N and P track navigation shortcuts plus Ctrl+O file-open shortcut. N/P are guarded so they do not steal input while a QLineEdit/QTextEdit/QPlainTextEdit has focus.
+- Added `tests/test_shortcuts.py` for the navigation action and text-editor focus guard.
+- Changed CI to compile all Python sources, build the offline installer on branch pushes, silently install it, verify the installed executable and VLC DLL/plugins, launch it for a 10-second startup check, uninstall it, and only then upload the installer artifact.
+- Candidate PR: #4, draft, targeting `KRAI-PLAYER`.
+- Candidate head at this changelog entry: `56bd394d75cbc96e859499372e7755c68edfde30` (the subsequent documentation commit will advance it).
+- CI run #256 for the candidate was queued at the time of this entry. No result is claimed.
+- Earlier successful installer artifacts from `implementation-foundation` (e.g. run #139) are from older commits and are not release artifacts for this candidate.
+- No physical Windows 11 hardware acceptance has been performed. No requirement is promoted to DONE based on static source inspection or build compilation alone.
