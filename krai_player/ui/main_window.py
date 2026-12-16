@@ -14,7 +14,7 @@ except Exception:
     comtypes = None
     AudioUtilities = None
 
-from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, Signal, QUrl
+from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
 from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QDesktopServices
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -46,6 +46,56 @@ def _read_native_message(message):
         ).contents
     except Exception:
         return None
+
+
+def _ensure_video_surface_clip_children(hwnd: int) -> bool:
+    """Enable WS_CLIPCHILDREN on the HWND used as LibVLC's native host."""
+    if sys.platform != "win32" or int(hwnd or 0) <= 0:
+        return False
+
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        is_window = user32.IsWindow
+        is_window.argtypes = [ctypes.c_void_p]
+        is_window.restype = ctypes.c_int
+        native_handle = ctypes.c_void_p(int(hwnd))
+        if not is_window(native_handle):
+            return False
+
+        get_name = "GetWindowLongPtrW" if ctypes.sizeof(ctypes.c_void_p) == 8 else "GetWindowLongW"
+        set_name = "SetWindowLongPtrW" if ctypes.sizeof(ctypes.c_void_p) == 8 else "SetWindowLongW"
+        get_style = getattr(user32, get_name)
+        set_style = getattr(user32, set_name)
+        get_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        get_style.restype = ctypes.c_ssize_t
+        set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        set_style.restype = ctypes.c_ssize_t
+
+        current_style = int(get_style(native_handle, -16))  # GWL_STYLE
+        clip_children = 0x02000000  # WS_CLIPCHILDREN
+        if current_style & clip_children:
+            return True
+
+        set_style(native_handle, -16, current_style | clip_children)
+        updated_style = int(get_style(native_handle, -16))
+        if not updated_style & clip_children:
+            raise OSError("WS_CLIPCHILDREN could not be applied to the video host HWND")
+
+        set_window_pos = user32.SetWindowPos
+        set_window_pos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        set_window_pos.restype = ctypes.c_int
+        # Notify Windows that the native style changed without moving or resizing.
+        flags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020
+        if not set_window_pos(native_handle, None, 0, 0, 0, 0, flags):
+            raise OSError(ctypes.get_last_error(), "SetWindowPos(SWP_FRAMECHANGED) failed")
+        return True
+    except Exception:
+        logger.exception("Could not enable WS_CLIPCHILDREN for video host HWND %#x", int(hwnd))
+        return False
 
 
 class WindowsMasterVolume:
@@ -187,20 +237,38 @@ class VideoSurface(QWidget):
 
     def __init__(
         self, double_click_callback, context_menu_callback=None,
-        pause_callback=None, volume_callback=None, parent=None
+        pause_callback=None, volume_callback=None, parent=None,
+        native_handle_changed_callback=None,
     ):
         super().__init__(parent)
         self._double_click_callback = double_click_callback
         self._context_menu_callback = context_menu_callback
         self._pause_callback = pause_callback
         self._volume_callback = volume_callback
+        self._native_handle_changed_callback = native_handle_changed_callback
         self._wheel_delta_accum = 0
         self._click_timer = QTimer(self)
         self._click_timer.setSingleShot(True)
         self._click_timer.setInterval(230)
         self._click_timer.timeout.connect(self._toggle_pause_from_click)
         self.setFocusPolicy(Qt.StrongFocus)
+        # LibVLC requires a stable, real native host HWND. Do not set
+        # WA_DontCreateNativeAncestors here: Qt's native-ancestor chain is
+        # intentionally retained for correct parent/child HWND composition.
         self.setAttribute(Qt.WA_NativeWindow, True)
+
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() == QEvent.Type.WinIdChange:
+            if sys.platform == "win32":
+                try:
+                    _ensure_video_surface_clip_children(int(self.winId()))
+                except (RuntimeError, TypeError, ValueError):
+                    logger.exception("Could not inspect the recreated video surface HWND")
+            callback = self._native_handle_changed_callback
+            if callable(callback):
+                QTimer.singleShot(0, callback)
+        return handled
 
     def _handle_wheel_delta(self, delta):
         owner = self.window()
@@ -1073,6 +1141,7 @@ class KraiMainWindow(QMainWindow):
             self.show_video_context_menu,
             self.engine.toggle_play_pause,
             self.handle_media_key,
+            native_handle_changed_callback=self._on_video_surface_native_handle_changed,
         )
         self.video_surface.setObjectName("VideoSurface")
         self.video_surface.setMinimumHeight(340)
@@ -2741,6 +2810,12 @@ class KraiMainWindow(QMainWindow):
             return True
         except (RuntimeError, TypeError, ValueError):
             return False
+
+    def _on_video_surface_native_handle_changed(self):
+        """Rebind LibVLC after Qt replaces the native VideoSurface HWND."""
+        if getattr(self, "_shutdown_requested", False):
+            return
+        self._schedule_video_output_rebind()
 
     def _schedule_video_output_rebind(self):
         """Schedule retries tied to the media and page state that requested them."""
