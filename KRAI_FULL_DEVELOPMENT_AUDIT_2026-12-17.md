@@ -600,3 +600,45 @@ Important qualifications:
 - Объём до релиза нельзя честно оценить числом коммитов. Выпуск блокируют минимум четыре реальные приёмки: installer pipeline, physical fullscreen video, physical Windows Audio, live Online Music. Дополнительно необходимы regression tests и устранение crossfade URL bug.
 
 **Никаких merge/close действий не выполнялось.**
+
+
+## Addendum — repair work after the full-audit snapshot
+
+**Code snapshot for this addendum:** `cf57fe8fbd5a9a35d7388f994f4142570c494bc5`. PR #5 remains Draft/Open, base `KRAI-PLAYER`; at this point it contains 181 commits and 52 changed files. The full 286-row matrix above remains 258 PARTIAL / 1 BROKEN / 10 MISSING / 17 UNVERIFIED / 0 DONE; these follow-up repairs do not justify promoting any end-to-end feature to DONE.
+
+### A. Remote URL corruption during crossfade — fixed in production code
+
+- Defect: `KraiPlaybackEngine.crossfade_to()` normalized remote HTTP(S) URLs using `os.path.normpath()`. On Windows, this rewrote URL separators and corrupted `current_path` after the crossfade handoff.
+- Production file: `krai_player/core/engine.py`.
+- Fix: new `_normalize_media_path()` preserves valid HTTP(S) URLs verbatim and normalizes only local filesystem paths.
+- Regression: `tests/test_crossfade_remote_url.py` tests Windows path semantics, query-string preservation, `media_new_location()` argument and stored handoff path.
+- Commits: production `79543848d4d94e325c90996ba47c4d1ab03d393d`; test `9e3bfc08f4e316bcc27f58649430d53f89454004`; Windows fixture correction `6914d0f4760e7d6b95b715dd1b75066f2ae2e651`.
+- Evidence: PR checks #41, run `49862587555`, SHA `6914d0f4760e7d6b95b715dd1b75066f2ae2e651`, **64 passed in 3.55s**.
+- Limit: this proves URL preservation through the mocked LibVLC handoff contract, not audible crossfade playback from a live provider.
+
+### B. Background QThread shutdown — fixed in production code
+
+- Defect: `KraiMainWindow.closeEvent()` released the engine and allowed the parent window to be destroyed without first cancelling/waiting for a running online search or folder scan worker. Both workers are QThreads parented to the main window; destroying a running QThread can cause shutdown warnings/crashes.
+- Production file: `krai_player/ui/main_window.py`.
+- Fix: shutdown requests interruption for the online worker, cancels the scanner, clears pending scans, disables new work, and delays closing until both QThreads emit `finished`. Online results and folder scan completion callbacks no longer mutate/start work during shutdown. The final close path also sets the shutdown flag and blocks delayed startup file/folder callbacks.
+- Tests: `tests/test_worker_shutdown.py` verifies two-worker coordination, empty-worker behavior and blocking a delayed folder open after close.
+- Commits: production wait/cancel logic `1a9904a92df04e50b3f29e786e5349ac676fc8ee`; worker tests `0968b143981efcba2276dbd8bc661788e540eb21`; fixture binding correction `8ec22c988991a3f9aaa1e3d2d7fc89a2fc54488c`; delayed-callback production guard `970ee55b79d9eedf85e14248ed5219a509498a4e`; delayed-callback test `cf57fe8fbd5a9a35d7388f994f4142570c494bc5`.
+- Intermediate test run #43 failed with two test-fixture AttributeErrors because SimpleNamespace did not bind the new helper methods. The fixtures were corrected; no production code was bypassed.
+- Evidence: PR checks #44, run `49863225968`, SHA `8ec22c988991a3f9aaa1e3d2d7fc89a2fc54488c`, **66 passed**; final PR checks #46, run `49863533132`, SHA `cf57fe8fbd5a9a35d7388f994f4142570c494bc5`, **67 passed in 2.59s**.
+- Limit: the tests use controlled fake worker signals; the app has not yet been stress-tested by closing during real long-running provider requests or a large physical disk scan.
+
+### C. Current build state after these repairs
+
+- PR checks #46 is SUCCESS on exact SHA `cf57fe8fbd5a9a35d7388f994f4142570c494bc5`.
+- Windows build #337 is still in progress on older SHA `78073e77d21c12585a41508c5abebc026ee2998d`; steps compile and tests passed, installer build step remains in progress, install/launch/uninstall and upload have not completed. This is not the build for the current code.
+- Windows build #348 for SHA `cf57fe8fbd5a9a35d7388f994f4142570c494bc5` is queued/pending at this addendum snapshot.
+- The previous successful artifact from run #49853881275 is still older and must not be used as evidence for these two repairs.
+- No current-branch installer is accepted or offered as release-ready.
+
+### D. Next repair targets
+
+1. Complete Windows build/install/launch/uninstall on the current code SHA and inspect the artifact.
+2. Validate real Windows 11 VLC frames, HWND validity/WinIdChange, lower-screen geometry and top-level controls z-order.
+3. Run real provider queries and audible playback for Audius, SoundCloud, Internet Archive and Jamendo.
+4. Exercise Windows endpoint Mute/device switching and physical media keys.
+5. Add queue/natural-end/crossfade audible regression tests and restore the visible saved-playlist page.
