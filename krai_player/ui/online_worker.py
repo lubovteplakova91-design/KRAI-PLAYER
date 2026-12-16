@@ -1,5 +1,7 @@
 """Background online search worker; provider adapters stay off the Qt UI thread."""
-from concurrent.futures import ThreadPoolExecutor, wait
+from queue import Empty, Queue
+from threading import Thread
+from time import monotonic
 
 from PySide6.QtCore import QThread, Signal
 
@@ -31,40 +33,50 @@ class OnlineSearchWorker(QThread):
             self.results_ready.emit(results, errors)
             return
 
-        # A provider may perform several HTTP requests (e.g. IA metadata lookups).
-        # Bound the total wait per search instead of relying only on each request's
-        # socket timeout. Never wait for timed-out futures during executor shutdown.
-        pool = ThreadPoolExecutor(
-            max_workers=min(4, len(selected)),
-            thread_name_prefix="krai-online-search",
-        )
-        futures = {
-            pool.submit(provider.search, self.query, limit=10): (index, name)
-            for index, (name, provider) in enumerate(selected)
-        }
-        try:
-            done, pending = wait(futures, timeout=self.timeout_seconds)
-            completed = {}
-            for future in done:
-                index, name = futures[future]
-                try:
-                    completed[index] = (future.result(), None)
-                except Exception as exc:
-                    completed[index] = ([], f"{name}: {exc}")
-            for future in pending:
-                index, name = futures[future]
-                completed[index] = ([], f"{name}: поиск превысил лимит {self.timeout_seconds:g} с")
-                future.cancel()
+        # Use daemon workers: a provider may issue several sequential HTTP calls,
+        # so even socket-level timeouts can outlive the UI's total search deadline.
+        # Daemon threads keep such abandoned requests from holding app shutdown.
+        completed = Queue()
 
-            for index in range(len(selected)):
-                if self.isInterruptionRequested():
-                    break
-                provider_results, error = completed.get(index, ([], None))
+        def search_provider(index, name, provider):
+            try:
+                completed.put((index, provider.search(self.query, limit=10), None))
+            except Exception as exc:
+                completed.put((index, [], f"{name}: {exc}"))
+
+        for index, (name, provider) in enumerate(selected):
+            Thread(
+                target=search_provider,
+                args=(index, name, provider),
+                name=f"krai-online-{index}",
+                daemon=True,
+            ).start()
+
+        deadline = monotonic() + self.timeout_seconds
+        received = {}
+        while len(received) < len(selected) and not self.isInterruptionRequested():
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            try:
+                index, provider_results, error = completed.get(
+                    timeout=min(0.1, remaining)
+                )
+                received[index] = (provider_results, error)
+            except Empty:
+                continue
+
+        for index, (name, _provider) in enumerate(selected):
+            if index in received:
+                provider_results, error = received[index]
                 results.extend(provider_results)
                 if error:
                     errors.append(error)
-            self.results_ready.emit(results, errors)
-        finally:
-            # Running urllib calls cannot be force-killed safely. They have their
-            # own socket timeout; don't block this QThread/UI while they wind down.
-            pool.shutdown(wait=False, cancel_futures=True)
+            elif self.isInterruptionRequested():
+                errors.append(f"{name}: поиск прерван")
+            else:
+                errors.append(
+                    f"{name}: поиск превысил лимит {self.timeout_seconds:g} с"
+                )
+
+        self.results_ready.emit(results, errors)
