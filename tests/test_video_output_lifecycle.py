@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from krai_player.core.engine import KraiPlaybackEngine
-from krai_player.ui.main_window import KraiMainWindow
+from krai_player.ui.main_window import FullscreenWindow, KraiMainWindow
 
 
 class FakeVideoPlayer:
@@ -223,3 +223,101 @@ def test_fullscreen_video_surface_uses_full_parent_client_rect():
     assert surface.native is True
     assert surface.raised is True
     assert bound == [4242]
+
+
+
+def test_fullscreen_controls_are_positioned_at_bottom_of_monitor():
+    from PySide6.QtCore import QPoint
+
+    class Overlay:
+        def __init__(self):
+            self.geometry_args = None
+            self.raised = False
+
+        def setGeometry(self, *args):
+            self.geometry_args = args
+
+        def raise_(self):
+            self.raised = True
+
+    overlay = Overlay()
+    window = SimpleNamespace(
+        _controls_overlay=overlay,
+        mapToGlobal=lambda point: QPoint(100, 200),
+        width=lambda: 1920,
+        height=lambda: 1080,
+        CONTROLS_HEIGHT=154,
+    )
+
+    FullscreenWindow._position_controls_overlay(window)
+
+    assert overlay.geometry_args == (100, 1126, 1920, 154)
+    assert overlay.raised is True
+
+
+def test_fullscreen_controls_do_not_hide_while_pointer_is_over_panel(monkeypatch):
+    class Rect:
+        def contains(self, point):
+            return point == "inside-controls"
+
+    class Overlay:
+        def __init__(self):
+            self.geometry = Rect()
+            self.visible = True
+
+        def isVisible(self):
+            return self.visible
+
+    class Timer:
+        def __init__(self):
+            self.started = []
+
+        def start(self, delay):
+            self.started.append(delay)
+
+    overlay = Overlay()
+    timer = Timer()
+    owner = SimpleNamespace(
+        _controls_overlay=overlay,
+        _hide_controls_timer=timer,
+        _fade_controls=lambda visible: (_ for _ in ()).throw(
+            AssertionError("controls must stay visible while hovered")
+        ),
+    )
+    monkeypatch.setattr(
+        "krai_player.ui.main_window.QCursor.pos",
+        staticmethod(lambda: "inside-controls"),
+    )
+
+    FullscreenWindow._hide_controls_if_idle(owner)
+
+    assert timer.started == [900]
+    assert overlay.visible is True
+
+
+def test_fullscreen_controls_hide_when_pointer_is_outside_panel(monkeypatch):
+    class Rect:
+        def contains(self, point):
+            return False
+
+    class Overlay:
+        def isVisible(self):
+            return True
+
+        def geometry(self):
+            return Rect()
+
+    faded = []
+    owner = SimpleNamespace(
+        _controls_overlay=Overlay(),
+        _hide_controls_timer=SimpleNamespace(start=lambda _delay: None),
+        _fade_controls=lambda visible: faded.append(visible),
+    )
+    monkeypatch.setattr(
+        "krai_player.ui.main_window.QCursor.pos",
+        staticmethod(lambda: "outside-controls"),
+    )
+
+    FullscreenWindow._hide_controls_if_idle(owner)
+
+    assert faded == [False]
