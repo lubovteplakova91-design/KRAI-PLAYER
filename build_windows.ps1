@@ -37,7 +37,7 @@ function Assert-DownloadedFile(
     if (![string]::IsNullOrWhiteSpace($ExpectedSigner)) {
         $signature = Get-AuthenticodeSignature -FilePath $Path
         if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
-            throw "Authenticode signature is not valid for $Path: $($signature.Status)."
+            throw "Authenticode signature is not valid for ${Path}: $($signature.Status)."
         }
         if ($null -eq $signature.SignerCertificate -or
             $signature.SignerCertificate.Subject -notlike "*$ExpectedSigner*") {

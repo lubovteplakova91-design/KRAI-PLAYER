@@ -32,7 +32,7 @@
 1. Add `save_current_progress=lambda: None` to the visualizer state test fake owner.
 2. Add fail-closed SHA-256 validation to every downloaded build runtime in `build_windows.ps1`: pinned SHA-256 for the Python 3.11.9 installer; VideoLAN's published `.sha256` sidecar for VLC; pinned SHA-256 plus Microsoft Authenticode verification for the versioned VC++ redistributable; Inno Setup's published `.issig` file-hash for its immutable release installer. Validate cached files as well as fresh downloads.
 3. Update BLD-018 to PARTIAL (implementation added, Windows build validation pending); do not mark it DONE yet.
-4. Commit the fixture/build-integrity/tracker/work-log block and inspect both new Windows Actions and PR check jobs.
+4. Commit the PowerShell parser fix, tracker evidence and updated work log; inspect the new Windows Actions and PR check jobs.
 5. Repair any failures from actual logs. A successful pytest step is not a successful installer build.
 6. Verify standalone EXE, `release/KRAI_Setup.exe`, silent install, ten-second installed app startup, VLC runtime presence, uninstall and empty install directory, then verify the uploaded GitHub Artifact belongs to the exact successful run/commit.
 7. Continue the 286-ID audit after the release pipeline: playback queue/position, visualizer WASAPI and frame timing, video HWND/fullscreen/frame output, online provider adapters, shortcuts, UI, and settings. Add regression tests and keep physical Windows 11 acceptance marked unverified where not observed.
@@ -43,3 +43,9 @@
 - Do not use force-push.
 - Do not declare the product complete without 286/286 acceptance evidence and a tested Windows 11 installer.
 - Never mark requirement DONE/VERIFIED based only on source presence, compileall, or fake LibVLC tests.
+
+
+## Update after build #297 (2026-12-17)
+
+- Commit `01c4ee93967e71e5058e6bd03404fa9a6e204768` fixed the paused-state test fixture and added fail-closed SHA-256 / Authenticode validation for external build runtimes. PR checks #3 passed; Windows build #297 compiled and ran pytest successfully (`47 passed in 1.15s`) but the build script parser rejected `$Path:` in an interpolated error string at line 40. No EXE or Artifact was produced by #297.
+- Follow-up commit fixes the variable interpolation as `${Path}:` and makes the Inno Setup .issig regex use a single regex backslash (`\s+`). The next required action is to run the full Windows pipeline, confirm Python/VLC/VC++/Inno SHA validation, and then fix any digest, signer or installer errors from that actual run.
