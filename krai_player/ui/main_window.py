@@ -18,7 +18,7 @@ from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasin
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
     QScrollArea, QGridLayout, QListWidget, QListWidgetItem, QInputDialog,
     QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit
@@ -1217,6 +1217,20 @@ class KraiMainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._refresh_transport_text_elision()
+        for layout_attr, panel_attr in (
+            ("_video_library_actions_layout", "_video_library_panel"),
+            ("_video_queue_actions_layout", "_video_queue_panel"),
+        ):
+            actions_layout = getattr(self, layout_attr, None)
+            actions_panel = getattr(self, panel_attr, None)
+            if actions_layout is not None and actions_panel is not None:
+                direction = (
+                    QBoxLayout.TopToBottom
+                    if actions_panel.width() < 380
+                    else QBoxLayout.LeftToRight
+                )
+                if actions_layout.direction() != direction:
+                    actions_layout.setDirection(direction)
         splitter = getattr(self, "music_splitter", None)
         pages = getattr(self, "pages", None)
         if splitter is None or pages is None:
@@ -1548,6 +1562,8 @@ class KraiMainWindow(QMainWindow):
 
         library_actions = QHBoxLayout()
         library_actions.setSpacing(5)
+        self._video_library_actions_layout = library_actions
+        self._video_library_panel = library_panel
         self.video_select_all_btn = QPushButton("Выбрать всё")
         self.video_select_all_btn.setProperty("class", "GlassButton")
         self.video_select_all_btn.setToolTip("Выбрать все видео в медиатеке или снять выделение")
