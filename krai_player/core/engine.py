@@ -774,11 +774,14 @@ class KraiPlaybackEngine(QObject):
         worker = AudioSpectrumWorker(self)
         worker.spectrum_ready.connect(self.spectrum_updated.emit)
         worker.capture_error.connect(self._on_spectrum_capture_error)
-        worker.finished.connect(lambda w=worker: self._clear_audio_spectrum_worker(w))
+        worker.finished.connect(self._on_audio_spectrum_worker_finished)
         self._spectrum_worker = worker
         worker.start()
 
-    def _clear_audio_spectrum_worker(self, worker):
+    def _on_audio_spectrum_worker_finished(self):
+        worker = self.sender()
+        if worker is None:
+            return
         if self._spectrum_worker is worker:
             self._spectrum_worker = None
         try:
