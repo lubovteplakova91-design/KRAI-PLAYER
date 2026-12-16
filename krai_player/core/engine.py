@@ -4,6 +4,7 @@ import json
 import math
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 from .audio_visualizer import AudioSpectrumWorker
 
@@ -44,6 +45,12 @@ def setup_vlc_environment() -> str | None:
 # the DLL search path when the returned handle is garbage-collected.
 _VLC_DLL_DIRECTORY_HANDLES = []
 
+
+
+
+def _is_remote_media_location(location: str) -> bool:
+    parsed = urlparse(str(location or ""))
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
 
 EQ_FREQUENCIES = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000]
 
@@ -299,7 +306,7 @@ class KraiPlaybackEngine(QObject):
             self.player is None
             or self.instance is None
             or self.vlc is None
-            or not os.path.isfile(file_path)
+            or (not _is_remote_media_location(file_path) and not os.path.isfile(file_path))
             or (self.current_media_info or {}).get("media_type") != "audio"
             or (media_info or {}).get("media_type") != "audio"
             or self._last_state != "playing"
@@ -314,7 +321,8 @@ class KraiPlaybackEngine(QObject):
             incoming = self.instance.media_player_new()
             incoming.video_set_mouse_input(False)
             incoming.video_set_key_input(False)
-            incoming.set_media(self.instance.media_new(os.path.normpath(file_path)))
+            incoming_media = (self.instance.media_new_location(str(file_path)) if _is_remote_media_location(file_path) else self.instance.media_new(os.path.normpath(file_path)))
+            incoming.set_media(incoming_media)
             if self.equalizer is not None:
                 incoming.set_equalizer(self.equalizer)
 
@@ -352,7 +360,7 @@ class KraiPlaybackEngine(QObject):
             return False
 
         self._crossfade_player = incoming
-        self._crossfade_target_path = os.path.normpath(file_path)
+        self._crossfade_target_path = str(file_path) if _is_remote_media_location(file_path) else os.path.normpath(file_path)
         self._crossfade_target_info = media_info or {
             "file_path": self._crossfade_target_path,
             "title": Path(file_path).stem,
@@ -601,11 +609,12 @@ class KraiPlaybackEngine(QObject):
         if self.player is None or self.instance is None:
             self.error_occurred.emit("Движок воспроизведения не инициализирован.")
             return
-        if not os.path.exists(file_path):
+        is_remote = _is_remote_media_location(file_path)
+        if not is_remote and not os.path.exists(file_path):
             self.error_occurred.emit(f"Файл не найден: {file_path}")
             return
 
-        self.current_path = os.path.normpath(file_path)
+        self.current_path = str(file_path) if is_remote else os.path.normpath(file_path)
         self.current_media_info = media_info or {"file_path": self.current_path, "title": Path(file_path).stem}
         self._last_media_position_ms = max(0, int(resume_ms))
         self._last_media_duration_ms = 0
@@ -620,7 +629,10 @@ class KraiPlaybackEngine(QObject):
         if self.video_widget_id:
             self.set_video_output(self.video_widget_id)
 
-        media = self.instance.media_new(self.current_path)
+        media = (
+            self.instance.media_new_location(self.current_path)
+            if is_remote else self.instance.media_new(self.current_path)
+        )
         self.player.set_media(media)
         self._apply_equalizer()
         res = self.player.play()
@@ -642,6 +654,8 @@ class KraiPlaybackEngine(QObject):
         QTimer.singleShot(1100, self._refresh_tracks)
 
     def _autodetect_external_subtitle(self, media_path: str):
+        if _is_remote_media_location(media_path):
+            return
         p = Path(media_path)
         for ext in (".srt", ".ass", ".ssa", ".sub", ".vtt"):
             sub_file = p.with_suffix(ext)
