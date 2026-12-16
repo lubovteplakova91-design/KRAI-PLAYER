@@ -2699,7 +2699,7 @@ class KraiMainWindow(QMainWindow):
             self.eq_preset_combo.blockSignals(False)
             self.delete_eq_btn.setEnabled(str(self.eq_preset_combo.currentData() or "").startswith("user:"))
 
-    def _capture_tab_playback_state(self, tab: str):
+    def _capture_tab_playback_state(self, tab: str, pause_current: bool = True):
         """Keep a page's active media, exact position and queue before switching away."""
         if tab not in ("video", "music"):
             return
@@ -2730,7 +2730,7 @@ class KraiMainWindow(QMainWindow):
             "queue": list(self.play_queue),
             "queue_index": self.queue_index,
         }
-        if was_playing:
+        if was_playing and pause_current:
             self.engine.pause()
 
     def _restore_tab_playback_state(self, tab: str):
@@ -3301,9 +3301,13 @@ class KraiMainWindow(QMainWindow):
                 return
         if is_remote:
             current_info = getattr(self.engine, "current_media_info", {}) or {}
+            crossfade_requested = (
+                self.db.get_setting("crossfade_enabled", "0") == "1"
+                and current_info.get("media_type") == "audio"
+            )
             if self.engine.current_path and not current_info.get("is_online"):
                 current_tab = "music" if current_info.get("media_type") == "audio" else "video"
-                self._capture_tab_playback_state(current_tab)
+                self._capture_tab_playback_state(current_tab, pause_current=not crossfade_requested)
             self.play_queue = list(queue) if queue is not None else [item]
             self.queue_index = next(
                 (index for index, queued in enumerate(self.play_queue)
