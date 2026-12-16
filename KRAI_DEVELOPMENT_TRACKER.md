@@ -514,3 +514,19 @@ The detailed 286-ID matrix remains in this tracker. Existing snapshot counts are
 - Artifact `KRAI-PLAYER-windows-x64-installer`, ID `17019568888`, size 290128790 bytes, digest `sha256:e95410472088a1da3abf3e0b4fb563dd3c70b4c3409f0b09a802a42661237ac1`, expires 2027-03-16. Downloaded archive digest matched; contained EXE SHA-256 `dacc3d05850d09c2a1a538d166c87102e32ce23189ab7101f2d69aa4134d1f65`.
 - #293 does not prove real-world audio playback or Windows system endpoint synchronization; AUD-018..AUD-030 remain PARTIAL/UNVERIFIED as appropriate until target-device acceptance.
 - Latest build #297 at SHA `01c4ee93967e71e5058e6bd03404fa9a6e204768`: compile success, pytest `47 passed`, build script parser error at line 40 due to `$Path:` interpolation. No installer/artifact for #297. Follow-up fixes the parser error and Inno checksum regex; rerun required.
+
+
+## Candidate release audit update (2026-12-17, after Windows build #298)
+
+- Audited candidate HEAD before this repair: \`db15050490da0cb84b542b5c8d42c616d9c46d8f\` on \`krai-release-20261216\`; main and source/baseline branches were not modified.
+- Windows Actions #298 (run ID \`49843617314\`) completed with \`failure\`. Compile passed; pytest passed (\`47 passed in 1.49s\`). The standalone/offline installer step failed while extracting the publisher SHA-256 from the Inno Setup \`.issig\` file. Install/launch/uninstall and artifact upload were skipped; no artifact exists for #298.
+- Root cause in \`build_windows.ps1\`: the \`.issig\` matcher passed \`\\\\s+\` (two literal backslashes in a PowerShell string) instead of \`\\s+\` (the regular-expression whitespace token), so it did not match the publisher's plain-text \`file-hash <64-hex-SHA256>\` record. The repair uses a single-quoted PowerShell regex and adds \`tests/test_build_script_integrity.py\` to prevent this escaping regression.
+- PR checks #4 for the same candidate SHA passed. They do not execute installer installation or physical-device acceptance.
+- Windows Actions #293 remains a successful earlier build only: all build/install/launch/uninstall/upload steps passed for SHA \`2d2e45331dd61ddad771ccaf8e76c1605440cf61\`; artifact ID \`17019568888\` belongs to that older SHA, not the current candidate.
+- No requirement is promoted to VERIFIED by this repair. The final acceptance state still requires real Windows 11 audio/video and UI checks plus per-ID evidence. Continue to treat hardware-dependent and unexercised flows as unverified/partial.
+
+### Status accounting note
+
+- The frozen baseline audit report records 286 IDs as VERIFIED 0, PARTIAL 222, NOT IMPLEMENTED 41, FAILED 6, NOT TESTED 17.
+- The current tracker matrix contains candidate-delta labels and legacy equivalents (PARTIAL 225, MISSING 39, BROKEN 5, UNVERIFIED 17). Do not combine those labels with the frozen baseline counts as though they were one snapshot; reconcile each changed ID in the final acceptance matrix.
+- The candidate source contains online provider adapters and video/HWND/fullscreen code, but source presence and mocked tests do not establish actual stream playback, real audio output, or visible video frames on physical Windows 11.

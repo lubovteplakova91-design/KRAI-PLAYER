@@ -399,7 +399,7 @@ Write-Host "VLC runtime successfully copied into application." -ForegroundColor 
     $iscc = Join-Path $InnoDir "ISCC.exe"
     if (!(Test-Path $iscc)) {
         $innoSetup = Join-Path $Tools "innosetup.exe"
-        Download-File -Url "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe" -Path $innoSetup -MinimumBytes 5000000 -ChecksumUrl "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe.issig" -ChecksumPattern "(?i)file-hash\\s+(?<hash>[0-9a-f]{64})"
+        Download-File -Url "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe" -Path $innoSetup -MinimumBytes 5000000 -ChecksumUrl "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe.issig" -ChecksumPattern '(?i)file-hash\s+(?<hash>[0-9a-f]{64})'
         $proc = Start-Process -FilePath $innoSetup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$InnoDir`"") -Wait -PassThru
         if ($proc.ExitCode -ne 0 -and !(Test-Path $iscc)) { throw "Inno Setup installation failed: $($proc.ExitCode)" }
     }
