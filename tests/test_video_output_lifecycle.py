@@ -718,7 +718,7 @@ def test_twenty_video_episode_replacements_reapply_same_hwnd_in_media_order(
         + list(reversed(episode_paths[:-1]))
         + episode_paths[1:]
         + [episode_paths[0]]
-    )
+    ) * 2
     for path in sequence:
         player.calls.clear()
         engine.load_and_play(path, {"media_type": "video", "title": path})
