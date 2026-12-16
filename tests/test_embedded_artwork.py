@@ -66,7 +66,8 @@ def test_wma_extracts_asf_wm_picture_attribute(monkeypatch, tmp_path):
     payload = (
         b"\x03"
         + struct.pack("<I", len(PNG))
-        + b"image/png\0KRAI test cover\0"
+        + "image/png".encode("utf-16-le") + b"\x00\x00"
+        + "KRAI test cover".encode("utf-16-le") + b"\x00\x00"
         + PNG
     )
     media = SimpleNamespace(
