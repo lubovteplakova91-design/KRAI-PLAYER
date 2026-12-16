@@ -2,12 +2,13 @@
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QBoxLayout
 
 from krai_player.ui.main_window import (
     KraiMainWindow,
     _music_splitter_orientation,
     _format_audio_stats,
+    _video_actions_direction,
 )
 
 
@@ -77,3 +78,9 @@ def test_numeric_audio_statistics_are_shown_when_metadata_exists():
     assert _format_audio_stats({
         "media_type": "video", "artist": "Audio track", "codec": "aac", "bitrate": 256
     }) == "Audio track"
+
+
+def test_video_library_actions_stack_before_they_can_overlap():
+    assert _video_actions_direction(379) == QBoxLayout.TopToBottom
+    assert _video_actions_direction(380) == QBoxLayout.LeftToRight
+    assert _video_actions_direction(520) == QBoxLayout.LeftToRight
