@@ -341,32 +341,45 @@ class VideoSurface(QWidget):
             # this show-event dispatch before querying the native HWND.
             QTimer.singleShot(0, callback)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
+    def _log_native_geometry(self, event_name):
         try:
             host_hwnd = int(self.winId())
             owner = self.window()
             owner_hwnd = int(owner.winId()) if owner is not None else 0
             global_origin = self.mapToGlobal(QPoint(0, 0))
             screen = self.screen()
+            engine = getattr(owner, "engine", None)
+            bound_hwnd = int(getattr(engine, "video_widget_id", 0) or 0)
             logger.debug(
-                "VideoSurface resize: rect=%s global_origin=(%s,%s) "
+                "VideoSurface %s: rect=%s global_origin=(%s,%s) "
                 "surface_hwnd=%s owner_hwnd=%s libvlc_hwnd=%s "
-                "screen=%r dpr=%s logical_dpi=%s",
-                self.rect().getRect(), global_origin.x(), global_origin.y(),
+                "screen=%r screen_geometry=%s dpr=%s logical_dpi=%s",
+                event_name, self.rect().getRect(), global_origin.x(), global_origin.y(),
                 (hex(host_hwnd) if host_hwnd else None),
                 (hex(owner_hwnd) if owner_hwnd else None),
-                (hex(int(getattr(getattr(owner, "engine", None), "video_widget_id", 0)))
-                 if getattr(getattr(owner, "engine", None), "video_widget_id", None) else None),
+                (hex(bound_hwnd) if bound_hwnd else None),
                 (screen.name() if screen else None),
+                (screen.geometry().getRect() if screen else None),
                 (screen.devicePixelRatio() if screen else None),
                 (screen.logicalDotsPerInch() if screen else None),
             )
         except (RuntimeError, TypeError, ValueError):
-            logger.debug("VideoSurface resize diagnostic unavailable", exc_info=True)
+            logger.debug("VideoSurface geometry diagnostic unavailable", exc_info=True)
+
+    def _notify_geometry_changed(self):
         callback = self._geometry_changed_callback
         if callable(callback):
             QTimer.singleShot(0, callback)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._log_native_geometry("resize")
+        self._notify_geometry_changed()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._log_native_geometry("move")
+        self._notify_geometry_changed()
 
     def event(self, event):
         handled = super().event(event)
