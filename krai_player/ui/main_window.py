@@ -430,35 +430,25 @@ class FullscreenWindow(QWidget):
                 border: none;
             }
             QLabel#VisualizerNowPlayingTitle {
-                font-size: 15px;
-                font-weight: 800;
-            }
-            QLabel#VisualizerNowPlayingArtist {
-                color: #C0CAD1;
-                font-size: 11px;
-                font-weight: 600;
+                font-size: 13px;
+                font-weight: 700;
             }
         """)
-        self._now_playing_overlay.setFixedSize(520, 54)
+        self._now_playing_overlay.setFixedSize(520, 30)
         layout = QVBoxLayout(self._now_playing_overlay)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(3)
+        layout.setSpacing(0)
         self._now_playing_title = QLabel("Трек не выбран")
         self._now_playing_title.setObjectName("VisualizerNowPlayingTitle")
         self._now_playing_title.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self._now_playing_title.setTextInteractionFlags(Qt.NoTextInteraction)
-        self._now_playing_artist = QLabel("")
-        self._now_playing_artist.setObjectName("VisualizerNowPlayingArtist")
-        self._now_playing_artist.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         layout.addWidget(self._now_playing_title)
-        layout.addWidget(self._now_playing_artist)
         self._position_now_playing_overlay()
 
-    def set_now_playing(self, title, artist=""):
+    def set_now_playing(self, title):
         if not getattr(self, "_now_playing_overlay", None):
             return
         self._now_playing_title.setText(str(title or "Без названия"))
-        self._now_playing_artist.setText(str(artist or ""))
         self._now_playing_title.setToolTip(str(title or ""))
         self._position_now_playing_overlay()
         self._now_playing_overlay.raise_()
@@ -466,11 +456,10 @@ class FullscreenWindow(QWidget):
     def _position_now_playing_overlay(self):
         if not getattr(self, "_now_playing_overlay", None):
             return
-        # Keep the plain text at the right edge, above the auto-hiding controls.
-        right_margin = 42
-        bottom_clearance = self.CONTROLS_HEIGHT + 30
+        # Small title-only label in the top-right corner; no artist or panel.
+        right_margin = 32
         x = max(18, self.width() - self._now_playing_overlay.width() - right_margin)
-        y = max(18, self.height() - bottom_clearance - self._now_playing_overlay.height())
+        y = 24
         self._now_playing_overlay.move(x, y)
         self._now_playing_overlay.raise_()
 
@@ -3236,9 +3225,7 @@ class KraiMainWindow(QMainWindow):
             self.fullscreen_title_lbl.setText(info.get("title", "KRAI PLAYER"))
         visualizer_window = getattr(self, "_visualizer_fullscreen_window", None)
         if visualizer_window and visualizer_window.isVisible():
-            visualizer_window.set_now_playing(
-                info.get("title", "Без названия"), info.get("artist", "")
-            )
+            visualizer_window.set_now_playing(info.get("title", "Без названия"))
 
     def on_seek_released(self):
         self._is_seeking = False
@@ -3671,9 +3658,7 @@ class KraiMainWindow(QMainWindow):
         fullscreen_layout.activate()
         self.visualizer.show()
         self.visualizer.raise_()
-        self._visualizer_fullscreen_window.set_now_playing(
-            self.now_title_lbl.text(), self.now_sub_lbl.text()
-        )
+        self._visualizer_fullscreen_window.set_now_playing(self.now_title_lbl.text())
         self._visualizer_fullscreen_window.start_mouse_tracking()
 
     def exit_visualizer_fullscreen(self):
