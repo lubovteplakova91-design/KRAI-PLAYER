@@ -172,6 +172,7 @@ def _ensure_qt_application():
 
 
 def test_fullscreen_video_surface_uses_full_parent_client_rect():
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
 
     app = _ensure_qt_application()
