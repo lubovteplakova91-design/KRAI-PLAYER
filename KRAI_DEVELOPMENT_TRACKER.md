@@ -1,7 +1,8 @@
 # KRAI DEVELOPMENT TRACKER
 
 **Аудируемый baseline:** KRAI-PLAYER @ 210bdb5230d41a14aa0f49fd4738a2e7c1b3d8e5  
-**Документационная ветка:** audit-documentation  
+**Рабочая ветка реализации:** implementation-foundation
+**Документационная база:** audit-documentation  
 **Метод:** статический анализ GitHub tree/source + просмотр GitHub Actions. Приложение на физической Windows 11 не запускалось.
 
 ## Сводка аудита
@@ -9,9 +10,9 @@
 - Всего атомарных требований: **286**.
 - Статусы DONE: **0** — ни одно требование не принято без runtime-проверки.
 - Исходная ветка содержит код отдельных компонентов, но не проходит доступный базовый CI.
-- Ветка baseline не содержит каталога krai_player/, хотя main.py импортирует krai_player.core.*; main_window.py использует относительные импорты ..core. Это структурный блокер импорта.
-- tests/test_app.py ожидает main.KraiPlayer, но main.py такого символа не объявляет/не импортирует.
-- requirements.txt не содержит pytest. Windows Actions run 49809011166 остановился на сообщении "pytest: The term is not recognized"; build/artifact шаги были пропущены.
+- В baseline отсутствовал каталог krai_player/, хотя main.py импортирует krai_player.core.*. На implementation-foundation добавлена каноническая package-структура krai_player/core и krai_player/ui; требуется дождаться Windows CI и проверить runtime-импорт.
+- Baseline tests/test_app.py ожидал несуществующий main.KraiPlayer. В implementation-foundation тест заменён проверкой реального krai_player.ui.main_window.KraiMainWindow.
+- Baseline requirements.txt не содержит pytest; CI теперь явно устанавливает pytest и запускает python -m pytest. Windows Actions run 49823577534 создан для проверки этой правки; на момент обновления tracker он ещё queued.
 - build_windows.ps1 вызывает installer/KRAI_Setup.iss, но в исходном baseline tree есть только корневой KRAI_Setup.iss.
 - В исходном baseline GitHub tree не найден ZIP-файл. Аудит проведён по разложенным исходникам; отдельный архив, если он существует вне repository tree, не был проинспектирован.
 - repair-audio-core — отдельная экспериментальная ветка с многочисленными изменениями, не влитая в baseline.
@@ -385,3 +386,13 @@ GitHub API вернул 0 pull requests для репозитория в тек�
 11. Подключить полноценный offline installer workflow и clean-machine acceptance.
 
 Ни один runtime-пункт не переводится в DONE по результатам этого статического аудита.
+
+
+## Implementation progress — implementation-foundation
+
+- Рабочая ветка создана от audit-documentation; исходная KRAI-PLAYER не изменялась.
+- Добавлена каноническая структура пакета: krai_player/core и krai_player/ui. Модули скопированы без функционального рефакторинга из исходных root-level файлов, чтобы сначала устранить несовместимость импортов.
+- tests/test_app.py теперь импортирует реальный KraiMainWindow и проверяет classify_file на audio/video/unknown.
+- Windows workflow устанавливает pytest отдельно, выполняет compileall и запускает тесты через python -m pytest.
+- Изменения ещё не приняты: workflow run 49823577534 находится в очереди; локальная Windows 11 x64 среда и аудиоустройства недоступны. Ни один из 286 пунктов не переведён в DONE.
+- Канонические исходники для дальнейшей реализации находятся в krai_player/core и krai_player/ui. Root-level копии оставлены для истории/совместимости до отдельного решения по миграции.
