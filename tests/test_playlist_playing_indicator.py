@@ -64,3 +64,33 @@ def test_online_playing_marker_tracks_active_stream_without_changing_selection()
     assert first.background().color() == QColor(0, 0, 0, 0)
     assert second.background().color() == QColor("#344B5C")
     results.deleteLater()
+
+
+def test_online_search_refresh_restores_marker_for_already_playing_stream():
+    _app()
+    results = QListWidget()
+    status = SimpleNamespace(setText=lambda _text: None)
+    track_data = {
+        "provider": "Audius",
+        "track_id": "current",
+        "title": "Current track",
+        "artist": "Artist",
+        "duration_ms": 180000,
+        "stream_url": "https://stream.example/current",
+    }
+
+    class FakeTrack:
+        def as_dict(self):
+            return dict(track_data)
+
+    owner = SimpleNamespace(
+        online_tracks=[],
+        online_results_list=results,
+        online_status_lbl=status,
+        engine=SimpleNamespace(current_path=track_data["stream_url"]),
+    )
+    KraiMainWindow._on_online_results_ready(owner, [FakeTrack()], [])
+
+    assert results.count() == 1
+    assert results.item(0).background().color() == QColor("#344B5C")
+    results.deleteLater()
