@@ -1,5 +1,6 @@
 import os
 import sys
+import ctypes
 import logging
 import json
 import math
@@ -20,6 +21,21 @@ def _normalize_media_path(file_path: str) -> str:
     if parsed.scheme in ("http", "https") and parsed.netloc:
         return value
     return os.path.normpath(value)
+
+
+def _is_valid_window_handle(handle: int) -> bool:
+    """Use the Windows API to reject stale HWNDs before binding LibVLC."""
+    if not sys.platform.startswith("win"):
+        return True
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        is_window = user32.IsWindow
+        is_window.argtypes = [ctypes.c_void_p]
+        is_window.restype = ctypes.c_int
+        return bool(is_window(ctypes.c_void_p(int(handle))))
+    except (AttributeError, OSError, TypeError, ValueError):
+        logger.exception("Could not validate LibVLC HWND %#x with IsWindow", int(handle))
+        return False
 
 
 def setup_vlc_environment() -> str | None:
@@ -193,6 +209,9 @@ class KraiPlaybackEngine(QObject):
         except (TypeError, ValueError, OverflowError):
             return False
         if target <= 0 or self.player is None:
+            return False
+        if not _is_valid_window_handle(target):
+            logger.warning("Rejected invalid or stale LibVLC HWND: %#x", target)
             return False
 
         previous = self.video_widget_id
