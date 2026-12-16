@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
 from ..core.engine import KraiPlaybackEngine, EQ_PRESETS
+from ..core.constants import DEFAULT_VOLUME
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, NeonVisualizerWidget, NeonToast, PremiumIconButton
 
@@ -382,7 +383,7 @@ class FullscreenWindow(QWidget):
         header = QHBoxLayout()
         self._volume_osd_title = QLabel("ГРОМКОСТЬ")
         self._volume_osd_title.setObjectName("VolumeOSDTitle")
-        self._volume_osd_value = QLabel("80%")
+        self._volume_osd_value = QLabel(f"{DEFAULT_VOLUME}%")
         self._volume_osd_value.setObjectName("VolumeOSDValue")
         header.addWidget(self._volume_osd_title)
         header.addStretch()
@@ -390,7 +391,7 @@ class FullscreenWindow(QWidget):
         layout.addLayout(header)
         self._volume_osd_bar = QProgressBar()
         self._volume_osd_bar.setRange(0, 100)
-        self._volume_osd_bar.setValue(80)
+        self._volume_osd_bar.setValue(DEFAULT_VOLUME)
         self._volume_osd_bar.setTextVisible(False)
         layout.addWidget(self._volume_osd_bar)
         self._volume_bar_animation = QPropertyAnimation(
@@ -2329,9 +2330,9 @@ class KraiMainWindow(QMainWindow):
             self._last_windows_volume = vol
         else:
             try:
-                stored_volume = int(self.db.get_setting("volume", "80"))
+                stored_volume = int(self.db.get_setting("volume", str(DEFAULT_VOLUME)))
             except (TypeError, ValueError):
-                stored_volume = 80
+                stored_volume = DEFAULT_VOLUME
             vol = max(0, min(100, stored_volume))
             self._set_volume_widgets(vol)
             self.engine.set_volume(vol)
