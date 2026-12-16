@@ -16,3 +16,13 @@ def test_media_file_classification_uses_application_logic():
     assert classify_file("track.flac") == "audio"
     assert classify_file("movie.mkv") == "video"
     assert classify_file("document.txt") is None
+
+
+def test_all_thirteen_builtin_equalizer_presets_exist():
+    from engine import EQ_PRESETS
+    expected = {
+        "Flat", "Bass", "Rock", "Pop", "Jazz", "Classical", "Electronic",
+        "Hip-Hop", "R&B", "Vocal", "Dance", "Reggae", "Podcast",
+    }
+    assert set(EQ_PRESETS) == expected
+    assert all(len(bands) == 10 for _, bands in EQ_PRESETS.values())
