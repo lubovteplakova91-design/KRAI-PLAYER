@@ -452,6 +452,7 @@ GitHub API вернул 0 pull requests для репозитория в тек�
 - Artifact is from commit `ad40d4f`, before later EQ, WASAPI, overlay and elapsed-time changes. This run predates the new `--smoke-test` step, so frozen EXE startup was not tested. No install/uninstall on a clean Windows 11 VM or actual playback/frame acceptance was performed.
 
 
+
 ### Current implementation tracker status snapshot
 
-The matrix still contains all 286 unique requirement IDs. After the source changes above, the live tracker row counts are: DONE 0, PARTIAL 198, BROKEN 6, MISSING 49, UNVERIFIED 17. No requirement has been promoted to DONE because current Windows CI and hardware acceptance for the latest source are still pending.
+The matrix still contains all 286 unique requirement IDs. After the source changes above, the live tracker row counts are: DONE 0, PARTIAL 214, BROKEN 6, MISSING 49, UNVERIFIED 17. No requirement has been promoted to DONE because current Windows CI and hardware acceptance for the latest source are still pending.
