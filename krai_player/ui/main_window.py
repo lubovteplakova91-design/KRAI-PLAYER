@@ -1337,6 +1337,12 @@ class KraiMainWindow(QMainWindow):
             self.eq_preset_combo.addItem(name)
         self.eq_preset_combo.currentTextChanged.connect(self.on_eq_preset_changed)
         eq_top.addWidget(self.eq_preset_combo)
+        save_eq_preset_btn = QPushButton("Сохранить пресет")
+        save_eq_preset_btn.clicked.connect(self.save_eq_preset)
+        delete_eq_preset_btn = QPushButton("Удалить пресет")
+        delete_eq_preset_btn.clicked.connect(self.delete_eq_preset)
+        eq_top.addWidget(save_eq_preset_btn)
+        eq_top.addWidget(delete_eq_preset_btn)
         ll.addLayout(eq_top)
 
         bands_row = QHBoxLayout()
@@ -1352,6 +1358,19 @@ class KraiMainWindow(QMainWindow):
             bands_row.addLayout(col)
             self.eq_sliders.append(sl)
         ll.addLayout(bands_row)
+
+        preamp_row = QHBoxLayout()
+        preamp_row.addWidget(QLabel("Preamp"))
+        self.eq_preamp_slider = QSlider(Qt.Horizontal)
+        self.eq_preamp_slider.setRange(-200, 200)
+        self.eq_preamp_slider.setSingleStep(1)
+        self.eq_preamp_slider.setPageStep(10)
+        self.eq_preamp_slider.valueChanged.connect(self.on_eq_preamp_moved)
+        preamp_row.addWidget(self.eq_preamp_slider, 1)
+        self.eq_preamp_value_label = QLabel("+0.0 dB")
+        self.eq_preamp_value_label.setMinimumWidth(66)
+        preamp_row.addWidget(self.eq_preamp_value_label)
+        ll.addLayout(preamp_row)
         lay.addWidget(left)
 
         right = QFrame()
@@ -2339,7 +2358,13 @@ class KraiMainWindow(QMainWindow):
             self.db.set_setting("volume", str(vol))
         self._sync_mute_buttons(self.engine.is_muted())
         bands = json.loads(self.db.get_setting("eq_bands", "[0,0,0,0,0,0,0,0,0,0]"))
-        preamp = float(self.db.get_setting("eq_preamp", "0.0"))
+        preamp = max(-20.0, min(20.0, float(self.db.get_setting("eq_preamp", "0.0"))))
+        saved_preset = self.db.get_setting("eq_preset", "Flat")
+        self._refresh_eq_preset_combo(saved_preset)
+        self.eq_preamp_slider.blockSignals(True)
+        self.eq_preamp_slider.setValue(int(preamp * 10))
+        self.eq_preamp_slider.blockSignals(False)
+        self.eq_preamp_value_label.setText(f"{preamp:+.1f} dB")
         for i, b in enumerate(bands[:10]):
             self.eq_sliders[i].blockSignals(True)
             self.eq_sliders[i].setValue(int(b * 10))
@@ -3688,22 +3713,131 @@ class KraiMainWindow(QMainWindow):
         self.activateWindow()
         self._visualizer_was_maximized = False
 
+    def _get_custom_eq_presets(self) -> dict:
+        try:
+            stored = json.loads(self.db.get_setting("eq_custom_presets", "{}"))
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(stored, dict):
+            return {}
+        valid = {}
+        for name, preset in stored.items():
+            if not isinstance(name, str) or not name.strip() or name in EQ_PRESETS:
+                continue
+            if not isinstance(preset, dict) or not isinstance(preset.get("bands"), list):
+                continue
+            try:
+                bands = [max(-20.0, min(20.0, float(v))) for v in preset["bands"][:10]]
+                if len(bands) != 10:
+                    continue
+                preamp = max(-20.0, min(20.0, float(preset.get("preamp", 0.0))))
+            except (TypeError, ValueError):
+                continue
+            valid[name] = {"preamp": preamp, "bands": bands}
+        return valid
+
+    def _refresh_eq_preset_combo(self, selected: str | None = None):
+        if not hasattr(self, "eq_preset_combo"):
+            return
+        current = selected if selected is not None else self.eq_preset_combo.currentText()
+        custom = self._get_custom_eq_presets()
+        self.eq_preset_combo.blockSignals(True)
+        self.eq_preset_combo.clear()
+        for name in EQ_PRESETS:
+            self.eq_preset_combo.addItem(name)
+        for name in sorted(custom, key=str.casefold):
+            self.eq_preset_combo.addItem(name)
+        self.eq_preset_combo.addItem("Custom")
+        if self.eq_preset_combo.findText(current) < 0:
+            current = "Flat"
+        self.eq_preset_combo.setCurrentText(current)
+        self.eq_preset_combo.blockSignals(False)
+
+    def save_eq_preset(self):
+        name, accepted = QInputDialog.getText(
+            self, "Сохранить пресет эквалайзера", "Название пресета:",
+            QLineEdit.Normal, ""
+        )
+        name = name.strip()[:40]
+        if not accepted or not name:
+            return
+        if name in EQ_PRESETS:
+            QMessageBox.warning(self, "Эквалайзер", "Это имя зарезервировано встроенным пресетом.")
+            return
+        presets = self._get_custom_eq_presets()
+        if name in presets:
+            answer = QMessageBox.question(
+                self, "Перезаписать пресет?",
+                f"Пресет «{name}» уже существует. Перезаписать его?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+            )
+            if answer != QMessageBox.Yes:
+                return
+        presets[name] = {
+            "preamp": self.eq_preamp_slider.value() / 10.0,
+            "bands": [slider.value() / 10.0 for slider in self.eq_sliders],
+        }
+        self.db.set_setting("eq_custom_presets", json.dumps(presets, ensure_ascii=False))
+        self._refresh_eq_preset_combo(name)
+        self.db.set_setting("eq_preset", name)
+
+    def delete_eq_preset(self):
+        name = self.eq_preset_combo.currentText()
+        presets = self._get_custom_eq_presets()
+        if name not in presets:
+            QMessageBox.information(self, "Эквалайзер", "Выберите пользовательский пресет для удаления.")
+            return
+        answer = QMessageBox.question(
+            self, "Удалить пресет?",
+            f"Удалить пользовательский пресет «{name}»?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        )
+        if answer != QMessageBox.Yes:
+            return
+        del presets[name]
+        self.db.set_setting("eq_custom_presets", json.dumps(presets, ensure_ascii=False))
+        self._refresh_eq_preset_combo("Custom")
+        self.db.set_setting("eq_preset", "Custom")
+
     def on_eq_preset_changed(self, preset_name: str):
         if preset_name in EQ_PRESETS:
             preamp, bands = EQ_PRESETS[preset_name]
-            for i, val in enumerate(bands):
-                self.eq_sliders[i].blockSignals(True)
-                self.eq_sliders[i].setValue(int(val * 10))
-                self.eq_sliders[i].blockSignals(False)
-            self.engine.set_equalizer(preamp, bands)
-            self.db.set_setting("eq_preset", preset_name)
-            self.db.set_setting("eq_bands", json.dumps(bands))
+        else:
+            custom = self._get_custom_eq_presets().get(preset_name)
+            if custom is None:
+                return
+            preamp, bands = custom["preamp"], custom["bands"]
+        for i, val in enumerate(bands):
+            self.eq_sliders[i].blockSignals(True)
+            self.eq_sliders[i].setValue(int(val * 10))
+            self.eq_sliders[i].blockSignals(False)
+        self.eq_preamp_slider.blockSignals(True)
+        self.eq_preamp_slider.setValue(int(preamp * 10))
+        self.eq_preamp_slider.blockSignals(False)
+        self.eq_preamp_value_label.setText(f"{preamp:+.1f} dB")
+        self.engine.set_equalizer(preamp, bands)
+        self.db.set_setting("eq_preset", preset_name)
+        self.db.set_setting("eq_preamp", str(preamp))
+        self.db.set_setting("eq_bands", json.dumps(bands))
 
     def on_eq_slider_moved(self, band_idx: int, db_val: float):
         bands = [sl.value() / 10.0 for sl in self.eq_sliders]
-        self.engine.set_equalizer(0.0, bands)
+        preamp = self.eq_preamp_slider.value() / 10.0
+        self.engine.set_equalizer(preamp, bands)
         self.db.set_setting("eq_preset", "Custom")
+        self.db.set_setting("eq_preamp", str(preamp))
         self.db.set_setting("eq_bands", json.dumps(bands))
+        self.eq_preset_combo.setCurrentText("Custom")
+
+    def on_eq_preamp_moved(self, value: int):
+        preamp = value / 10.0
+        bands = [sl.value() / 10.0 for sl in self.eq_sliders]
+        self.eq_preamp_value_label.setText(f"{preamp:+.1f} dB")
+        self.engine.set_equalizer(preamp, bands)
+        self.db.set_setting("eq_preset", "Custom")
+        self.db.set_setting("eq_preamp", str(preamp))
+        self.db.set_setting("eq_bands", json.dumps(bands))
+        self.eq_preset_combo.setCurrentText("Custom")
 
     def dialog_open_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Открыть медиафайлы", "", "Медиафайлы (*.*)")
