@@ -442,6 +442,7 @@ def test_fullscreen_sync_does_not_rebind_an_already_current_hwnd(monkeypatch):
     pages = QWidget(main_content)
     page = QWidget(pages)
     page_layout = QVBoxLayout(page)
+    page_layout.setContentsMargins(0, 0, 0, 0)
     surface = QWidget(page)
     page_layout.addWidget(surface)
 
