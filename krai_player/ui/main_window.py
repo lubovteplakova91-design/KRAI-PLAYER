@@ -1461,21 +1461,21 @@ class KraiMainWindow(QMainWindow):
         sub_btn = QPushButton("Файл SRT/ASS")
         sub_btn.setProperty("class", "NeonSecondary")
         sub_btn.clicked.connect(self.dialog_load_subtitle)
-        video_options_row.addWidget(sub_btn)
+        video_actions_row.addWidget(sub_btn)
 
         self.rate_combo = QComboBox()
         for r in ("0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x"):
             self.rate_combo.addItem(r, float(r.rstrip("x")))
         self.rate_combo.setCurrentText("1.0x")
         self.rate_combo.currentIndexChanged.connect(lambda: self.engine.set_rate(float(self.rate_combo.currentData() or 1.0)))
-        video_options_row.addWidget(QLabel("Скорость:"))
-        video_options_row.addWidget(self.rate_combo)
+        video_actions_row.addWidget(QLabel("Скорость:"))
+        video_actions_row.addWidget(self.rate_combo)
 
         fs_btn = QPushButton("⛶ Полный экран")
         fs_btn.setProperty("class", "NeonPrimary")
         fs_btn.clicked.connect(self.toggle_fullscreen)
-        video_options_row.addWidget(fs_btn)
-        tl.addLayout(video_options_row)
+        video_actions_row.addWidget(fs_btn)
+        tl.addLayout(video_actions_row)
         self._video_tools_panel = tools
         lay.addWidget(tools)
 
