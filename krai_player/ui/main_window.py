@@ -1471,6 +1471,16 @@ class KraiMainWindow(QMainWindow):
         self.chk_resume.toggled.connect(lambda v: self.db.set_setting("resume_playback", "1" if v else "0"))
         pl.addWidget(self.chk_resume)
 
+        self.chk_auto_next_episode = QCheckBox("Автоматически запускать следующую серию")
+        self.chk_auto_next_episode.setChecked(self.db.get_setting("auto_next_episode", "0") == "1")
+        self.chk_auto_next_episode.toggled.connect(
+            lambda v: self.db.set_setting("auto_next_episode", "1" if v else "0")
+        )
+        self.chk_auto_next_episode.setToolTip(
+            "После завершения видео запускает следующий элемент видеопоследовательности в очереди."
+        )
+        pl.addWidget(self.chk_auto_next_episode)
+
         resume_choice_row = QHBoxLayout()
         resume_choice_label = QLabel("При повторном открытии файла:")
         resume_choice_row.addWidget(resume_choice_label)
@@ -3126,6 +3136,12 @@ class KraiMainWindow(QMainWindow):
 
         if self.repeat_mode == "one":
             self.engine.load_and_play(self.engine.current_path, self.engine.current_media_info, 0)
+            return
+
+        if (
+            (self.engine.current_media_info or {}).get("media_type") == "video"
+            and self.db.get_setting("auto_next_episode", "0") != "1"
+        ):
             return
 
         if not self.play_queue:
