@@ -438,3 +438,15 @@ GitHub API вернул 0 pull requests для репозитория в тек�
 - Added tests with a fake loopback recorder for recorder-context closure, engine mute behavior, and pause/stop lifecycle.
 - Fullscreen visualizer now shows title only, at the top-right, without artist or a card. Long titles are allowed to wrap. Added an offscreen Qt layout test.
 - These changes await the latest Windows CI run. They do not prove actual WASAPI device behavior or measured 60 FPS.
+
+
+### Offline installer milestone — workflow 49824621659
+
+- Windows job: SUCCESS on commit `ad40d4feed4474948ca1a1849a4b50cac521bcc4`.
+- Compileall: PASS. Pytest: **4 passed in 1.20s**.
+- Custom PyInstaller bootloader RTSS export: PASS, `RTSSHooksCompatibility = 0x00000000`.
+- Final `KRAI_PLAYER.exe` RTSS export: PASS, same value.
+- VLC 3.0.21 runtime copied into the packaged app; Inno Setup compiled successfully.
+- Offline installer: `release/KRAI_Setup.exe`, reported size 277.0 MB.
+- Artifact ID: 17012174633. Artifact archive size: 290,066,603 bytes. Artifact SHA-256: `79e6460051ebcdcf51e77d6dbac6412730debccc9c0d5ffe232f9d653fd79f0b`.
+- Artifact is from commit `ad40d4f`, before later EQ, WASAPI, overlay and elapsed-time changes. This run predates the new `--smoke-test` step, so frozen EXE startup was not tested. No install/uninstall on a clean Windows 11 VM or actual playback/frame acceptance was performed.
