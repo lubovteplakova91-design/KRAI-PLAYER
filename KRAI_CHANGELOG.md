@@ -122,3 +122,13 @@ No accepted Windows 11 x64 KRAI PLAYER release or offline installer is recorded 
 - Added mocked tests for recorder context closure and engine stop paths.
 - Changed fullscreen visualizer overlay to title-only, small, top-right, no artist, no card; long text wraps. Added offscreen layout test.
 - Runtime capture quality, actual system loopback devices, and FPS remain unverified.
+
+
+## Offline installer CI milestone — successful, not yet release-accepted
+
+- Workflow run 49824621659, commit `ad40d4feed4474948ca1a1849a4b50cac521bcc4`: SUCCESS.
+- Automated tests: 4 passed in 1.20s; compileall passed.
+- RTSS export verified in both custom PyInstaller bootloader and final `KRAI_PLAYER.exe`: `RTSSHooksCompatibility = 0x00000000`.
+- VLC runtime bundled; Inno Setup successfully produced `release/KRAI_Setup.exe` (277.0 MB).
+- Artifact ID: 17012174633; SHA-256 of uploaded artifact archive: `79e6460051ebcdcf51e77d6dbac6412730debccc9c0d5ffe232f9d653fd79f0b`.
+- This build predates the later EQ/WASAPI/visualizer/time-display edits and predates the `--smoke-test` integration. It does not prove EXE startup, installation on a clean Windows 11 machine, audible playback, or visible video frames.
