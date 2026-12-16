@@ -3664,9 +3664,22 @@ class KraiMainWindow(QMainWindow):
             self._show_fullscreen_volume_osd()
             return self.vol_slider.value()
         value = max(0, min(100, self.vol_slider.value() + int(command)))
-        if value > 0 and self.engine.is_muted():
-            self.engine.set_mute(False)
-            self._sync_mute_buttons(False)
+        if value > 0:
+            should_unmute = self.engine.is_muted()
+            if self._windows_volume is not None:
+                try:
+                    self._windows_volume.refresh_endpoint()
+                    should_unmute = should_unmute or self._windows_volume.get_muted()
+                except Exception:
+                    self._fallback_to_software_volume()
+            if should_unmute:
+                if self._windows_volume is not None:
+                    try:
+                        self._windows_volume.set_muted(False)
+                    except Exception:
+                        self._fallback_to_software_volume()
+                self.engine.set_mute(False)
+                self._sync_mute_buttons(False)
         self.vol_slider.setValue(value)
         self._show_fullscreen_volume_osd()
         return self.vol_slider.value()
