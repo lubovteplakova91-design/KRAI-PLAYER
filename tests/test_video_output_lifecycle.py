@@ -213,6 +213,11 @@ def test_fullscreen_video_surface_uses_full_parent_client_rect():
             current_path="sample.mp4",
             set_video_output=lambda hwnd: bound.append(hwnd) or True,
         ),
+        # Match the QWidget/QMainWindow interfaces used by production logging.
+        geometry=lambda: Rect(0, 0, 1920, 1080),
+        centralWidget=lambda: None,
+        main_content=SimpleNamespace(geometry=lambda: Rect(0, 0, 1920, 1080)),
+        pages=SimpleNamespace(geometry=lambda: Rect(0, 0, 1920, 1080)),
         screen=lambda: None,
         winId=lambda: 101,
     )
@@ -243,7 +248,7 @@ def test_fullscreen_controls_are_positioned_at_bottom_of_monitor():
     overlay = Overlay()
     window = SimpleNamespace(
         _controls_overlay=overlay,
-        mapToGlobal=lambda point: QPoint(100, 200),
+        mapToGlobal=lambda point: QPoint(100 + point.x(), 200 + point.y()),
         width=lambda: 1920,
         height=lambda: 1080,
         CONTROLS_HEIGHT=154,
@@ -262,8 +267,10 @@ def test_fullscreen_controls_do_not_hide_while_pointer_is_over_panel(monkeypatch
 
     class Overlay:
         def __init__(self):
-            self.geometry = Rect()
             self.visible = True
+
+        def geometry(self):
+            return Rect()
 
         def isVisible(self):
             return self.visible
