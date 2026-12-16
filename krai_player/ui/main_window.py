@@ -4423,8 +4423,8 @@ class KraiMainWindow(QMainWindow):
             # Activate from the outermost container down; do not compete with
             # the layout by setting VideoSurface geometry directly.
             for owner in (
-                self.centralWidget(), self.main_content, self._right_col_layout,
-                self.pages, page,
+                self.centralWidget(), self.main_content,
+                getattr(self, "_right_col_layout", None), self.pages, page,
             ):
                 layout = owner if hasattr(owner, "activate") else (
                     owner.layout() if owner is not None else None
