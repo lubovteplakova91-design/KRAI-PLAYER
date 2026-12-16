@@ -33,6 +33,7 @@ def test_playlist_operations_never_delete_original_media(tmp_path: Path):
     audio_file.write_bytes(b"test audio placeholder")
     db = MediaDatabase(str(tmp_path / "library.sqlite"))
     try:
+        assert db.get_setting("volume") == "50"
         media_id = db.upsert_media({
             "file_path": str(audio_file), "media_type": "audio", "title": "Song",
             "artist": "Artist", "album": "Album", "duration_ms": 1000,
