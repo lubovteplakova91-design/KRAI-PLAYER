@@ -1,4 +1,6 @@
 import main
+import main_window
+from metadata import classify_file
 
 
 def test_application_entrypoint_exists():
@@ -6,11 +8,11 @@ def test_application_entrypoint_exists():
 
 
 def test_player_window_class_exists():
-    assert hasattr(main, "KraiPlayer")
+    assert callable(main_window.KraiMainWindow)
 
 
-def test_audio_extensions_are_recognized_by_open_media_logic():
-    # Keep the audio/video classification explicit and regression-testable.
-    audio_extensions = {".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a"}
-    assert ".mp3" in audio_extensions
-    assert ".mkv" not in audio_extensions
+def test_media_file_classification_uses_application_logic():
+    assert classify_file("track.mp3") == "audio"
+    assert classify_file("track.flac") == "audio"
+    assert classify_file("movie.mkv") == "video"
+    assert classify_file("document.txt") is None
