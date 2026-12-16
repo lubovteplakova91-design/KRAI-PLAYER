@@ -134,3 +134,43 @@ def test_internet_archive_search_uses_only_publicly_licensed_mp3(monkeypatch):
     assert results[0].duration_ms == 42_000
     assert results[0].stream_url.endswith("/song.mp3")
     assert results[0].source_url.endswith("/licensed-item")
+
+
+def test_libvlc_engine_uses_remote_location_for_online_track(monkeypatch):
+    from krai_player.core.engine import KraiPlaybackEngine
+
+    class FakeMediaPlayer:
+        def __init__(self):
+            self.media = None
+
+        def set_media(self, media):
+            self.media = media
+
+        def play(self):
+            return 0
+
+    class FakeInstance:
+        def __init__(self):
+            self.location = None
+
+        def media_new_location(self, location):
+            self.location = location
+            return ("remote-media", location)
+
+    monkeypatch.setattr(KraiPlaybackEngine, "_init_vlc", lambda self: None)
+    engine = KraiPlaybackEngine()
+    engine.poll_timer.stop()
+    engine.instance = FakeInstance()
+    engine.player = FakeMediaPlayer()
+    monkeypatch.setattr(engine, "_start_audio_spectrum", lambda: None)
+    monkeypatch.setattr(engine, "_apply_equalizer", lambda: None)
+    monkeypatch.setattr(engine, "_autodetect_external_subtitle", lambda _path: None)
+
+    stream_url = "https://stream.example/audio.mp3"
+    engine.load_and_play(
+        stream_url,
+        {"media_type": "audio", "title": "Online track", "is_online": True},
+    )
+
+    assert engine.instance.location == stream_url
+    assert engine.player.media == ("remote-media", stream_url)
