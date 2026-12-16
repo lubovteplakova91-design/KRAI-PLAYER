@@ -3483,12 +3483,14 @@ class KraiMainWindow(QMainWindow):
                 actual = self._windows_volume.get_percent()
                 self._set_volume_widgets(actual)
                 self._last_windows_volume = actual
+                self.db.set_setting("volume", str(actual))
             except Exception:
                 self._windows_volume = None
                 if self._volume_sync_timer.isActive():
                     self._volume_sync_timer.stop()
                 self.engine.set_volume(val)
                 self._set_volume_widgets(val)
+                self.db.set_setting("volume", str(val))
         else:
             self.engine.set_volume(val)
             self._set_volume_widgets(val)
