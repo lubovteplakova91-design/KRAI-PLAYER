@@ -35,6 +35,31 @@ jobs:
           Set-ExecutionPolicy Bypass -Scope Process -Force
           .\build_windows.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke-test packaged VLC runtime, installer and installed app
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = Join-Path $PWD "dist/KRAI_PLAYER"
+          $vlc = Join-Path $dist "vlc"
+          if (!(Test-Path (Join-Path $dist "KRAI_PLAYER.exe"))) { throw "Packaged KRAI_PLAYER.exe is missing." }
+          if (!(Test-Path (Join-Path $vlc "libvlc.dll"))) { throw "Bundled VLC libvlc.dll is missing." }
+          if (!(Test-Path (Join-Path $vlc "plugins"))) { throw "Bundled VLC plugins directory is missing." }
+          $setup = Join-Path $PWD "release/KRAI_Setup.exe"
+          if (!(Test-Path $setup)) { throw "KRAI_Setup.exe was not created." }
+          if ((Get-Item $setup).Length -lt 10000000) { throw "Installer is unexpectedly small." }
+          $installDir = Join-Path $env:RUNNER_TEMP "KRAI_PLAYER_TestInstall"
+          $install = Start-Process -FilePath $setup -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$installDir") -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Silent installation failed with exit code $($install.ExitCode)." }
+          $installedExe = Join-Path $installDir "KRAI_PLAYER.exe"
+          if (!(Test-Path $installedExe)) { throw "Installed KRAI_PLAYER.exe is missing." }
+          if (!(Test-Path (Join-Path $installDir "vlc/libvlc.dll"))) { throw "Installed VLC runtime is missing." }
+          if (!(Test-Path (Join-Path $installDir "vlc/plugins"))) { throw "Installed VLC plugins are missing." }
+          $app = Start-Process -FilePath $installedExe -PassThru
+          Start-Sleep -Seconds 10
+          $app.Refresh()
+          if ($app.HasExited) { throw "Installed application exited during the 10-second startup smoke test." }
+          Stop-Process -Id $app.Id -Force
+          Write-Host "Installer, bundled VLC runtime and installed application startup smoke test passed."
       - name: Upload Windows 11 x64 installer
         uses: actions/upload-artifact@v4
         with:
