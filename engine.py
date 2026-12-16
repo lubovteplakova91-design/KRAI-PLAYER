@@ -5,7 +5,7 @@ import math
 import time
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
-from .audio_visualizer import AudioSpectrumWorker
+from audio_visualizer import AudioSpectrumWorker
 
 
 def setup_vlc_environment() -> str | None:
