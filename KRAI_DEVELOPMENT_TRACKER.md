@@ -579,3 +579,37 @@ The detailed 286-ID matrix remains in this tracker. Existing snapshot counts are
 6. Повторный fullscreen; смена файла; закрытие видео; повторное открытие.
 7. Второй монитор и смена монитора, если доступны.
 8. Снимки/видеозапись до и после с видимой нижней частью кадра и панелью.
+
+
+## Обязательный дополнительный план: сквозная синхронизация громкости Windows (2026-12-17)
+
+**Статус: НЕ ПРИНЯТО.** Это уточнение не меняет исходные ID AUD-018–AUD-030; в частности, AUD-030 остаётся BROKEN до исправления и подтверждения.
+
+### Что уже найдено в коде кандидата
+- `krai_player/ui/main_window.py`: `WindowsMasterVolume` читает/устанавливает scalar master volume; `_init_windows_volume_sync` запускает опрос endpoint каждые 180 мс; `_poll_windows_volume` отражает внешнее изменение в виджетах; `_set_volume_widgets` обновляет основной, fullscreen и visualizer-fullscreen ползунки/проценты; `on_volume_changed` отправляет изменение KRAI в Windows.
+- `krai_player/core/constants.py`: `KEYBOARD_VOLUME_STEP = 2`.
+- `krai_player/core/engine.py`: LibVLC получает software volume; при Windows endpoint sync основной путь выставляет LibVLC на 100%, чтобы не умножать два независимых attenuation levels.
+- Найденный пробел: `toggle_mute` сейчас переключает mute через LibVLC, а не через Windows endpoint; `WindowsMasterVolume` не читает/не задаёт endpoint mute и не показывает механизм переобнаружения default playback device после его смены. Сохранение/восстановление предыдущего немутированного уровня не доказано. Поэтому трёхстороннюю синхронизацию нельзя считать законченной.
+
+### Обязательные работы
+1. Свести в единый контроллер три состояния: фактический Windows default endpoint scalar, KRAI slider/процент и LibVLC software gain; определить один источник истины для активного режима и исключить двойное ослабление.
+2. Обеспечить двустороннюю синхронизацию: любое изменение из KRAI обновляет Windows endpoint и все UI-индикаторы; изменение из Windows UI/клавиш обновляет все ползунки и числовые значения KRAI без обратной записи/дребезга.
+3. Реализовать mute/unmute согласованно с endpoint и LibVLC; сохранять предыдущее ненулевое значение, не затирать его нулём при mute, восстанавливать точно это значение при unmute. Отдельно обработать системный mute и состояние endpoint.
+4. Удержать шаг клавиатуры ровно 2 процентных пункта (например 100→98→96→94), ограничить 0–100; физические мультимедийные клавиши должны следовать фактическому шагу Windows либо документированной политике приложения.
+5. Исключить скачки: подтверждать прочитанное endpoint значение после записи, подавлять echo-update, не запускать конкурирующие таймеры/обработчики, не перескакивать на сохранённое значение при временном COM сбое без явного degraded-state.
+6. При смене default playback device заново получить endpoint interface, переподписаться на события/обновить polling target и синхронизировать уровень/mute; корректно переживать отключение текущего устройства и возврат устройства.
+7. Синхронизировать все поверхности UI: main, fullscreen video, visualizer fullscreen и mini player (если там есть отдельный регулятор); проценты должны отражать фактическое принятое значение, а не только желаемое.
+8. Логировать источник изменения, endpoint/device identity, requested/confirmed scalar, mute и ошибки COM для диагностики, не записывая персональные данные.
+
+### Обязательные автоматические тесты
+- `TST-VOL-001`: fake endpoint round-trip KRAI→Windows→UI; проверить ползунок и label во всех UI-поверхностях.
+- `TST-VOL-002`: внешний Windows scalar change→poll/event→все KRAI sliders и проценты; убедиться, что UI update не вызывает повторную запись endpoint.
+- `TST-VOL-003`: 2%-step sequence 100→98→96→94, нижняя/верхняя границы и key-repeat.
+- `TST-VOL-004`: mute сохраняет последнее ненулевое значение; unmute восстанавливает его точно; повторные toggle идемпотентны; внешний Windows mute отражается в KRAI.
+- `TST-VOL-005`: отсутствие feedback loop, дребезга и неожиданных скачков при задержанном/округлённом ответе endpoint.
+- `TST-VOL-006`: LibVLC gain при endpoint sync не создаёт двойного attenuation; software fallback отдельно проверяется.
+- `TST-VOL-007`: смена default playback device, отключение/подключение endpoint, stale COM interface и восстановление связи.
+- `TST-VOL-008`: COM/API exception не приводит к ложному отображению синхронизации и не сбрасывает неожиданно громкость.
+
+### Обязательная ручная приёмка Windows 11 x64
+Проверить реальное устройство вывода и системный микшер: KRAI slider, числовое значение, Windows master slider и слышимый выход; затем повторить изменения через Windows Settings/Quick Settings, аппаратные Volume Up/Down/Mute клавиши, смену default playback device, mute/unmute, запуск/остановку треков и переходы main/fullscreen/mini. Записать Windows build, устройство/драйвер, LibVLC 3.0.21, исходное и конечное значения и видео/логи. До получения этих доказательств все AUD-018–AUD-030 остаются PARTIAL/BROKEN/UNVERIFIED; никаких VERIFIED/DONE по громкости.
