@@ -119,9 +119,11 @@ def test_soundcloud_requires_registered_application_credentials():
 
 def test_internet_archive_search_uses_only_publicly_licensed_mp3(monkeypatch):
     provider = online.InternetArchiveProvider()
+    search_urls = []
 
     def fake_request(url, headers=None, data=None, timeout=12):
         if "advancedsearch.php" in url:
+            search_urls.append(url)
             return {"response": {"docs": [
                 {"identifier": "licensed-item", "title": "Archive Song",
                  "creator": "Archive Artist", "licenseurl": "https://creativecommons.org/licenses/by/4.0/"}
@@ -145,6 +147,10 @@ def test_internet_archive_search_uses_only_publicly_licensed_mp3(monkeypatch):
     assert results[0].duration_ms == 42_000
     assert results[0].stream_url.endswith("/song.mp3")
     assert results[0].source_url.endswith("/licensed-item")
+    params = __import__("urllib.parse", fromlist=["parse_qs", "urlparse"])
+    query = params.parse_qs(params.urlparse(search_urls[0]).query)
+    assert "album" in query["q"][0]
+    assert "album" in query["fl[]"]
 
 
 def test_libvlc_engine_uses_remote_location_for_online_track(monkeypatch):
