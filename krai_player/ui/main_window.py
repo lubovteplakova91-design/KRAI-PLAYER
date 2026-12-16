@@ -4472,6 +4472,9 @@ class KraiMainWindow(QMainWindow):
             item = QListWidgetItem(label)
             item.setData(Qt.UserRole, track)
             self.online_results_list.addItem(item)
+        # Re-apply the playing marker after rebuilding results while an online
+        # stream may already be playing from the previous search.
+        self._sync_online_list_current_track()
         messages = [f"Найдено: {len(self.online_tracks)}"]
         if errors:
             messages.append("Источники с ошибкой: " + "; ".join(errors))
