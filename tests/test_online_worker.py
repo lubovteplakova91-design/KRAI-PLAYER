@@ -96,5 +96,5 @@ def test_slow_provider_is_reported_at_deadline_without_blocking_other_results():
 
     assert emitted == [(
         ["fast-result"],
-        ["slow: поиск превысил лимит 0.05 с"],
+        ["slow: поиск превысил лимит 0.1 с"],
     )]
