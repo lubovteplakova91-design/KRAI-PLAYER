@@ -409,3 +409,66 @@ def test_engine_video_output_rejects_stale_windows_hwnd(monkeypatch):
     assert engine.video_widget_id is None
 
     engine.release()
+
+
+def test_fullscreen_geometry_sync_is_coalesced_by_resize_events(monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(
+        "krai_player.ui.main_window.QTimer.singleShot",
+        lambda delay, callback: scheduled.append((delay, callback)),
+    )
+    owner = SimpleNamespace(
+        _is_fullscreen=True,
+        _video_geometry_sync_pending=False,
+    )
+    owner._sync_fullscreen_video_geometry = lambda: None
+
+    KraiMainWindow._queue_fullscreen_video_geometry_sync(owner)
+    KraiMainWindow._queue_fullscreen_video_geometry_sync(owner)
+
+    assert len(scheduled) == 1
+    assert scheduled[0][0] == 0
+    assert owner._video_geometry_sync_pending is True
+
+
+def test_fullscreen_sync_does_not_rebind_an_already_current_hwnd(monkeypatch):
+    from PySide6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
+
+    app = _ensure_qt_application()
+    main_window = QMainWindow()
+    central = QWidget(main_window)
+    main_window.setCentralWidget(central)
+    main_content = QWidget(central)
+    pages = QWidget(main_content)
+    page = QWidget(pages)
+    page_layout = QVBoxLayout(page)
+    surface = QWidget(page)
+    page_layout.addWidget(surface)
+
+    main_window._is_fullscreen = True
+    main_window.video_surface = surface
+    main_window._video_page = page
+    main_window._video_page_layout = page_layout
+    main_window.main_content = main_content
+    main_window.pages = pages
+    hwnd = int(surface.winId())
+    bind_calls = []
+    main_window.engine = SimpleNamespace(
+        player=SimpleNamespace(has_vout=lambda: True),
+        video_widget_id=hwnd,
+        set_video_output=lambda value: bind_calls.append(value) or True,
+    )
+
+    main_window.show()
+    app.processEvents()
+    page.resize(1280, 720)
+    page_layout.activate()
+    expected_geometry = surface.geometry()
+
+    assert KraiMainWindow._bind_fullscreen_video_output(main_window) is True
+    assert surface.geometry() == expected_geometry
+    assert bind_calls == []
+
+    main_window.hide()
+    main_window.deleteLater()
+    app.processEvents()
