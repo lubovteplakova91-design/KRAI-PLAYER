@@ -2707,6 +2707,11 @@ class KraiMainWindow(QMainWindow):
         }
         if key not in mapping:
             key = "video"
+        if key != "video" and self._is_fullscreen:
+            # Leaving the Video page while fullscreen must tear down the
+            # topmost controller, restore the normal/maximized main window and
+            # reinstate the saved layout before another page becomes active.
+            self.exit_fullscreen()
         if key != "video":
             self._invalidate_video_output_rebind()
 
