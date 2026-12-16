@@ -32,12 +32,17 @@ def setup_vlc_environment() -> str | None:
             os.environ["VLC_PLUGIN_PATH"] = str(cand / "plugins")
             if hasattr(os, "add_dll_directory"):
                 try:
-                    os.add_dll_directory(str(cand))
+                    _VLC_DLL_DIRECTORY_HANDLES.append(os.add_dll_directory(str(cand)))
                 except Exception:
                     pass
             os.environ["PATH"] = str(cand) + os.pathsep + os.environ.get("PATH", "")
             return str(cand)
     return None
+
+
+# Keep AddDllDirectory handles alive for the process lifetime. Windows closes
+# the DLL search path when the returned handle is garbage-collected.
+_VLC_DLL_DIRECTORY_HANDLES = []
 
 
 EQ_FREQUENCIES = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000]
