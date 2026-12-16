@@ -1627,8 +1627,13 @@ class KraiMainWindow(QMainWindow):
 
         self.music_title_lbl = QLabel("Выберите трек")
         self.music_title_lbl.setStyleSheet("font-size: 17px; font-weight: 800;")
+        self.music_title_lbl.setWordWrap(True)
+        self.music_title_lbl.setMinimumWidth(0)
+        self.music_title_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.music_artist_lbl = QLabel("KRAI PLAYER")
         self.music_artist_lbl.setStyleSheet("color: #C7D2DC;")
+        self.music_artist_lbl.setWordWrap(True)
+        self.music_artist_lbl.setMinimumWidth(0)
         ll.addWidget(self.music_title_lbl)
         ll.addWidget(self.music_artist_lbl)
 
@@ -2049,7 +2054,9 @@ class KraiMainWindow(QMainWindow):
         crossfade_duration_row.addWidget(QLabel("Длительность перехода:"))
         self.crossfade_duration_slider = QSlider(Qt.Horizontal)
         self.crossfade_duration_slider.setRange(1, 12)
-        self.crossfade_duration_slider.setFixedWidth(220)
+        self.crossfade_duration_slider.setMinimumWidth(100)
+        self.crossfade_duration_slider.setMaximumWidth(220)
+        self.crossfade_duration_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         saved_crossfade_duration = int(self.db.get_setting("crossfade_duration", "4"))
         saved_crossfade_duration = max(1, min(12, saved_crossfade_duration))
         self.crossfade_duration_slider.setValue(saved_crossfade_duration)
@@ -2139,7 +2146,9 @@ class KraiMainWindow(QMainWindow):
         self.mini_opacity_slider.setRange(10, 100)
         self.mini_opacity_slider.setSingleStep(5)
         self.mini_opacity_slider.setPageStep(10)
-        self.mini_opacity_slider.setFixedWidth(220)
+        self.mini_opacity_slider.setMinimumWidth(100)
+        self.mini_opacity_slider.setMaximumWidth(220)
+        self.mini_opacity_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         try:
             saved_mini_opacity = int(self.db.get_setting("mini_window_opacity", "100"))
         except (TypeError, ValueError):
@@ -4036,7 +4045,9 @@ class KraiMainWindow(QMainWindow):
         # A new current media item begins a new natural-end de-duplication cycle.
         self._last_auto_advanced_path = None
         self.now_title_lbl.setText(info.get("title", "Без названия"))
+        self.now_title_lbl.setToolTip(info.get("title", "Без названия"))
         self.now_sub_lbl.setText(info.get("artist", ""))
+        self.now_sub_lbl.setToolTip(info.get("artist", ""))
         self.video_meta_lbl.setText(f"🎬 {info.get('title', '')} {info.get('resolution', '')}")
         initial_duration = int(info.get("duration_ms", 0) or 0)
         self._ab_repeat_a_ms = None
@@ -4063,7 +4074,9 @@ class KraiMainWindow(QMainWindow):
             self.fullscreen_cur_time_lbl.setText("00:00")
             self.fullscreen_tot_time_lbl.setText(f"−{format_ms(initial_duration)}" if initial_duration > 0 else "−00:00")
         self.music_title_lbl.setText(info.get("title", ""))
+        self.music_title_lbl.setToolTip(info.get("title", ""))
         self.music_artist_lbl.setText(info.get("artist", ""))
+        self.music_artist_lbl.setToolTip(info.get("artist", ""))
         # media_loaded fires for manual playback, automatic next-track changes,
         # and the crossfade handoff, so all paths update the same highlighted row.
         self._sync_music_list_current_track()
@@ -4960,6 +4973,7 @@ class KraiMainWindow(QMainWindow):
                 f"· {track.get('provider', '')} · {duration}"
             )
             item = QListWidgetItem(label)
+            item.setToolTip(label)
             item.setData(Qt.UserRole, track)
             self.online_results_list.addItem(item)
             artwork_url = str(track.get("artwork_url") or "").strip()
