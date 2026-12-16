@@ -171,6 +171,44 @@ def _ensure_qt_application():
     return app
 
 
+def test_fullscreen_collapses_hidden_list_row_stretch_and_restores_it():
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+    app = _ensure_qt_application()
+    page = QWidget()
+    layout = QVBoxLayout(page)
+    surface = QWidget(page)
+    lists_row = QHBoxLayout()
+    library = QWidget()
+    queue = QWidget()
+    lists_row.addWidget(library)
+    lists_row.addWidget(queue)
+    layout.addWidget(surface, 3)
+    layout.addLayout(lists_row, 2)
+
+    # Reproduce the actual page structure: the list widgets are hidden but
+    # their nested layout remains as a stretchable item.
+    library.hide()
+    queue.hide()
+    assert layout.stretch(layout.indexOf(lists_row)) == 2
+
+    layout.setStretch(layout.indexOf(surface), 1)
+    layout.setStretch(layout.indexOf(lists_row), 0)
+    layout.invalidate()
+    layout.activate()
+    assert layout.stretch(layout.indexOf(lists_row)) == 0
+    assert layout.stretch(layout.indexOf(surface)) == 1
+
+    # Leaving fullscreen restores the original windowed layout proportions.
+    layout.setStretch(layout.indexOf(surface), 3)
+    layout.setStretch(layout.indexOf(lists_row), 2)
+    assert layout.stretch(layout.indexOf(lists_row)) == 2
+    assert layout.stretch(layout.indexOf(surface)) == 3
+
+    page.deleteLater()
+    app.processEvents()
+
+
 def test_fullscreen_video_surface_uses_full_parent_client_rect():
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
