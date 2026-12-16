@@ -103,6 +103,7 @@ class MediaDatabase:
             "repeat_mode": "off",  # off, all, one
             "eq_preset": "Flat",
             "eq_preamp": "0.0",
+            "eq_custom_presets": "{}",
             "eq_bands": json.dumps([0.0] * 10),
             "ui_scale": "1.0",
             "ui_palette": "silver",
