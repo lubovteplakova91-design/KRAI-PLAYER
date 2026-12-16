@@ -1,0 +1,51 @@
+"""Responsive Qt layout regression coverage for common Windows display modes."""
+from PySide6.QtCore import Qt
+
+from krai_player.ui.main_window import (
+    KraiMainWindow,
+    _music_splitter_orientation,
+)
+
+
+DISPLAY_WIDTHS = (1280, 1366, 1600, 1920, 2560)
+DPI_FACTORS = (1.0, 1.25, 1.5)
+
+
+def test_music_layout_switches_to_stacked_panels_before_columns_get_cramped():
+    for width in DISPLAY_WIDTHS:
+        for scale in DPI_FACTORS:
+            logical_width = round(width / scale)
+            # Approximate the space available to the page after the responsive
+            # navigation rail and the two page margins.
+            page_width = max(0, logical_width - 245 - 40)
+            expected = Qt.Vertical if page_width < 900 else Qt.Horizontal
+            assert _music_splitter_orientation(page_width) == expected, (
+                f"{width}px at {scale:.0%} DPI produced {page_width}px "
+                "of page width"
+            )
+
+
+def test_music_page_uses_splitter_and_scroll_area_instead_of_fixed_columns():
+    source = __import__("inspect").getsource(KraiMainWindow._build_music_page)
+    assert "QScrollArea()" in source
+    assert "QSplitter(Qt.Horizontal)" in source
+    assert "setFixedWidth" not in source
+    assert "setMinimumWidth(340)" in source
+    assert "setMinimumWidth(260)" in source
+
+
+def test_equalizer_controls_are_reflowed_and_keep_all_ten_bands():
+    source = __import__("inspect").getsource(KraiMainWindow._build_music_page)
+    assert 'QLabel("Эквалайзер (10 полос)")' in source
+    assert 'QPushButton("Сохранить пресет")' in source
+    assert 'QPushButton("Удалить пресет")' in source
+    assert '["60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K"]' in source
+    assert "self.eq_preamp_slider" in source
+    assert "preset_actions.addWidget(save_eq_preset_btn, 1)" in source
+    assert "preset_actions.addWidget(delete_eq_preset_btn, 1)" in source
+
+
+def test_settings_page_is_scrollable_on_short_windows():
+    source = __import__("inspect").getsource(KraiMainWindow._build_settings_page)
+    assert "QScrollArea()" in source
+    assert "page.setWidgetResizable(True)" in source
