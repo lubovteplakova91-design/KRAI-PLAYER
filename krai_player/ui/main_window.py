@@ -55,7 +55,27 @@ class WindowsMasterVolume:
         if platform.system() != "Windows" or AudioUtilities is None or comtypes is None:
             raise RuntimeError("Windows Core Audio is unavailable")
         comtypes.CoInitialize()
-        self._endpoint = AudioUtilities.GetSpeakers().EndpointVolume
+        self._device = AudioUtilities.GetSpeakers()
+        self._device_id = getattr(self._device, "id", None)
+        self._endpoint = self._device.EndpointVolume
+
+    def refresh_endpoint(self):
+        """Follow Windows default-device changes instead of polling a stale endpoint."""
+        device = AudioUtilities.GetSpeakers()
+        device_id = getattr(device, "id", None)
+        if device_id and device_id != self._device_id:
+            self._device = device
+            self._device_id = device_id
+            self._endpoint = device.EndpointVolume
+        return self._endpoint
+
+    def get_muted(self):
+        return bool(self._endpoint.GetMute())
+
+    def set_muted(self, muted):
+        muted = bool(muted)
+        self._endpoint.SetMute(muted, None)
+        return muted
 
     def get_percent(self):
         return max(0, min(100, int(round(
@@ -2522,7 +2542,9 @@ class KraiMainWindow(QMainWindow):
         if self._windows_volume is None:
             return
         try:
+            self._windows_volume.refresh_endpoint()
             value = self._windows_volume.get_percent()
+            muted = self._windows_volume.get_muted()
         except Exception:
             # Do not silently leave the UI pretending that system volume sync
             # is healthy. Fall back to the last persisted KRAI volume instead
@@ -2533,6 +2555,12 @@ class KraiMainWindow(QMainWindow):
             self._set_volume_widgets(value)
             self.engine.set_volume(100)
             self.db.set_setting("volume", str(value))
+        # Windows hardware mute keys and Quick Settings are authoritative in
+        # endpoint mode. Mirror external mute changes into LibVLC/UI without
+        # changing the master level or applying a second attenuation stage.
+        if self.engine.is_muted() != muted:
+            self.engine.set_mute(muted)
+            self._sync_mute_buttons(muted)
         previous = getattr(self, "_last_windows_volume", None)
         if previous is not None and value != previous:
             self._last_windows_volume = value
@@ -2554,6 +2582,10 @@ class KraiMainWindow(QMainWindow):
             else:
                 self._set_volume_widgets(vol)
                 self.engine.set_volume(100)
+                try:
+                    self.engine.set_mute(self._windows_volume.get_muted())
+                except Exception:
+                    self._fallback_to_software_volume()
                 self._last_windows_volume = vol
         else:
             try:
@@ -3653,7 +3685,12 @@ class KraiMainWindow(QMainWindow):
         val = max(0, min(100, int(val)))
         if self._windows_volume is not None:
             try:
+                self._windows_volume.refresh_endpoint()
                 self._windows_volume.set_percent(val)
+                if val > 0 and self._windows_volume.get_muted():
+                    self._windows_volume.set_muted(False)
+                    self.engine.set_mute(False)
+                    self._sync_mute_buttons(False)
                 self.engine.set_volume(100)
                 actual = self._windows_volume.get_percent()
                 self._set_volume_widgets(actual)
@@ -3672,6 +3709,17 @@ class KraiMainWindow(QMainWindow):
             self.db.set_setting("volume", str(val))
 
     def toggle_mute(self):
+        if self._windows_volume is not None:
+            try:
+                self._windows_volume.refresh_endpoint()
+                muted = not self._windows_volume.get_muted()
+                self._windows_volume.set_muted(muted)
+                self.engine.set_mute(muted)
+                self._sync_mute_buttons(muted)
+                return
+            except Exception:
+                self._fallback_to_software_volume()
+
         muted = not self.engine.is_muted()
         self.engine.set_mute(muted)
         self._sync_mute_buttons(muted)
