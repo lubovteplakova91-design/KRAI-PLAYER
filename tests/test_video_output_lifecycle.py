@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from krai_player.core import engine as engine_module
 from krai_player.core.engine import KraiPlaybackEngine
 from krai_player.ui.main_window import FullscreenWindow, KraiMainWindow
 
@@ -26,6 +27,7 @@ class FakeVideoPlayer:
 def make_engine(monkeypatch, player):
     monkeypatch.setattr(KraiPlaybackEngine, "_init_vlc", lambda self: None)
     monkeypatch.setattr("krai_player.core.engine.sys.platform", "win32")
+    monkeypatch.setattr(engine_module, "_is_valid_window_handle", lambda _handle: True)
     engine = KraiPlaybackEngine()
     engine.poll_timer.stop()
     engine.player = player
@@ -394,3 +396,16 @@ def test_non_window_control_child_uses_parent_local_coordinates():
     window.hide()
     window.deleteLater()
     app.processEvents()
+
+
+
+def test_engine_video_output_rejects_stale_windows_hwnd(monkeypatch):
+    player = FakeVideoPlayer()
+    engine = make_engine(monkeypatch, player)
+    monkeypatch.setattr(engine_module, "_is_valid_window_handle", lambda _handle: False)
+
+    assert not engine.set_video_output(9876)
+    assert player.calls == []
+    assert engine.video_widget_id is None
+
+    engine.release()
