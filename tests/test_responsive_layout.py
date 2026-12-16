@@ -99,3 +99,52 @@ def test_windowed_transport_places_seek_bar_on_own_full_width_row():
     assert "self.tot_time_lbl.setMinimumWidth(54)" in source
     assert "self.seek_slider.setMinimumWidth(100)" in source
     assert "mid.addLayout(seek)" not in source
+
+
+def test_position_updates_drive_windowed_seek_slider_and_elapsed_labels():
+    from types import SimpleNamespace
+    from krai_player.ui.main_window import KraiMainWindow
+
+    class Label:
+        def __init__(self):
+            self.text = ""
+        def setText(self, value):
+            self.text = value
+
+    class Slider:
+        def __init__(self):
+            self.value = None
+        def setValue(self, value):
+            self.value = value
+
+    class Database:
+        def get_setting(self, key, default=None):
+            return "0"
+
+    window = SimpleNamespace(
+        _is_seeking=False,
+        seek_slider=Slider(),
+        cur_time_lbl=Label(),
+        tot_time_lbl=Label(),
+        _show_remaining_time=False,
+        _ab_repeat_a_ms=None,
+        _ab_repeat_b_ms=None,
+        _ab_repeat_seek_in_progress=False,
+        fullscreen_cur_time_lbl=None,
+        _crossfade_starting=False,
+        _last_saved_pos=65000,
+        engine=SimpleNamespace(
+            current_media_info={"media_type": "audio"},
+            crossfade_active=False,
+            current_path=None,
+        ),
+        db=Database(),
+        repeat_mode="off",
+        shuffle_enabled=False,
+        play_queue=[],
+        queue_index=0,
+    )
+    KraiMainWindow.on_engine_position_changed(window, 65000, 180000)
+    assert window.seek_slider.value == 361
+    assert window.cur_time_lbl.text == "01:05"
+    assert window.tot_time_lbl.text == "03:00"
