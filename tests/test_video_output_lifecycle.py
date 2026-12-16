@@ -391,6 +391,54 @@ def test_fullscreen_controls_auto_hide_and_reappear_at_bottom(monkeypatch):
     app.processEvents()
 
 
+def test_fullscreen_control_overlay_tracks_owner_and_restores_after_hide():
+    from PySide6.QtWidgets import QWidget
+    from PySide6.QtTest import QTest
+
+    app = _ensure_qt_application()
+    owner = QWidget()
+    window = FullscreenWindow(
+        lambda: None, parent=owner, transparent_overlay=True
+    )
+    overlay = QWidget()
+    window.set_controls_overlay(overlay)
+
+    # The controller and clickable tool panel are sibling windows owned by the
+    # application, not unrelated top-level windows with independent Z-order.
+    assert window.parentWidget() is owner
+    assert overlay.parentWidget() is owner
+    assert overlay.isWindow() is True
+
+    owner.show()
+    window.show()
+    app.processEvents()
+    window.start_mouse_tracking()
+    QTest.qWait(280)
+    assert overlay.isVisible()
+    assert window._cursor_poll_timer.isActive()
+
+    # Minimize/restore is represented by the controller's hide/show lifecycle.
+    window.hide()
+    app.processEvents()
+    assert not overlay.isVisible()
+    assert not window._cursor_poll_timer.isActive()
+    assert not window._hide_controls_timer.isActive()
+
+    window.show()
+    app.processEvents()
+    QTest.qWait(280)
+    assert overlay.isVisible()
+    assert window._cursor_poll_timer.isActive()
+    assert window._hide_controls_timer.isActive()
+
+    window.stop_mouse_tracking()
+    owner.hide()
+    overlay.deleteLater()
+    window.deleteLater()
+    owner.deleteLater()
+    app.processEvents()
+
+
 def test_non_window_control_child_uses_parent_local_coordinates():
     from PySide6.QtWidgets import QWidget
 
