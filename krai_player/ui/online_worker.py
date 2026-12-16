@@ -1,4 +1,6 @@
 """Background online search worker; provider adapters stay off the Qt UI thread."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
 from PySide6.QtCore import QThread, Signal
 
 
@@ -21,11 +23,34 @@ class OnlineSearchWorker(QThread):
             if self.provider_key in self.providers
             else []
         )
-        for name, provider in selected:
+        if not selected or self.isInterruptionRequested():
+            self.results_ready.emit(results, errors)
+            return
+
+        # Providers are independent HTTP APIs. Query them concurrently so a
+        # slow or unavailable service cannot serialize the user's wait across
+        # every configured source. Collect in provider order for stable UI rows.
+        completed = {}
+        with ThreadPoolExecutor(
+            max_workers=min(4, len(selected)),
+            thread_name_prefix="krai-online-search",
+        ) as pool:
+            futures = {
+                pool.submit(provider.search, self.query, limit=10): (index, name)
+                for index, (name, provider) in enumerate(selected)
+            }
+            for future in as_completed(futures):
+                index, name = futures[future]
+                try:
+                    completed[index] = (future.result(), None)
+                except Exception as exc:
+                    completed[index] = ([], f"{name}: {exc}")
+
+        for index in range(len(selected)):
             if self.isInterruptionRequested():
                 break
-            try:
-                results.extend(provider.search(self.query, limit=10))
-            except Exception as exc:
-                errors.append(f"{name}: {exc}")
+            provider_results, error = completed.get(index, ([], None))
+            results.extend(provider_results)
+            if error:
+                errors.append(error)
         self.results_ready.emit(results, errors)
