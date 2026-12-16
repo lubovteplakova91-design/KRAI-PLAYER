@@ -2208,6 +2208,10 @@ class KraiMainWindow(QMainWindow):
         QShortcut(QKeySequence("M"), self, activated=self.toggle_mute)
         QShortcut(QKeySequence("F"), self, activated=self.toggle_fullscreen)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.exit_fullscreen)
+        QShortcut(QKeySequence("N"), self, activated=self.play_next)
+        QShortcut(QKeySequence("P"), self, activated=self.play_previous)
+        QShortcut(QKeySequence("Ctrl+M"), self, activated=self.toggle_mini_mode)
+        QShortcut(QKeySequence("Ctrl+O"), self, activated=self.dialog_open_files)
 
     def _on_sort_changed(self, _index: int = -1):
         """Persist the media-library sorting preference and refresh both lists."""
