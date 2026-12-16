@@ -457,3 +457,26 @@ GitHub API вернул 0 pull requests для репозитория в тек�
 ### Current implementation tracker status snapshot
 
 The matrix still contains all 286 unique requirement IDs. Live status counts: DONE 0, PARTIAL 222, BROKEN 6, MISSING 41, UNVERIFIED 17. No requirement has been promoted to DONE because latest Windows CI and hardware acceptance remain pending.
+
+
+## Release candidate update — krai-release-20261216
+
+**Current candidate head before this tracker update:** `56bd394d75cbc96e859499372e7755c68edfde30`.  
+**PR:** [#4](https://github.com/lubovteplakova91-design/KRAI-PLAYER/pull/4), draft, base `KRAI-PLAYER`.  
+**Scope:** continue from the canonical package implementation branch, not the separate `exe-bootstrap` experiment.
+
+### Source changes in this candidate
+- `krai_player/ui/main_window.py`: N/P navigation shortcuts and Ctrl+O file-open shortcut. N/P are ignored when a text editor has focus.
+- `tests/test_shortcuts.py`: action routing and text-focus guard tests.
+- `.github/workflows/windows-build.yml`: compile all sources; build installer on branch push; run silent install, check installed app/VLC runtime, launch installed app, uninstall; upload artifact only after those checks.
+- Existing `krai_player/core/online_music.py` remains the canonical online provider layer for Jamendo, SoundCloud, Internet Archive and Audius.
+- Existing `tests/test_online_music.py`, `tests/test_equalizer.py`, `tests/test_video_controls.py`, `tests/test_visualizer_worker.py` and other suites are retained.
+
+### CI evidence
+- Earlier `implementation-foundation` run #139 (commit `c79c205bd146023fabe441f064237f14fe879cdf`) completed compile, tests, standalone app/offline installer build and artifact upload. Artifact ID `17017345164`, size 290,066,656 bytes, SHA-256 `9cbe76bc9d66256f5a72ef156960afab9880d1cbfa573986e859c3563e11c0f2`. This artifact is from an older commit and is not the current release candidate.
+- Candidate run #256 was queued before the documentation update. A new run is expected for the current head; until it completes, candidate tests/build are pending.
+- No install/launch/uninstall result is claimed for this candidate yet.
+- No physical Windows 11 hardware acceptance is claimed.
+
+### Status accounting
+The detailed 286-ID matrix remains in this tracker. Existing snapshot counts are historical for `implementation-foundation`: DONE 0, PARTIAL 222, BROKEN 6, MISSING 41, UNVERIFIED 17. The new shortcut and installer changes do not automatically change requirement statuses. Update individual IDs only after the current candidate tests and observable acceptance evidence are available.
