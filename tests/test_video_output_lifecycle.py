@@ -676,7 +676,7 @@ def test_load_and_play_reapplies_current_hwnd_after_video_media_replacement(
     engine = make_engine(monkeypatch, player)
     engine.video_widget_id = 4242
     media_object = object()
-    engine.instance = SimpleNamespace(media_new=lambda _path: media_object)
+    engine.instance = SimpleNamespace(media_new=lambda _path: media_object, release=lambda: None)
     engine._apply_equalizer = lambda: None
     engine._autodetect_external_subtitle = lambda _path: None
     monkeypatch.setattr(
@@ -709,7 +709,7 @@ def test_twenty_video_episode_replacements_reapply_same_hwnd_in_media_order(
     player = FakeVideoPlayer()
     engine = make_engine(monkeypatch, player)
     engine.video_widget_id = 4242
-    engine.instance = SimpleNamespace(media_new=lambda path: path)
+    engine.instance = SimpleNamespace(media_new=lambda path: path, release=lambda: None)
     engine._apply_equalizer = lambda: None
     engine._autodetect_external_subtitle = lambda _path: None
     monkeypatch.setattr(
