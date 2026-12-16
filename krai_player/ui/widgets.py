@@ -435,6 +435,12 @@ class NeonVisualizerWidget(QWidget):
         "circular": "CIRCULAR",
         "particles": "PARTICLES",
         "minimal": "MINIMAL",
+        "mirror": "MIRROR SPECTRUM",
+        "waveform": "WAVEFORM",
+        "fire": "FIRE",
+        "speaker": "SPEAKER",
+        "aurora": "AURORA",
+        "radial": "RADIAL PULSE",
     }
 
     style_changed = Signal(str)
@@ -931,6 +937,154 @@ class NeonVisualizerWidget(QWidget):
                 painter.setBrush(QColor(192,220,239,alpha))
                 painter.drawEllipse(QPointF(x+drift,y),size,size)
 
+    def _draw_mirror(self, painter, w, h):
+        left, right, top, bottom = 18.0, 18.0, 34.0, 18.0
+        plot_w = max(1.0, w - left - right)
+        mid = top + max(1.0, h - top - bottom) / 2.0
+        gap = max(2.0, min(5.0, plot_w * 0.005))
+        bar_w = max(2.0, (plot_w - gap * 31) / 32.0)
+        half_h = max(1.0, (h - top - bottom) * 0.46)
+        for index, value in enumerate(self.bars):
+            x = left + index * (bar_w + gap)
+            bh = max(1.5, value * half_h)
+            gradient = QLinearGradient(x, mid - bh, x, mid + bh)
+            gradient.setColorAt(0.0, QColor(246, 250, 253, 238))
+            gradient.setColorAt(0.48, QColor(154, 177, 194, 225))
+            gradient.setColorAt(1.0, QColor(83, 105, 121, 218))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QBrush(gradient))
+            painter.drawRoundedRect(QRectF(x, mid - bh, bar_w, bh - 1), 2, 2)
+            painter.drawRoundedRect(QRectF(x, mid + 1, bar_w, bh - 1), 2, 2)
+            peak = self.peaks[index] * half_h
+            painter.setPen(QPen(QColor(247, 251, 254, 190), 1.0))
+            painter.drawLine(QPointF(x, mid - peak), QPointF(x + bar_w, mid - peak))
+        painter.setPen(QPen(QColor(215, 228, 238, 70), 1.0))
+        painter.drawLine(QPointF(left, mid), QPointF(w - right, mid))
+
+    def _draw_waveform(self, painter, w, h):
+        left, right, top, bottom = 18.0, 18.0, 34.0, 20.0
+        plot_w, plot_h = max(1.0, w - left - right), max(1.0, h - top - bottom)
+        mid = top + plot_h * 0.5
+        path = QPainterPath()
+        mirror = QPainterPath()
+        for index, value in enumerate(self.bars):
+            x = left + index * plot_w / 31.0
+            displacement = (value - 0.08) * plot_h * 0.42
+            ripple = math.sin(self._phase * 1.8 + index * 0.38) * value * 3.0
+            y1, y2 = mid - displacement - ripple, mid + displacement + ripple
+            if index == 0:
+                path.moveTo(x, y1)
+                mirror.moveTo(x, y2)
+            else:
+                path.lineTo(x, y1)
+                mirror.lineTo(x, y2)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(190, 211, 226, 42), 8.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(path)
+        painter.drawPath(mirror)
+        painter.setPen(QPen(QColor(238, 246, 251, 225), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(path)
+        painter.setPen(QPen(QColor(147, 177, 198, 205), 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(mirror)
+        painter.setPen(QPen(QColor(200, 217, 229, 55), 1.0, Qt.DotLine))
+        painter.drawLine(QPointF(left, mid), QPointF(w - right, mid))
+
+    def _draw_fire(self, painter, w, h):
+        left, right, top, bottom = 18.0, 18.0, 34.0, 18.0
+        plot_w, plot_h = max(1.0, w - left - right), max(1.0, h - top - bottom)
+        gap = max(2.0, min(5.0, plot_w * 0.005))
+        bar_w = max(2.0, (plot_w - gap * 31) / 32.0)
+        base = top + plot_h
+        for index, value in enumerate(self.bars):
+            x = left + index * (bar_w + gap)
+            flame_h = max(2.0, value * plot_h * (0.72 + 0.18 * math.sin(self._phase * 2.0 + index)))
+            y = base - flame_h
+            flame = QLinearGradient(x, base, x, y)
+            flame.setColorAt(0.0, QColor(126, 67, 45, 220))
+            flame.setColorAt(0.42, QColor(218, 125, 64, 230))
+            flame.setColorAt(0.78, QColor(250, 201, 126, 238))
+            flame.setColorAt(1.0, QColor(255, 246, 220, 245))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QBrush(flame))
+            painter.drawRoundedRect(QRectF(x, y, bar_w, flame_h), bar_w * 0.42, bar_w * 0.42)
+            peak_y = base - self.peaks[index] * plot_h
+            painter.setPen(QPen(QColor(255, 238, 205, 190), 1.0))
+            painter.drawLine(QPointF(x, peak_y), QPointF(x + bar_w, peak_y))
+
+    def _draw_speaker(self, painter, w, h):
+        cx, cy = w / 2.0, h / 2.0 + 8.0
+        radius = max(25.0, min(w, h) * 0.23)
+        bass = min(1.0, self._bass_energy * 0.8 + self._bass_pulse * 0.9)
+        for ring_index in range(3):
+            ring = radius * (1.35 + ring_index * 0.48 + bass * 0.10)
+            alpha = max(20, int(115 - ring_index * 28 + bass * 70))
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(202, 220, 233, alpha), 1.2 + bass * 1.2))
+            painter.drawEllipse(QPointF(cx, cy), ring, ring)
+        glow = QRadialGradient(QPointF(cx - radius * 0.2, cy - radius * 0.25), radius * 1.5)
+        glow.setColorAt(0.0, QColor(250, 253, 255, 245))
+        glow.setColorAt(0.42, QColor(158, 181, 198, 230))
+        glow.setColorAt(1.0, QColor(24, 35, 45, 245))
+        painter.setBrush(QBrush(glow))
+        painter.setPen(QPen(QColor(235, 244, 250, 190), 1.5))
+        painter.drawEllipse(QPointF(cx, cy), radius, radius)
+        for index in range(32):
+            angle = math.tau * index / 32.0 - math.pi / 2
+            energy = self.bars[index]
+            inner = radius * 1.18
+            outer = inner + 5.0 + energy * min(w, h) * 0.16
+            painter.setPen(QPen(QColor(218, 232, 241, int(90 + energy * 150)), 1.5 + energy * 2.0, Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(QPointF(cx + math.cos(angle) * inner, cy + math.sin(angle) * inner), QPointF(cx + math.cos(angle) * outer, cy + math.sin(angle) * outer))
+        painter.setPen(QColor(20, 29, 37, 240))
+        painter.setFont(QFont("Segoe UI", max(10, int(radius * 0.28)), QFont.Black))
+        painter.drawText(QRectF(cx - radius * 0.8, cy - 14, radius * 1.6, 28), Qt.AlignCenter, "KRAI")
+
+    def _draw_aurora(self, painter, w, h):
+        left, right, top, bottom = 18.0, 18.0, 34.0, 20.0
+        plot_w, plot_h = max(1.0, w - left - right), max(1.0, h - top - bottom)
+        for layer in range(4):
+            path = QPainterPath()
+            points = []
+            samples = max(90, min(220, int(plot_w / 3)))
+            for sample in range(samples + 1):
+                fraction = sample / samples
+                pos = fraction * 31.0
+                low = int(pos)
+                high = min(31, low + 1)
+                blend = pos - low
+                energy = self.bars[low] * (1.0 - blend) + self.bars[high] * blend
+                wave = math.sin(fraction * math.pi * (1.8 + layer * 0.24) + self._phase * (0.7 + layer * 0.12) + layer * 1.3)
+                y = top + plot_h * (0.55 - wave * (0.12 + energy * 0.35) - layer * 0.045)
+                points.append(QPointF(left + fraction * plot_w, y))
+            path.moveTo(points[0])
+            for point in points[1:]:
+                path.lineTo(point)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(170 + layer * 18, 194 + layer * 12, 214 + layer * 8, 34), 10.0 - layer * 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.drawPath(path)
+            painter.setPen(QPen(QColor(210 + layer * 10, 226 + layer * 7, 239, 110 + layer * 20), 1.0 + layer * 0.25, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.drawPath(path)
+
+    def _draw_radial(self, painter, w, h):
+        cx, cy = w / 2.0, h / 2.0 + 5.0
+        base = max(20.0, min(w, h) * 0.22)
+        painter.setBrush(Qt.NoBrush)
+        for ring_index in range(4):
+            ring = base * (0.55 + ring_index * 0.42 + self._bass_pulse * 0.04)
+            painter.setPen(QPen(QColor(194, 214, 228, 35 + ring_index * 12), 1.0))
+            painter.drawEllipse(QPointF(cx, cy), ring, ring)
+        for index, value in enumerate(self.bars):
+            angle = math.tau * index / 32.0 - self._phase * 0.08
+            inner = base * 0.70
+            outer = inner + 7.0 + value * min(w, h) * 0.28
+            start = QPointF(cx + math.cos(angle) * inner, cy + math.sin(angle) * inner)
+            finish = QPointF(cx + math.cos(angle) * outer, cy + math.sin(angle) * outer)
+            painter.setPen(QPen(QColor(208, 225, 237, int(100 + value * 150)), 2.0 + value * 1.6, Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(start, finish)
+        painter.setPen(QColor(229, 239, 246, 190))
+        painter.setFont(QFont("Segoe UI", 8, QFont.DemiBold))
+        painter.drawText(QRectF(cx - 48, cy - 8, 96, 16), Qt.AlignCenter, "KRAI  •  FFT")
+
     def _draw_minimal(self, painter, w, h):
         left, right, top, bottom = 18.0, 18.0, 38.0, 26.0
         plot_w, plot_h = max(1.0,w-left-right), max(1.0,h-top-bottom)
@@ -971,6 +1125,12 @@ class NeonVisualizerWidget(QWidget):
             "circular": self._draw_circular,
             "particles": self._draw_particles,
             "minimal": self._draw_minimal,
+            "mirror": self._draw_mirror,
+            "waveform": self._draw_waveform,
+            "fire": self._draw_fire,
+            "speaker": self._draw_speaker,
+            "aurora": self._draw_aurora,
+            "radial": self._draw_radial,
         }
         renderers.get(self._style, self._draw_metal_spectrum)(painter, w, h)
         painter.restore()
