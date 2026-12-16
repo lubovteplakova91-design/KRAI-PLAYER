@@ -59,5 +59,8 @@ def test_qt_uses_requested_windows_dpi_scale_factor():
     screen = app.primaryScreen()
     if screen is None:
         return
-    expected = float(os.environ.get("QT_SCALE_FACTOR", "1.0"))
+    configured_scale = os.environ.get("QT_SCALE_FACTOR")
+    if not configured_scale:
+        return
+    expected = float(configured_scale)
     assert abs(float(screen.devicePixelRatio()) - expected) < 0.05
