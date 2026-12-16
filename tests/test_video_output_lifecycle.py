@@ -246,9 +246,13 @@ def test_fullscreen_video_surface_uses_full_parent_client_rect():
     app.processEvents()
     page.setGeometry(0, 0, 1920, 1080)
     main_window._video_page_layout.activate()
+    original_parent = surface.parentWidget()
+    original_hwnd = int(surface.winId())
 
     KraiMainWindow._bind_fullscreen_video_output(main_window)
 
+    assert surface.parentWidget() is original_parent
+    assert int(surface.winId()) == original_hwnd
     assert surface.geometry() == page.rect()
     assert surface.geometry().getRect() == (0, 0, 1920, 1080)
     assert surface.testAttribute(Qt.WA_NativeWindow) is True
