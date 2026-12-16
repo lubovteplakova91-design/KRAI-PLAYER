@@ -184,6 +184,10 @@ class KraiPlaybackEngine(QObject):
     def crossfade_active(self) -> bool:
         return self._crossfade_player is not None
 
+    def get_state(self) -> str:
+        """Return the last confirmed playback state for secondary UI controllers."""
+        return self._last_state
+
     def _reset_crossfade_state(self):
         self._crossfade_player = None
         self._crossfade_target_path = ""
