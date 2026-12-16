@@ -1913,7 +1913,7 @@ class KraiMainWindow(QMainWindow):
         self._mini_player_window = None
         if mini is not None:
             mini._closing = True
-            mini.hide()
+            mini.close()
         self.showNormal()
         self.raise_()
         self.activateWindow()
