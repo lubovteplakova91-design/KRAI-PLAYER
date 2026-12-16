@@ -15,6 +15,7 @@ except Exception:
     AudioUtilities = None
 
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QDesktopServices
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -1069,6 +1070,9 @@ class KraiMainWindow(QMainWindow):
         self.online_providers = create_online_providers()
         self.online_tracks: list[dict] = []
         self.online_worker: OnlineSearchWorker | None = None
+        self._online_artwork_manager = QNetworkAccessManager(self)
+        self._online_artwork_manager.setTransferTimeout(8000)
+        self._online_artwork_replies = {}
         self._shutdown_requested = False
         self._ab_repeat_a_ms = None
         self._ab_repeat_b_ms = None
@@ -1734,8 +1738,21 @@ class KraiMainWindow(QMainWindow):
 
         self.online_provider_combo = QComboBox()
         self.online_provider_combo.addItem("Все источники", "all")
-        for provider_name in self.online_providers:
-            self.online_provider_combo.addItem(provider_name, provider_name)
+        for provider_name, provider in self.online_providers.items():
+            missing_credentials = (
+                provider_name == "Jamendo" and not getattr(provider, "client_id", "")
+            ) or (
+                provider_name == "SoundCloud"
+                and not (
+                    getattr(provider, "client_id", "")
+                    and getattr(provider, "client_secret", "")
+                )
+            )
+            display_name = (
+                f"{provider_name} · нужны credentials"
+                if missing_credentials else f"{provider_name} · доступен"
+            )
+            self.online_provider_combo.addItem(display_name, provider_name)
         self.online_provider_combo.setMinimumWidth(170)
         search_row.addWidget(self.online_provider_combo)
 
@@ -1754,6 +1771,7 @@ class KraiMainWindow(QMainWindow):
         layout.addWidget(self.online_status_lbl)
 
         self.online_results_list = QListWidget()
+        self.online_results_list.setIconSize(QSize(56, 56))
         self.online_results_list.itemDoubleClicked.connect(
             lambda _item: self.play_selected_online_track()
         )
@@ -4712,6 +4730,9 @@ class KraiMainWindow(QMainWindow):
             item = QListWidgetItem(label)
             item.setData(Qt.UserRole, track)
             self.online_results_list.addItem(item)
+            artwork_url = str(track.get("artwork_url") or "").strip()
+            if artwork_url.startswith("https://"):
+                self._load_online_artwork(item, artwork_url)
         # Re-apply the playing marker after rebuilding results while an online
         # stream may already be playing from the previous search.
         self._sync_online_list_current_track()
@@ -4721,6 +4742,35 @@ class KraiMainWindow(QMainWindow):
         if not self.online_tracks and not errors:
             messages.append("Подходящих лицензированных потоков не найдено.")
         self.online_status_lbl.setText("\n".join(messages))
+
+    def _load_online_artwork(self, item: QListWidgetItem, artwork_url: str):
+        """Fetch cover art asynchronously; never block the Qt GUI thread."""
+        request = QNetworkRequest(QUrl(artwork_url))
+        request.setRawHeader(b"User-Agent", b"KRAI-PLAYER/1.0")
+        reply = self._online_artwork_manager.get(request)
+        reply.setReadBufferSize(4 * 1024 * 1024)
+        self._online_artwork_replies[reply] = item
+        reply.finished.connect(
+            lambda current_reply=reply: self._finish_online_artwork(current_reply)
+        )
+
+    def _finish_online_artwork(self, reply):
+        item = self._online_artwork_replies.pop(reply, None)
+        try:
+            if item is None or reply.error():
+                return
+            payload = bytes(reply.readAll())
+            if not payload or len(payload) > 4 * 1024 * 1024:
+                return
+            pixmap = QPixmap()
+            if not pixmap.loadFromData(payload):
+                return
+            icon_pixmap = pixmap.scaled(
+                56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+            item.setIcon(QIcon(icon_pixmap))
+        finally:
+            reply.deleteLater()
 
     def _on_online_search_finished(self):
         self.online_search_button.setEnabled(True)
