@@ -3,6 +3,7 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from krai_player.core.audio_visualizer import AudioSpectrumWorker
 
@@ -80,6 +81,51 @@ def test_engine_stops_loopback_capture_when_muted(monkeypatch):
     engine._spectrum_worker = worker
 
     engine.set_mute(True)
+
+    assert worker.stopped
+    assert worker.deleted
+    assert engine._spectrum_worker is None
+    engine.release()
+
+
+class FakePlayer:
+    def is_playing(self):
+        return True
+
+    def get_time(self):
+        return 123
+
+    def pause(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def release(self):
+        pass
+
+    def audio_set_mute(self, muted):
+        pass
+
+    def audio_set_volume(self, value):
+        pass
+
+
+@pytest.mark.parametrize("action", ["pause", "stop"])
+def test_engine_stops_loopback_capture_on_pause_and_stop(monkeypatch, action):
+    from krai_player.core.engine import KraiPlaybackEngine
+
+    monkeypatch.setattr(KraiPlaybackEngine, "_init_vlc", lambda self: None)
+    engine = KraiPlaybackEngine()
+    engine.poll_timer.stop()
+    engine.player = FakePlayer()
+    engine.current_media_info = {"media_type": "audio"}
+    engine._last_state = "playing"
+    engine.get_position_ms = lambda: 123
+    worker = FakeWorker()
+    engine._spectrum_worker = worker
+
+    getattr(engine, action)()
 
     assert worker.stopped
     assert worker.deleted
