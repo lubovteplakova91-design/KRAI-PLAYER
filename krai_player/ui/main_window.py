@@ -2573,7 +2573,7 @@ class KraiMainWindow(QMainWindow):
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         expected_type = "audio" if tab == "music" else "video"
         path = getattr(self.engine, "current_path", "")
-        if not path or media_info.get("media_type") != expected_type:
+        if not path or media_info.get("media_type") != expected_type or media_info.get("is_online"):
             return
 
         previous = self._tab_playback_state.get(tab)
@@ -2684,7 +2684,7 @@ class KraiMainWindow(QMainWindow):
             media_info = getattr(self.engine, "current_media_info", {}) or {}
             current_type = media_info.get("media_type")
             current_tab = "music" if current_type == "audio" else ("video" if current_type == "video" else None)
-            if current_tab and current_tab != key:
+            if current_tab and current_tab != key and not media_info.get("is_online"):
                 self._capture_tab_playback_state(current_tab)
 
         self.pages.setCurrentIndex(mapping[key])
@@ -3167,15 +3167,16 @@ class KraiMainWindow(QMainWindow):
                     self._sync_video_list_current_item()
                 return
         if is_remote:
-            if self.engine.current_path:
-                self.save_current_progress()
+            current_info = getattr(self.engine, "current_media_info", {}) or {}
+            if self.engine.current_path and not current_info.get("is_online"):
+                current_tab = "music" if current_info.get("media_type") == "audio" else "video"
+                self._capture_tab_playback_state(current_tab)
             self.play_queue = list(queue) if queue is not None else [item]
             self.queue_index = next(
                 (index for index, queued in enumerate(self.play_queue)
                  if str(queued.get("file_path", "")) == target_path),
                 0,
             )
-            self._tab_playback_state["music"] = None
             online_info = dict(item)
             online_info["media_type"] = "audio"
             online_info["is_online"] = True
