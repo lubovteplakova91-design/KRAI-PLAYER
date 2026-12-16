@@ -211,3 +211,21 @@ Additional UI behavior added since the previous test-plan revision:
 - Video context menu now includes A–B repeat markers, single-frame advance, PNG snapshot, aspect ratios, zoom, brightness, contrast and saturation.
 
 All these latest tests are pending in the current Windows CI run. Passing mocked API tests will not replace real video/audio hardware acceptance.
+
+
+## Release candidate automation additions — krai-release-20261216
+
+The candidate workflow now performs these checks on branch pushes, after source compilation and pytest:
+1. Build the frozen application and offline Inno Setup installer.
+2. Run the existing frozen `--smoke-test` path in `build_windows.ps1`.
+3. Install `release/KRAI_Setup.exe` silently into a runner-local test directory.
+4. Verify `KRAI_PLAYER.exe`, `vlc/libvlc.dll` and `vlc/plugins` in the installed layout.
+5. Launch the installed executable and confirm it remains alive for 10 seconds.
+6. Run the Inno Setup uninstaller silently and confirm the install directory is removed.
+7. Upload the installer artifact only if every prior step succeeds.
+
+Added `tests/test_shortcuts.py`:
+- N/P route to the common next/previous handlers when no text editor owns focus.
+- N/P do not steal typed characters from QLineEdit, QTextEdit or QPlainTextEdit.
+
+Evidence level for these new checks will be L2 (shortcut unit tests), L3 (frozen EXE startup) and L5 (runner-local install/launch/uninstall simulation) only after the current candidate workflow completes successfully. The runner simulation is not a clean physical Windows 11 PC and does not replace L4 hardware/manual tests.
