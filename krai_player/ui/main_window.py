@@ -1502,15 +1502,27 @@ class KraiMainWindow(QMainWindow):
         self.online_results_list.itemDoubleClicked.connect(
             lambda _item: self.play_selected_online_track()
         )
+        self.online_results_list.currentItemChanged.connect(
+            lambda _current, _previous: self._on_online_selection_changed()
+        )
         layout.addWidget(self.online_results_list, 1)
+
+        self.online_attribution_lbl = QLabel("")
+        self.online_attribution_lbl.setWordWrap(True)
+        self.online_attribution_lbl.setStyleSheet("color: #AEBBC6; font-size: 10px;")
+        layout.addWidget(self.online_attribution_lbl)
 
         actions = QHBoxLayout()
         self.online_play_button = QPushButton("▶ Воспроизвести")
         self.online_play_button.clicked.connect(self.play_selected_online_track)
         self.online_queue_button = QPushButton("+ В очередь")
         self.online_queue_button.clicked.connect(self.queue_selected_online_track)
+        self.online_source_button = QPushButton("Источник и лицензия")
+        self.online_source_button.setEnabled(False)
+        self.online_source_button.clicked.connect(self.open_online_source)
         actions.addWidget(self.online_play_button)
         actions.addWidget(self.online_queue_button)
+        actions.addWidget(self.online_source_button)
         actions.addStretch()
         layout.addLayout(actions)
         self._online_page = page
@@ -4090,6 +4102,20 @@ class KraiMainWindow(QMainWindow):
     def _on_online_search_finished(self):
         self.online_search_button.setEnabled(True)
         self.online_worker = None
+
+    def _on_online_selection_changed(self):
+        track = self._selected_online_track()
+        self.online_attribution_lbl.setText(
+            str(track.get("attribution") or track.get("license_url") or "")
+            if track else ""
+        )
+        self.online_source_button.setEnabled(bool(track and track.get("source_url")))
+
+    def open_online_source(self):
+        track = self._selected_online_track()
+        source_url = str((track or {}).get("source_url") or "")
+        if source_url.startswith("https://"):
+            QDesktopServices.openUrl(QUrl(source_url))
 
     def _selected_online_track(self) -> dict | None:
         item = self.online_results_list.currentItem()
