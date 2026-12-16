@@ -314,6 +314,19 @@ if (!(Test-Path (Join-Path $appVlcDir "plugins"))) {
 
 Write-Host "VLC runtime successfully copied into application." -ForegroundColor Green
 
+    Write-Host "Running frozen EXE startup smoke test..." -ForegroundColor Yellow
+    $previousQtPlatform = $env:QT_QPA_PLATFORM
+    $env:QT_QPA_PLATFORM = "offscreen"
+    try {
+        $smoke = Start-Process -FilePath $appExe -ArgumentList @("--smoke-test") -Wait -PassThru
+        if ($smoke.ExitCode -ne 0) { throw "Frozen application smoke test failed with exit code $($smoke.ExitCode)." }
+    }
+    finally {
+        if ($null -eq $previousQtPlatform) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
+        else { $env:QT_QPA_PLATFORM = $previousQtPlatform }
+    }
+    Write-Host "Frozen EXE startup smoke test passed." -ForegroundColor Green
+
     Write-Host "`n[7/7] Preparing Inno Setup and compiling the offline installer..." -ForegroundColor Yellow
     $iscc = Join-Path $InnoDir "ISCC.exe"
     if (!(Test-Path $iscc)) {
