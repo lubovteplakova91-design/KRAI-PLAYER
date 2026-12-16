@@ -96,7 +96,7 @@ def make_window_owner(path="first.mp4"):
     engine = SimpleNamespace(
         current_media_info={"media_type": "video"},
         current_path=path,
-        set_video_output=lambda win_id: bound.append(win_id) or True,
+        set_video_output=lambda win_id, force=False: bound.append(win_id) or True,
     )
     owner = SimpleNamespace(
         _video_output_rebind_generation=0,
@@ -113,8 +113,10 @@ def make_window_owner(path="first.mp4"):
         lambda: KraiMainWindow._invalidate_video_output_rebind(owner)
     )
     owner._reattach_video_output = (
-        lambda generation, expected_path:
-            KraiMainWindow._reattach_video_output(owner, generation, expected_path)
+        lambda generation, expected_path, force=False:
+            KraiMainWindow._reattach_video_output(
+                owner, generation, expected_path, force=force
+            )
     )
     return owner, bound
 
@@ -545,13 +547,17 @@ def test_video_music_tab_round_trips_keep_libvlc_on_current_surface_hwnd(monkeyp
     host_layout.addWidget(stack)
 
     bound_handles = []
+    force_rebinds = []
+    def bind_video_output(hwnd, force=False):
+        bound_handles.append(int(hwnd))
+        force_rebinds.append(bool(force))
+        return True
+
     engine = SimpleNamespace(
         current_media_info={"media_type": "video"},
         current_path="round-trip.mp4",
         video_widget_id=0,
-        set_video_output=lambda hwnd: (
-            bound_handles.append(int(hwnd)) or True
-        ),
+        set_video_output=bind_video_output,
     )
     owner = SimpleNamespace(
         _video_output_rebind_generation=0,
@@ -568,11 +574,14 @@ def test_video_music_tab_round_trips_keep_libvlc_on_current_surface_hwnd(monkeyp
         lambda: KraiMainWindow._invalidate_video_output_rebind(owner)
     )
     owner._reattach_video_output = (
-        lambda generation, expected_path:
-            KraiMainWindow._reattach_video_output(owner, generation, expected_path)
+        lambda generation, expected_path, force=False:
+            KraiMainWindow._reattach_video_output(
+                owner, generation, expected_path, force=force
+            )
     )
     owner._schedule_video_output_rebind = (
-        lambda: KraiMainWindow._schedule_video_output_rebind(owner)
+        lambda force=False:
+            KraiMainWindow._schedule_video_output_rebind(owner, force=force)
     )
     owner._on_video_surface_native_handle_changed = (
         lambda: KraiMainWindow._on_video_surface_native_handle_changed(owner)
@@ -614,6 +623,10 @@ def test_video_music_tab_round_trips_keep_libvlc_on_current_surface_hwnd(monkeyp
                     assert bound_handles[-1] == current_hwnd, (
                         f"scenario {scenario_index + 1}, cycle {cycle + 1}: "
                         f"LibVLC={bound_handles[-1]:#x}, surface={current_hwnd:#x}"
+                    )
+                    assert force_rebinds[-1] is True, (
+                        f"scenario {scenario_index + 1}, cycle {cycle + 1}: "
+                        "returning VideoSurface did not force a same-HWND LibVLC bind"
                     )
                 else:
                     assert not surface.isVisible()
