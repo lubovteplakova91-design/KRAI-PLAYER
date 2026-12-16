@@ -3202,7 +3202,7 @@ class KraiMainWindow(QMainWindow):
             self,
             "Добавить песни в плейлист",
             "",
-            "Аудиофайлы (*.mp3 *.flac *.wav *.m4a *.aac *.ogg *.opus *.wma);;Все файлы (*.*)",
+            "Аудиофайлы (*.mp3 *.flac *.wav *.aac *.m4a *.wma *.ogg *.opus *.aiff *.alac *.ape *.wv *.mid *.midi *.mod *.xm *.it);;Все файлы (*.*)",
         )
         if paths:
             self.add_music_paths_to_playlist(paths)
