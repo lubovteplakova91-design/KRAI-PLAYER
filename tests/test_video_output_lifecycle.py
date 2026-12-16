@@ -172,7 +172,7 @@ def _ensure_qt_application():
 
 
 def test_fullscreen_collapses_hidden_list_row_stretch_and_restores_it():
-    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
     app = _ensure_qt_application()
     page = QWidget()
@@ -190,19 +190,20 @@ def test_fullscreen_collapses_hidden_list_row_stretch_and_restores_it():
     # their nested layout remains as a stretchable item.
     library.hide()
     queue.hide()
-    assert layout.stretch(layout.indexOf(lists_row)) == 2
+    lists_index = next(i for i in range(layout.count()) if layout.itemAt(i).layout() is lists_row)
+    assert layout.stretch(lists_index) == 2
 
     layout.setStretch(layout.indexOf(surface), 1)
-    layout.setStretch(layout.indexOf(lists_row), 0)
+    layout.setStretch(lists_index, 0)
     layout.invalidate()
     layout.activate()
-    assert layout.stretch(layout.indexOf(lists_row)) == 0
+    assert layout.stretch(lists_index) == 0
     assert layout.stretch(layout.indexOf(surface)) == 1
 
     # Leaving fullscreen restores the original windowed layout proportions.
     layout.setStretch(layout.indexOf(surface), 3)
-    layout.setStretch(layout.indexOf(lists_row), 2)
-    assert layout.stretch(layout.indexOf(lists_row)) == 2
+    layout.setStretch(lists_index, 2)
+    assert layout.stretch(lists_index) == 2
     assert layout.stretch(layout.indexOf(surface)) == 3
 
     page.deleteLater()
