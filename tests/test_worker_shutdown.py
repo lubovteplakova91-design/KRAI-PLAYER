@@ -82,3 +82,11 @@ def test_window_does_not_enter_shutdown_when_no_worker_is_running():
 
     assert KraiMainWindow._request_background_worker_shutdown(owner) is False
     assert owner._shutdown_requested is False
+
+
+def test_shutdown_blocks_delayed_external_folder_open(tmp_path):
+    late_folder = tmp_path / "scheduled-after-close"
+    late_folder.mkdir()
+    owner = SimpleNamespace(_shutdown_requested=True)
+
+    assert KraiMainWindow.open_external_paths(owner, [str(late_folder)]) is None
