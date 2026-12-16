@@ -88,6 +88,15 @@ class FakeVolumeEndpoint:
         self.value = value
         self.fail_set = fail_set
 
+    def refresh_endpoint(self):
+        return self
+
+    def get_muted(self):
+        return False
+
+    def set_muted(self, muted):
+        return bool(muted)
+
     def set_percent(self, value):
         if self.fail_set:
             raise OSError("endpoint disconnected")
