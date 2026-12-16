@@ -2411,16 +2411,37 @@ class KraiMainWindow(QMainWindow):
             if label is not None:
                 label.setText(f"{value}%")
 
+    def _fallback_to_software_volume(self):
+        """Disable a failed Windows endpoint and restore the persisted safe level."""
+        self._windows_volume = None
+        if getattr(self, "_volume_sync_timer", None) is not None:
+            self._volume_sync_timer.stop()
+        try:
+            value = int(self.db.get_setting("volume", str(DEFAULT_VOLUME)))
+        except (TypeError, ValueError):
+            value = DEFAULT_VOLUME
+        value = max(0, min(100, value))
+        self._set_volume_widgets(value)
+        self.engine.set_volume(value)
+        self.db.set_setting("volume", str(value))
+        self._last_windows_volume = None
+        return value
+
     def _poll_windows_volume(self):
         if self._windows_volume is None:
             return
         try:
             value = self._windows_volume.get_percent()
         except Exception:
+            # Do not silently leave the UI pretending that system volume sync
+            # is healthy. Fall back to the last persisted KRAI volume instead
+            # of forcing LibVLC to 100%.
+            self._fallback_to_software_volume()
             return
         if self.vol_slider.value() != value:
             self._set_volume_widgets(value)
             self.engine.set_volume(100)
+            self.db.set_setting("volume", str(value))
         previous = getattr(self, "_last_windows_volume", None)
         if previous is not None and value != previous:
             self._last_windows_volume = value
@@ -2438,10 +2459,11 @@ class KraiMainWindow(QMainWindow):
             try:
                 vol = self._windows_volume.get_percent()
             except Exception:
-                vol = 100
-            self._set_volume_widgets(vol)
-            self.engine.set_volume(100)
-            self._last_windows_volume = vol
+                vol = self._fallback_to_software_volume()
+            else:
+                self._set_volume_widgets(vol)
+                self.engine.set_volume(100)
+                self._last_windows_volume = vol
         else:
             try:
                 stored_volume = int(self.db.get_setting("volume", str(DEFAULT_VOLUME)))
