@@ -919,6 +919,26 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
                     return True, 0
             if self._owner._should_capture_video_space():
                 ctrl_down = bool(ctypes.windll.user32.GetKeyState(0x11) & 0x8000)
+                shift_down = bool(ctypes.windll.user32.GetKeyState(0x10) & 0x8000)
+                alt_down = bool(ctypes.windll.user32.GetKeyState(0x12) & 0x8000)
+                key_name = chr(key).upper() if 0x30 <= key <= 0x5A else ""
+                if key_name:
+                    parts = []
+                    if ctrl_down:
+                        parts.append("Ctrl")
+                    if alt_down:
+                        parts.append("Alt")
+                    if shift_down:
+                        parts.append("Shift")
+                    parts.append(key_name)
+                    pressed_sequence = "+".join(parts).casefold()
+                    for action, sequence in getattr(self._owner, "_hotkey_sequences", {}).items():
+                        if pressed_sequence == str(sequence).casefold():
+                            if not (int(msg.lParam) & (1 << 30)):
+                                callback = getattr(self._owner, "_hotkey_callbacks", {}).get(action)
+                                if callback:
+                                    QTimer.singleShot(0, callback)
+                            return True, 0
                 if key in (0x21, 0x22):  # PageUp / PageDown
                     if not (int(msg.lParam) & (1 << 30)):
                         (self._owner.play_previous if key == 0x21 else self._owner.play_next)()
@@ -929,7 +949,7 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
                     return True, 0
                 if key in (0x26, 0x28):  # Up / Down volume
                     if not (int(msg.lParam) & (1 << 30)):
-                        self._owner.handle_media_key(5 if key == 0x26 else -5)
+                        self._owner.handle_media_key(2 if key == 0x26 else -2)
                     return True, 0
 
         if message_id != 0x020A:  # WM_MOUSEWHEEL
@@ -2447,6 +2467,7 @@ class KraiMainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_PageUp), self, activated=self.play_previous)
         QShortcut(QKeySequence("M"), self, activated=self.toggle_mute)
         self._hotkey_shortcuts = {}
+        self._hotkey_sequences = {}
         self._hotkey_callbacks = {
             "next": self.play_next,
             "previous": self.play_previous,
@@ -2464,10 +2485,12 @@ class KraiMainWindow(QMainWindow):
         if old is not None:
             old.setEnabled(False)
             old.deleteLater()
-        sequence = str(sequence or "").strip()
+        sequence = QKeySequence(str(sequence or "")).toString(QKeySequence.PortableText).strip()
         if not sequence:
             self._hotkey_shortcuts.pop(key, None)
+            self._hotkey_sequences.pop(key, None)
             return
+        self._hotkey_sequences[key] = sequence
         shortcut = QShortcut(QKeySequence(sequence), self, activated=self._hotkey_callbacks[key])
         shortcut.setContext(Qt.WindowShortcut)
         shortcut.setAutoRepeat(False)
@@ -2480,6 +2503,9 @@ class KraiMainWindow(QMainWindow):
         }
         if any(not value for value in values.values()):
             QMessageBox.warning(self, "Горячие клавиши", "Каждому действию нужно назначить сочетание.")
+            return
+        if any(not re.fullmatch(r"(?:(?:Ctrl|Alt|Shift)\\+)*[A-Z0-9]", value, flags=re.IGNORECASE) for value in values.values()):
+            QMessageBox.warning(self, "Горячие клавиши", "Используйте букву/цифру с необязательными Ctrl, Alt или Shift.")
             return
         normalized = [value.casefold() for value in values.values()]
         if len(set(normalized)) != len(normalized):
