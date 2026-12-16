@@ -625,6 +625,7 @@ class FullscreenWindow(QWidget):
         self._controls_animation = None
         self._hide_after_fade = False
         self._last_cursor_position = None
+        self._mouse_tracking_active = False
         self._screen_change_window = None
         self._wheel_delta_accum = 0
 
@@ -829,7 +830,13 @@ class FullscreenWindow(QWidget):
         # Keep controls in a separate translucent tool window above VLC.
         # Animate only this overlay window's opacity, never the video/native
         # HWND, to avoid black compositing artifacts.
-        overlay_parent = None if self._transparent_overlay else self
+        # The controller and transport overlay must share the application's
+        # native owner tree. Unowned top-level tool windows can be independently
+        # hidden or reordered by Windows when the fullscreen owner is minimized,
+        # restored, or when VLC changes its child-window Z-order.
+        overlay_parent = self.parentWidget() if self._transparent_overlay else self
+        if overlay_parent is None:
+            overlay_parent = self
         overlay.setParent(
             overlay_parent,
             Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint,
@@ -899,6 +906,7 @@ class FullscreenWindow(QWidget):
         self._controls_animation.start()
 
     def start_mouse_tracking(self):
+        self._mouse_tracking_active = True
         self._last_cursor_position = QCursor.pos()
         self._cursor_poll_timer.start()
         # Show the transport bar as soon as fullscreen opens. Without this,
@@ -906,7 +914,6 @@ class FullscreenWindow(QWidget):
         # this is especially confusing when entering fullscreen with a still
         # mouse pointer.
         self._show_controls()
-        self._hide_controls_timer.start(self.HIDE_DELAY_MS)
 
     def nativeEvent(self, eventType, message):
         msg = _read_native_message(message)
@@ -924,6 +931,7 @@ class FullscreenWindow(QWidget):
         event.accept()
 
     def stop_mouse_tracking(self):
+        self._mouse_tracking_active = False
         self._cursor_poll_timer.stop()
         self._hide_controls_timer.stop()
         if self._controls_animation:
@@ -959,6 +967,27 @@ class FullscreenWindow(QWidget):
             handle.screenChanged.connect(self._on_screen_changed)
             self._screen_change_window = handle
         self._position_controls_overlay()
+        if self._mouse_tracking_active:
+            # Re-entering from minimize/restore must restore the transport
+            # window together with its owner; do not rely on the old HWND's
+            # transient visibility or the cursor moving again.
+            self._last_cursor_position = QCursor.pos()
+            self._cursor_poll_timer.start()
+            self._show_controls()
+
+    def hideEvent(self, event):
+        # Windows may hide owned tool windows independently while the main
+        # application is minimized. Explicitly synchronize the controller's
+        # children and stop timers that could act on a hidden window.
+        if self._mouse_tracking_active:
+            self._cursor_poll_timer.stop()
+            self._hide_controls_timer.stop()
+            if self._controls_animation:
+                self._controls_animation.stop()
+            if self._controls_overlay:
+                self._controls_overlay.hide()
+            logger.debug("Fullscreen controller hidden; controls overlay hidden with owner")
+        super().hideEvent(event)
 
     def _on_screen_changed(self, _screen):
         self._position_controls_overlay()
@@ -1000,6 +1029,9 @@ class FullscreenWindow(QWidget):
         )
         self._controls_animation.setEndValue(1.0)
         self._controls_animation.start()
+        # Keep a single hide deadline after every reveal, including restore and
+        # mouse movement at the bottom edge.
+        self._hide_controls_timer.start(self.HIDE_DELAY_MS)
 
     def _hide_controls_if_idle(self):
         if not self._controls_overlay or not self._controls_overlay.isVisible():
@@ -4624,6 +4656,7 @@ class KraiMainWindow(QMainWindow):
         self._fullscreen_window = FullscreenWindow(
             self.exit_fullscreen,
             self.handle_media_key,
+            parent=self,
             transparent_overlay=True,
         )
         self._fullscreen_window.setWindowTitle("KRAI PLAYER — Видео")
