@@ -335,11 +335,28 @@ class VideoSurface(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._log_native_geometry("show")
         callback = self._native_handle_changed_callback
         if callable(callback):
             # The QStackedWidget page is exposed now; defer until Qt completes
             # this show-event dispatch before querying the native HWND.
             QTimer.singleShot(0, callback)
+
+    def hideEvent(self, event):
+        # Do not call winId() while hidden: that could create a native HWND
+        # solely for diagnostics. internalWinId() observes the existing one.
+        try:
+            parent = self.parentWidget()
+            hwnd = int(self.internalWinId() or 0)
+            logger.debug(
+                "VideoSurface hide: existing_hwnd=%s parent=%r visible=%s",
+                (hex(hwnd) if hwnd else None),
+                parent.objectName() if parent else None,
+                self.isVisible(),
+            )
+        except (RuntimeError, TypeError, ValueError):
+            logger.debug("VideoSurface hide diagnostic unavailable", exc_info=True)
+        super().hideEvent(event)
 
     def _log_native_geometry(self, event_name):
         try:
@@ -383,6 +400,17 @@ class VideoSurface(QWidget):
 
     def event(self, event):
         handled = super().event(event)
+        if event.type() == QEvent.Type.ParentChange:
+            try:
+                parent = self.parentWidget()
+                hwnd = int(self.internalWinId() or 0)
+                logger.info(
+                    "VideoSurface parent changed: parent=%r hwnd=%s",
+                    parent.objectName() if parent else None,
+                    (hex(hwnd) if hwnd else None),
+                )
+            except (RuntimeError, TypeError, ValueError):
+                logger.debug("VideoSurface parent-change diagnostic unavailable", exc_info=True)
         if event.type() == QEvent.Type.WinIdChange:
             if sys.platform == "win32":
                 try:
