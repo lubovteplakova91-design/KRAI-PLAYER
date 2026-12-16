@@ -333,6 +333,14 @@ class VideoSurface(QWidget):
         # intentionally retained for correct parent/child HWND composition.
         self.setAttribute(Qt.WA_NativeWindow, True)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        callback = self._native_handle_changed_callback
+        if callable(callback):
+            # The QStackedWidget page is exposed now; defer until Qt completes
+            # this show-event dispatch before querying the native HWND.
+            QTimer.singleShot(0, callback)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         try:
@@ -3053,12 +3061,15 @@ class KraiMainWindow(QMainWindow):
         if not expected_path:
             return generation
 
-        for delay_ms in (0, 120, 350, 750, 1300):
-            QTimer.singleShot(
-                delay_ms,
-                lambda token=generation, path=expected_path:
-                    self._reattach_video_output(token, path),
-            )
+        # The surface's showEvent and WinIdChange events cover native-handle
+        # creation/recreation. A single queued bind runs after Qt completes the
+        # current page/layout event; repeated guessed delays only race stale
+        # intermediate geometry and are not a synchronization mechanism.
+        QTimer.singleShot(
+            0,
+            lambda token=generation, path=expected_path:
+                self._reattach_video_output(token, path),
+        )
         return generation
 
     def switch_page(self, key: str, restore_playback: bool = True):
