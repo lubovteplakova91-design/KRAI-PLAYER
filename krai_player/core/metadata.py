@@ -215,16 +215,27 @@ def _parse_asf_picture(payload: bytes) -> tuple[bytes, str]:
         return b"", ""
 
     offset = 5
-    mime_end = payload.find(b"\0", offset)
-    if mime_end < 0:
-        return b"", ""
-    mime = payload[offset:mime_end].decode("utf-8", errors="replace").strip()
-    offset = mime_end + 1
 
-    description_end = payload.find(b"\0", offset)
-    if description_end < 0:
+    def read_utf16le_zstring(position: int) -> tuple[str, int] | None:
+        end = position
+        # ASF WM/Picture stores both MIME type and description as
+        # null-terminated UTF-16LE strings, so terminators are two bytes.
+        while end + 1 < len(payload) and payload[end:end + 2] != b"\0\0":
+            end += 2
+        if end + 1 >= len(payload):
+            return None
+        value = payload[position:end].decode("utf-16-le", errors="replace")
+        return value, end + 2
+
+    mime_value = read_utf16le_zstring(offset)
+    if mime_value is None:
         return b"", ""
-    offset = description_end + 1
+    mime, offset = mime_value
+
+    description_value = read_utf16le_zstring(offset)
+    if description_value is None:
+        return b"", ""
+    _description, offset = description_value
 
     image = payload[offset:offset + image_length]
     if len(image) != image_length:
