@@ -61,6 +61,13 @@ class WindowsMasterVolume:
         self._endpoint.SetMasterVolumeLevelScalar(percent / 100.0, None)
         return percent
 
+    def get_muted(self):
+        return bool(self._endpoint.GetMute())
+
+    def set_muted(self, muted):
+        self._endpoint.SetMute(1 if muted else 0, None)
+        return bool(muted)
+
 
 def _native_media_volume_command(message):
     """Read Windows multimedia volume and playback keys from a native MSG."""
@@ -685,6 +692,20 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
             return False, 0
 
         message_id = int(msg.message)
+        if message_id == 0x0319:  # WM_APPCOMMAND: multimedia keyboard controls
+            app_command = (int(msg.lParam) >> 16) & 0x7FF
+            media_commands = {
+                11: self._owner.play_next,       # APPCOMMAND_MEDIA_NEXTTRACK
+                12: self._owner.play_previous,   # APPCOMMAND_MEDIA_PREVIOUSTRACK
+                13: self._owner.engine.stop,     # APPCOMMAND_MEDIA_STOP
+                14: self._owner.engine.toggle_play_pause,  # PLAY_PAUSE
+            }
+            callback = media_commands.get(app_command)
+            if callback is not None:
+                QTimer.singleShot(0, callback)
+                return True, 0
+            # Windows owns volume up/down/mute; the polling timer mirrors it.
+            return False, 0
         video_window = getattr(self._owner, "_fullscreen_window", None)
 
         # VLC can own the native HWND and consume mouse messages before the
@@ -2199,8 +2220,8 @@ class KraiMainWindow(QMainWindow):
         self._space_shortcut.setAutoRepeat(False)
         QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self.engine.seek_relative_ms(10000))
         QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.engine.seek_relative_ms(-10000))
-        QShortcut(QKeySequence(Qt.Key_Up), self, activated=lambda: self.handle_media_key(5))
-        QShortcut(QKeySequence(Qt.Key_Down), self, activated=lambda: self.handle_media_key(-5))
+        QShortcut(QKeySequence(Qt.Key_Up), self, activated=lambda: self.handle_media_key(2))
+        QShortcut(QKeySequence(Qt.Key_Down), self, activated=lambda: self.handle_media_key(-2))
         QShortcut(QKeySequence("Ctrl+Right"), self, activated=self.play_next)
         QShortcut(QKeySequence("Ctrl+Left"), self, activated=self.play_previous)
         QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=self.play_next)
@@ -2305,11 +2326,16 @@ class KraiMainWindow(QMainWindow):
             return
         try:
             value = self._windows_volume.get_percent()
+            muted = self._windows_volume.get_muted()
         except Exception:
             return
         if self.vol_slider.value() != value:
             self._set_volume_widgets(value)
             self.engine.set_volume(100)
+        if getattr(self, "_last_windows_mute", None) != muted:
+            self.engine.set_mute(muted)
+            self._sync_mute_buttons(muted)
+            self._last_windows_mute = muted
         previous = getattr(self, "_last_windows_volume", None)
         if previous is not None and value != previous:
             self._last_windows_volume = value
@@ -2326,11 +2352,23 @@ class KraiMainWindow(QMainWindow):
         if self._windows_volume is not None:
             try:
                 vol = self._windows_volume.get_percent()
+                muted = self._windows_volume.get_muted()
             except Exception:
-                vol = 100
+                self._windows_volume = None
+                self._volume_sync_timer.stop()
+                try:
+                    vol = int(self.db.get_setting("volume", "50"))
+                except (TypeError, ValueError):
+                    vol = 50
+                muted = self.db.get_setting("muted", "0") == "1"
+                self.engine.set_volume(max(0, min(100, vol)))
+            else:
+                self.engine.set_volume(100)
+                self._last_windows_volume = vol
+                self._last_windows_mute = muted
+                self.engine.set_mute(muted)
+            vol = max(0, min(100, int(vol)))
             self._set_volume_widgets(vol)
-            self.engine.set_volume(100)
-            self._last_windows_volume = vol
         else:
             try:
                 stored_volume = int(self.db.get_setting("volume", "50"))
@@ -3303,8 +3341,17 @@ class KraiMainWindow(QMainWindow):
 
     def toggle_mute(self):
         muted = not self.engine.is_muted()
+        if self._windows_volume is not None:
+            try:
+                self._windows_volume.set_muted(muted)
+                self._last_windows_mute = muted
+            except Exception:
+                self._windows_volume = None
+                if self._volume_sync_timer.isActive():
+                    self._volume_sync_timer.stop()
         self.engine.set_mute(muted)
         self._sync_mute_buttons(muted)
+        self.db.set_setting("muted", "1" if muted else "0")
 
     def toggle_shuffle(self):
         self.shuffle_enabled = not self.shuffle_enabled
