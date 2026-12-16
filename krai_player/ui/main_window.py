@@ -3887,7 +3887,10 @@ class KraiMainWindow(QMainWindow):
                 self._video_page_layout.indexOf(self.video_surface)
             ),
             "lists_stretch": self._video_page_layout.stretch(
-                self._video_page_layout.indexOf(self._video_lists_layout)
+                next(
+                    i for i in range(self._video_page_layout.count())
+                    if self._video_page_layout.itemAt(i).layout() is self._video_lists_layout
+                )
             ),
             "widgets": [],
         }
@@ -3918,7 +3921,13 @@ class KraiMainWindow(QMainWindow):
         # now-empty layout reserves a blank/grey band at the bottom of the
         # monitor. Give all available vertical space to VideoSurface instead.
         surface_index = self._video_page_layout.indexOf(self.video_surface)
-        lists_index = self._video_page_layout.indexOf(self._video_lists_layout)
+        lists_index = next(
+            (
+                i for i in range(self._video_page_layout.count())
+                if self._video_page_layout.itemAt(i).layout() is self._video_lists_layout
+            ),
+            -1,
+        )
         if surface_index >= 0:
             self._video_page_layout.setStretch(surface_index, 1)
         if lists_index >= 0:
@@ -4094,7 +4103,16 @@ class KraiMainWindow(QMainWindow):
         self._video_page_layout.setSpacing(saved.get("page_spacing", 6))
         surface_index = self._video_page_layout.indexOf(self.video_surface)
         lists_layout = getattr(self, "_video_lists_layout", None)
-        lists_index = self._video_page_layout.indexOf(lists_layout) if lists_layout is not None else -1
+        lists_index = (
+            next(
+                (
+                    i for i in range(self._video_page_layout.count())
+                    if self._video_page_layout.itemAt(i).layout() is lists_layout
+                ),
+                -1,
+            )
+            if lists_layout is not None else -1
+        )
         if surface_index >= 0:
             self._video_page_layout.setStretch(
                 surface_index, saved.get("surface_stretch", 3)
