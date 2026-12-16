@@ -24,9 +24,11 @@ jobs:
       - name: Download VLC runtime
         shell: pwsh
         run: |
-          $url = "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.zip"
+          $url = "https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.zip"
           Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\vlc.zip"
-          if ((Get-Item "$env:RUNNER_TEMP\vlc.zip").Length -lt 10000000) { throw "VLC archive unexpectedly small" }
+          if ((Get-Item "$env:RUNNER_TEMP\vlc.zip").Length -lt 70000000) { throw "VLC archive unexpectedly small" }
+          $actual = (Get-FileHash "$env:RUNNER_TEMP\vlc.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne "899044c126b2a3a46dc26ad9a268037417a57fdcdb423f7215b448ee668708f8") { throw "VLC SHA-256 mismatch: $actual" }
           Expand-Archive "$env:RUNNER_TEMP\vlc.zip" "$env:RUNNER_TEMP\vlc" -Force
           $root = Get-ChildItem "$env:RUNNER_TEMP\vlc" -Directory | Select-Object -First 1
           if (-not (Test-Path "$($root.FullName)\libvlc.dll")) { throw "libvlc.dll missing" }
