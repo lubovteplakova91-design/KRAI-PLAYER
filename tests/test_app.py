@@ -4,6 +4,8 @@ import main
 from krai_player.core.database import MediaDatabase
 from krai_player.core.engine import EQ_FREQUENCIES, EQ_PRESETS, KraiPlaybackEngine
 from krai_player.core.audio_visualizer import AudioSpectrumWorker
+from krai_player.core.online import ALLOWED_LICENSES, InternetArchiveSearchWorker
+from krai_player.core.engine import _is_remote_media_location
 from krai_player.core.metadata import AUDIO_EXTENSIONS, classify_file
 from krai_player.ui.main_window import KraiMainWindow, MiniPlayerWindow, WindowsMasterVolume
 from krai_player.ui.theme import PALETTE_OPTIONS
@@ -115,3 +117,16 @@ def test_windows_master_volume_wrapper_clamps_and_reads_endpoint_state():
 
 def test_ten_color_palettes_are_available():
     assert len(PALETTE_OPTIONS) == 10
+
+
+def test_online_provider_is_limited_to_reusable_licenses():
+    assert InternetArchiveSearchWorker.__name__ == "InternetArchiveSearchWorker"
+    assert any("creativecommons.org/licenses/by/" in license_url for license_url in ALLOWED_LICENSES)
+    assert any("publicdomain" in license_url for license_url in ALLOWED_LICENSES)
+
+
+def test_shared_engine_accepts_http_stream_locations():
+    assert _is_remote_media_location("https://archive.org/download/item/song.mp3")
+    assert _is_remote_media_location("http://example.org/stream")
+    assert not _is_remote_media_location("C:/Music/song.mp3")
+    assert not _is_remote_media_location("file:///C:/Music/song.mp3")
