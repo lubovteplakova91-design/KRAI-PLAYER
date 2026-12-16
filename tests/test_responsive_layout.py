@@ -1,5 +1,8 @@
 """Responsive Qt layout regression coverage for common Windows display modes."""
+import os
+
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
 
 from krai_player.ui.main_window import (
     KraiMainWindow,
@@ -49,3 +52,12 @@ def test_settings_page_is_scrollable_on_short_windows():
     source = __import__("inspect").getsource(KraiMainWindow._build_settings_page)
     assert "QScrollArea()" in source
     assert "page.setWidgetResizable(True)" in source
+
+
+def test_qt_uses_requested_windows_dpi_scale_factor():
+    app = QApplication.instance() or QApplication([])
+    screen = app.primaryScreen()
+    if screen is None:
+        return
+    expected = float(os.environ.get("QT_SCALE_FACTOR", "1.0"))
+    assert abs(float(screen.devicePixelRatio()) - expected) < 0.05
