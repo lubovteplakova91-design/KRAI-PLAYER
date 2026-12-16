@@ -426,3 +426,14 @@ The status column is the current candidate tracker status; baseline status is pr
 - Новый `tests/test_playlist_playing_indicator.py` (либо эквивалентный отдельный тестовый модуль): реализовать `TST-PL-001..008`.
 
 **Критерий приёмки:** все восемь тестов проходят; ручная проверка Next, Previous, одиночного выделения мышью, запуска выбранной композиции, natural end и pause/resume подтверждает совпадение индикатора с фактически активным треком LibVLC. До этого дефект остаётся открытым и не может быть отмечен DONE/VERIFIED.
+
+
+## Repair-cycle update — fullscreen empty-layout allocation (2026-12-17)
+
+**Production change:** `krai_player/ui/main_window.py`. The Video page places the native `VideoSurface` above a nested `lists_row` layout with stretch factor 2. Fullscreen hides the library and queue widgets but does not remove that nested layout. The empty layout therefore retains a vertical stretch allocation and can leave a blank/grey band below the video. The fullscreen transition now sets the nested row stretch to zero and gives the available vertical allocation to `VideoSurface`; the original stretch factors are saved and restored on exit. The same original native `VideoSurface`/HWND is retained; no second LibVLC output window is created.
+
+**Regression test:** `tests/test_video_output_lifecycle.py::test_fullscreen_collapses_hidden_list_row_stretch_and_restores_it`. It invokes the production layout helper and verifies the empty list row is collapsed and the original windowed stretch factors are restored.
+
+**Evidence boundary:** this is a source-level root cause and production layout correction, not yet a real Windows 11 playback acceptance. The regression test has not yet been confirmed green on the final candidate commit; the first CI run triggered while successive commits were being pushed was cancelled. No claim is made that the physical grey-band symptom or overlay/HWND z-order is fully resolved until a final Windows run and visible-frame test are recorded.
+
+**Current 286-criterion accounting:** unchanged from the candidate snapshot above (DONE 0, PARTIAL 225, BROKEN 5, MISSING 39, UNVERIFIED 17). This repair cycle does not mark any of the 286 criteria verified.
