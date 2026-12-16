@@ -434,13 +434,15 @@ class FullscreenWindow(QWidget):
                 font-weight: 700;
             }
         """)
-        self._now_playing_overlay.setFixedSize(520, 30)
+        self._now_playing_overlay.setFixedWidth(520)
+        self._now_playing_overlay.setMinimumHeight(30)
         layout = QVBoxLayout(self._now_playing_overlay)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self._now_playing_title = QLabel("Трек не выбран")
         self._now_playing_title.setObjectName("VisualizerNowPlayingTitle")
         self._now_playing_title.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._now_playing_title.setWordWrap(True)
         self._now_playing_title.setTextInteractionFlags(Qt.NoTextInteraction)
         layout.addWidget(self._now_playing_title)
         self._position_now_playing_overlay()
@@ -458,6 +460,9 @@ class FullscreenWindow(QWidget):
             return
         # Small title-only label in the top-right corner; no artist or panel.
         right_margin = 32
+        available_width = max(180, self.width() - right_margin - 18)
+        self._now_playing_overlay.setFixedWidth(min(520, available_width))
+        self._now_playing_overlay.adjustSize()
         x = max(18, self.width() - self._now_playing_overlay.width() - right_margin)
         y = 24
         self._now_playing_overlay.move(x, y)
