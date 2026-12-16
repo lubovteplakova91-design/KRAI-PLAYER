@@ -81,3 +81,14 @@ No accepted Windows 11 x64 KRAI PLAYER release or offline installer is recorded 
 - automated test results;
 - real Windows 11 acceptance results;
 - known limitations and rollback reference.
+
+
+## 2026-12-16 — Package and CI foundation (implementation-foundation)
+
+- Created branch `implementation-foundation` from `audit-documentation`; default/original branch `KRAI-PLAYER` remains untouched.
+- Added canonical package files under `krai_player/core/` and `krai_player/ui/`, plus package initializers. The code is copied from the baseline root-level modules; this is a structural repair, not a feature-completion claim.
+- Replaced placeholder test that referenced nonexistent `main.KraiPlayer` with import test for the actual `KraiMainWindow`, plus audio/video/unknown extension classification checks.
+- Updated Windows CI to install pytest explicitly, run `compileall`, and invoke `python -m pytest -q`.
+- CI run 49823577534 was created and was still queued at the time of this entry. No test pass is claimed yet.
+- No Windows 11 GUI, audio endpoint, LibVLC playback, visualizer, or native video HWND acceptance has been performed.
+- No requirement is marked DONE by this change.
