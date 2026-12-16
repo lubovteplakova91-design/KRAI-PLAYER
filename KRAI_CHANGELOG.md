@@ -1,0 +1,82 @@
+# KRAI CHANGELOG
+
+All entries distinguish source edits, documentation edits, automated tests and target-device tests. A commit existing in GitHub does not imply the feature was accepted.
+
+## 2026-12-16 — Initial source audit
+
+### Audited baseline
+- Repository: lubovteplakova91-design/KRAI-PLAYER
+- Default branch: KRAI-PLAYER
+- Baseline commit: 210bdb5230d41a14aa0f49fd4738a2e7c1b3d8e5
+- Baseline commit message: Add files via upload
+- No ZIP file was found in the repository tree. The audit uses the extracted/root-level source files uploaded to GitHub.
+- The baseline branch was not modified by the audit documentation work.
+
+### Confirmed blockers and gaps
+- Main entrypoint imports krai_player.core/ui package paths, but that package tree is absent from the baseline tree.
+- Root-level main_window.py uses package-relative imports that assume package nesting.
+- Baseline test asks for main.KraiPlayer; main.py does not expose that symbol.
+- requirements.txt omits pytest, and baseline Windows Actions run 49809011166 failed because pytest was not recognized. Build and artifact steps were skipped.
+- build_windows.ps1 points Inno Setup to installer/KRAI_Setup.iss, but the baseline contains KRAI_Setup.iss only at repository root.
+- Seven EQ presets found instead of thirteen.
+- Keyboard shortcut source contains Space, arrows, Ctrl+Left/Right, PageUp/PageDown, M, F and Esc; N/P/Ctrl+M/Ctrl+O were not found in the main shortcut set.
+- Startup volume fallback is 80%; keyboard Up/Down path uses 5% increments.
+- Online music adapters/tab were not found in the baseline branch.
+- Fullscreen visualizer passes both title and subtitle/artist to its now-playing overlay.
+- WASAPI worker continues reading loopback blocks while inactive/paused and only decays the signal; the requested recorder stop lifecycle is not present.
+- Delayed video-output rebind callbacks are created with QTimer.singleShot and are not tracked/cancelled as a group.
+- Video runtime frame visibility, actual HWND validity, audio quality and physical Windows 11 behavior remain unverified.
+
+## Previous experimental work — repair-audio-core (NOT ACCEPTED)
+
+Before this complete source audit, an experimental branch named repair-audio-core had already received a series of code changes. These are recorded so they are not confused with the original baseline or treated as approved work.
+
+Work observed in that branch includes:
+- Repackaging root modules into a krai_player/core and krai_player/ui package tree.
+- Added six EQ preset definitions to reach thirteen, and edits toward preamp/user presets.
+- Changed volume default to 50% and edited Windows mute/keyboard behavior.
+- Added editable hotkey settings and additional native key routing.
+- Added elapsed/remaining time toggle.
+- Reworked Mini Player toward a separate controller window.
+- Added additional visualizer renderers.
+- Modified WASAPI worker pause lifecycle.
+- Added an Internet Archive online search/streaming draft on the shared LibVLC path.
+- Modified Windows CI/build scripts and added a smoke-test mode.
+- Added preliminary implementation-status documentation.
+
+**Acceptance status:** none of these edits is accepted by this master audit. They require a diff review against baseline, targeted regression tests and Windows 11 runtime tests. The experimental branch is not merged into KRAI-PLAYER.
+
+### Experimental build evidence
+- Workflow run 49820467330 on experimental commit 31a4aaa reported 14 tests passed, then failed in the offline builder at VLC archive SHA-256 verification. It did not produce an accepted installer.
+- Workflow run 49820952580 was cancelled during setup; no test/build outcome can be inferred.
+- Latest observed repair-audio-core head at this audit snapshot: f507166d5f17d068becbb42bc51b1aee24ad7315.
+- These results are not evidence that the baseline application works or that a user-ready EXE exists.
+
+## Separate bootstrap experiment — exe-bootstrap (NOT ACCEPTED)
+
+- Branch: exe-bootstrap
+- Latest observed head: 6895d1acaafee50ca80cde7fc90e5c9a3cc36c95
+- This is a separate small bootstrap/MVP implementation, not a verified restoration of the original KRAI PLAYER.
+- Do not merge it into the original project without a separate code and feature review.
+
+## 2026-12-16 — Audit documentation branch
+
+Documentation-only branch created from the original baseline:
+- Branch: audit-documentation
+- Base: KRAI-PLAYER @ 210bdb5230d41a14aa0f49fd4738a2e7c1b3d8e5
+- KRAI_MASTER_SPECIFICATION.md — commit e644356808ec8d6fd05a1ce31a38d1e699849a98
+- KRAI_DEVELOPMENT_TRACKER.md — commit ac91d19b3f772eaaf33a84e1ddf10bcee7587ca0
+- KRAI_TEST_PLAN.md — commit 91af9c5b613ef6bcad14226797eec255aba1aaf6
+- KRAI_ARCHITECTURE.md — commit 4dad8f08143c0bd8d4e02cb351490b72cd652783
+
+This branch is intended to receive the remaining KRAI_CHANGELOG.md and subsequent documentation-only corrections. No application source files were edited in this documentation branch.
+
+## Release record
+
+No accepted Windows 11 x64 KRAI PLAYER release or offline installer is recorded by this changelog. The next release entry must include:
+- source commit SHA;
+- workflow run ID and final conclusion;
+- installer and artifact SHA-256;
+- automated test results;
+- real Windows 11 acceptance results;
+- known limitations and rollback reference.
