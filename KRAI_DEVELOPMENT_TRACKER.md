@@ -416,3 +416,16 @@ GitHub API вернул 0 pull requests для репозитория в тек�
 - Artifact SHA-256: `579fa4771ece600a0a79a0ad5b1ad5c40cd9c440a50f588271fd3e284d0f6d2a`.
 - Artifact is from commit `34d4e6e68ddb839a032c281a23501ac4f3a85a60`, before the subsequent volume-default/keyboard-step changes and before switching CI to the full offline installer script.
 - This is not an accepted release: no bundled VLC runtime was verified, no EXE startup smoke test was run, no installer was created, and no Windows 11 manual/hardware acceptance was performed.
+
+
+### Feature implementation in progress — audio foundation
+
+- First-run default volume centralized as `DEFAULT_VOLUME = 50`; database default, engine fallback, normal/fullscreen labels and volume OSD use the same constant. Existing user-saved values are not overwritten.
+- Keyboard Up/Down step centralized as `KEYBOARD_VOLUME_STEP = 2` and applied to both Qt shortcuts and the native WM_KEYDOWN path.
+- Added the exact thirteen required EQ preset names from AUD-060, each with ten band values and bounded preamp.
+- Added a visible Preamp slider (-20.0 to +20.0 dB in 0.1 dB steps), label, and persistence.
+- Added save/select/delete flow for user-defined EQ presets, stored in the existing settings table as JSON. Built-in preset names and the selector label `Custom` are reserved.
+- Added tests for the thirteen preset names/shape/ranges and first-run defaults. These latest changes await the current Windows CI runs; the DSP effect on actual audio remains UNVERIFIED until listening tests.
+- Root-level modules are now compatibility re-export wrappers to the canonical `krai_player` package; tests assert the legacy imports resolve to the canonical classes.
+- Added `--smoke-test` to the application entrypoint and wired the full build script to run the frozen EXE with Qt offscreen before creating the installer. This tests Qt/LibVLC startup only, not sound output or video frames.
+- The full offline installer workflow is in progress; no installer result is claimed yet.
