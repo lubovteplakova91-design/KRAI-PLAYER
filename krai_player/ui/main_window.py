@@ -3945,9 +3945,12 @@ class KraiMainWindow(QMainWindow):
         self.cur_time_lbl.setText(format_track_position(0, initial_duration, self._show_remaining_time))
         is_video = info.get("media_type") == "video"
         if is_video and getattr(self, "_current_page_key", "") == "video":
-            # media_loaded is emitted only after VLC has received the new media.
-            # Binding only during tab-switch can run too early, while the
-            # previous audio item is still attached to the player.
+            # load_and_play reapplies the current HWND after set_media() and
+            # before play(). Once the new item is live, also audit the fullscreen
+            # layout: video dimensions can change between episodes even though
+            # the native VideoSurface HWND remains the same.
+            if getattr(self, "_is_fullscreen", False):
+                self._queue_fullscreen_video_geometry_sync()
             self._schedule_video_output_rebind()
         if getattr(self, "video_seek_slider", None):
             self.video_seek_slider.blockSignals(True)
