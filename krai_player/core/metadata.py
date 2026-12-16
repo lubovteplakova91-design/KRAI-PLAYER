@@ -194,13 +194,13 @@ def _extract_embedded_art(mf, file_path: str) -> str:
                 offset = 5
                 for _ in range(2):
                     end = offset
-                    while end + 1 < len(raw) and raw[end:end + 2] != b"\\x00\\x00":
+                    while end + 1 < len(raw) and raw[end:end + 2] != b"\x00\x00":
                         end += 2
                     offset = min(len(raw), end + 2)
                 candidate = raw[offset:offset + data_length]
                 if candidate:
                     art_bytes = candidate
-                    if candidate.startswith(b"\\x89PNG"):
+                    if candidate.startswith(b"\x89PNG"):
                         ext = ".png"
                     break
         except Exception:
