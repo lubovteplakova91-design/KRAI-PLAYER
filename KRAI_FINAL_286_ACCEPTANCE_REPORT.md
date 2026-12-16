@@ -468,3 +468,31 @@ The status column is the current candidate tracker status; baseline status is pr
 The Windows workflow repeatedly cancelled earlier attempts while these sequential commits were being pushed. A final run on the settled candidate commit is required; no tests from these new modules are claimed as passing yet. Real Windows 11 playback, LibVLC visible-frame coverage, HWND z-order/overlay behaviour, physical endpoint mute/device switching and live online audio playback remain unverified. No installer built from this candidate is yet available.
 
 The 286-criterion totals remain unchanged until the final candidate regression and evidence review: DONE 0, PARTIAL 225, BROKEN 5, MISSING 39, UNVERIFIED 17.
+
+
+## Repair-cycle update — online playback evidence and matrix accounting (2026-12-17)
+
+### Online sources: implementation versus live acceptance
+
+The repository contains provider adapters and a remote-URL path in `KraiPlaybackEngine.load_and_play()` (`media_new_location` for HTTP(S)). This is implementation evidence only. In this execution environment the provider API endpoints were not accessible for live JSON retrieval, no provider credentials were available to this session, and no LibVLC audio output device was available. Therefore **zero of the four providers is currently confirmed as live-searching and audibly playing a track**.
+
+| Provider | Real request implemented | Stream resolution | Live result / LibVLC playback |
+|---|---|---|---|
+| Audius | `GET https://api.audius.co/v1/tracks/search?query=...&limit=...`; optional `x-api-key` | `/v1/tracks/{id}/stream` | Not run here; no returned track or audible playback evidence |
+| Internet Archive | `advancedsearch.php` followed by `metadata/{identifier}`; allowlisted CC/Public Domain metadata and public MP3 only | HTTPS `archive.org/download/{identifier}/{filename}` | Not run here; no returned item or audible playback evidence |
+| Jamendo | `GET https://api.jamendo.com/v3.0/tracks/` | Provider `audio` URL | Blocked until `KRAI_JAMENDO_CLIENT_ID` is configured; no live result/playback |
+| SoundCloud | OAuth client-credentials token, then `GET /tracks` | Follow `/tracks/{id}/stream` redirect | Blocked until `KRAI_SOUNDCLOUD_CLIENT_ID` and `KRAI_SOUNDCLOUD_CLIENT_SECRET` are configured; no live result/playback |
+
+No adapter is being described as a working streaming service until a real search response, track metadata, resolved stream URL, LibVLC state transition and audible output are captured for that provider.
+
+### Matrix accounting
+
+The master report contains **286 unique criterion rows with 286 unique IDs** (confirmed by counting the table rows in the current report). Current summary statuses remain: PARTIAL 225, BROKEN 5, MISSING 39, UNVERIFIED 17, DONE 0. For reporting purposes, 269 criteria have a preliminary source/status assessment (PARTIAL + BROKEN + MISSING); 17 remain explicitly unverified. **Fully acceptance-verified: 0/286.** This does not mean 269 end-to-end tests passed: the row-level evidence column includes pending tests and static implementation references, and physical Windows acceptance remains outstanding.
+
+### Latest code/test commits in this cycle
+
+- Online search refresh keeps the playing-stream marker: production `16d8f658dea8d7d80bf2728a68389c1db0fd7821`.
+- Regression for online search refresh marker: `9df3f6b5417a732614c669dba848b7db7fa4051f`.
+- Final fullscreen HWND parent assertion: `4163771824c726b5bf32e0d8d5c86a320ec353eb`.
+
+The latest available Windows workflow run was still queued/in progress while this report was prepared. Do not treat it as a pass until the run finishes and the test, build, install/launch/uninstall and artifact-upload steps all report success. The previous successful installer artifact is from the earlier `758e88952c924e8c1426485789f35d780f6a38a9` candidate and does **not** contain the production fullscreen layout, playlist-marker or Windows mute changes recorded above.
