@@ -59,8 +59,9 @@ def _forward_to_running_instance(paths: list[str]) -> bool:
 
 def main():
     args = list(sys.argv[1:])
-    force_new_instance = "--new-instance" in args
-    args = [arg for arg in args if arg != "--new-instance"]
+    smoke_test = "--smoke-test" in args
+    force_new_instance = "--new-instance" in args or smoke_test
+    args = [arg for arg in args if arg not in ("--new-instance", "--smoke-test")]
     initial_files = [arg for arg in args if os.path.exists(arg)]
     if not force_new_instance and _forward_to_running_instance(initial_files):
         return
@@ -70,19 +71,30 @@ def main():
         os.environ["QT_SCALE_FACTOR"] = scale
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-    app = QApplication(sys.argv)
+    app = QApplication([sys.argv[0]] if smoke_test else sys.argv)
     app.setApplicationName("KRAI PLAYER")
     app.setOrganizationName("KRAI")
 
     logo_path = _resolve_logo_path()
-    splash = KraiSplashScreen(logo_path)
-    splash.show()
-    app.processEvents()
+    splash = None
+    if not smoke_test:
+        splash = KraiSplashScreen(logo_path)
+        splash.show()
+        app.processEvents()
 
     # Import the heavy UI/media stack only after the splash is visible.
     from krai_player.ui.main_window import KraiMainWindow
 
     window = KraiMainWindow(logo_path=logo_path, initial_files=initial_files)
+
+    if smoke_test:
+        window.show()
+        app.processEvents()
+        engine = getattr(window, "engine", None)
+        engine_ready = engine is not None and getattr(engine, "player", None) is not None
+        window.close()
+        app.processEvents()
+        return 0 if engine_ready else 3
 
     instance_server = QLocalServer(app)
     if not force_new_instance:
@@ -107,4 +119,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
