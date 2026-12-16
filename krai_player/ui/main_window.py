@@ -3017,7 +3017,7 @@ class KraiMainWindow(QMainWindow):
         )
         return self._video_output_rebind_generation
 
-    def _reattach_video_output(self, generation=None, expected_path=None) -> bool:
+    def _reattach_video_output(self, generation=None, expected_path=None, force=False) -> bool:
         """Bind only the HWND belonging to the current page and media generation."""
         if (
             generation is not None
@@ -3054,7 +3054,7 @@ class KraiMainWindow(QMainWindow):
             win_id = int(surface.winId())
             if not win_id:
                 return False
-            bound = self.engine.set_video_output(win_id)
+            bound = self.engine.set_video_output(win_id, force=force)
             if bound is False:
                 return False
             surface.raise_()
@@ -3069,7 +3069,7 @@ class KraiMainWindow(QMainWindow):
         if self._is_fullscreen:
             self._queue_fullscreen_video_geometry_sync()
             return
-        self._schedule_video_output_rebind()
+        self._schedule_video_output_rebind(force=True)
 
     def _on_video_surface_geometry_changed(self):
         """Coalesce resize notifications and let Qt's layout remain sole geometry owner."""
@@ -3089,8 +3089,8 @@ class KraiMainWindow(QMainWindow):
             return
         self._bind_fullscreen_video_output()
 
-    def _schedule_video_output_rebind(self):
-        """Schedule retries tied to the media and page state that requested them."""
+    def _schedule_video_output_rebind(self, force=False):
+        """Schedule a current-HWND bind after Qt completes the surface lifecycle."""
         generation = self._invalidate_video_output_rebind()
         if (
             getattr(self, "_current_page_key", "video") != "video"
@@ -3111,8 +3111,8 @@ class KraiMainWindow(QMainWindow):
         # intermediate geometry and are not a synchronization mechanism.
         QTimer.singleShot(
             0,
-            lambda token=generation, path=expected_path:
-                self._reattach_video_output(token, path),
+            lambda token=generation, path=expected_path, rebind=bool(force):
+                self._reattach_video_output(token, path, force=rebind),
         )
         return generation
 
