@@ -228,7 +228,10 @@ class AudiusProvider:
 
     def search(self, query: str, limit: int = 20) -> list[OnlineTrack]:
         params = {"query": str(query or "").strip(), "limit": max(1, min(50, int(limit)))}
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        # Audius REST API authenticates application requests with x-api-key.
+        # Public read-only search may omit the key; a configured key must not
+        # be sent as an OAuth Bearer token (that is a different auth flow).
+        headers = {"x-api-key": self.api_key} if self.api_key else {}
         data = _json_request(self.API_BASE + "/tracks/search?" + urlencode(params), headers=headers)
         tracks = data.get("data", []) if isinstance(data, dict) else []
         results = []
@@ -236,9 +239,15 @@ class AudiusProvider:
             license_code = str(item.get("license") or "").strip().lower().replace("_", "-").replace(" ", "-")
             license_map = {
                 "cc-by": "https://creativecommons.org/licenses/by/4.0/",
+                "cc-by-3.0": "https://creativecommons.org/licenses/by/3.0/",
+                "cc-by-4.0": "https://creativecommons.org/licenses/by/4.0/",
                 "cc-by-sa": "https://creativecommons.org/licenses/by-sa/4.0/",
+                "cc-by-sa-3.0": "https://creativecommons.org/licenses/by-sa/3.0/",
+                "cc-by-sa-4.0": "https://creativecommons.org/licenses/by-sa/4.0/",
                 "cc0": "https://creativecommons.org/publicdomain/zero/1.0/",
+                "cc0-1.0": "https://creativecommons.org/publicdomain/zero/1.0/",
                 "public-domain": "https://creativecommons.org/publicdomain/mark/1.0/",
+                "public-domain-mark": "https://creativecommons.org/publicdomain/mark/1.0/",
             }
             license_url = license_map.get(license_code)
             if not license_url or not item.get("is_streamable", False):
