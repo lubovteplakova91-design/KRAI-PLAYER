@@ -118,12 +118,18 @@ class InternetArchiveProvider:
             return []
         limit = max(1, min(50, int(limit)))
         escaped = query.replace('"', "\\\"")
-        search_query = f'mediatype:audio AND (title:"{escaped}" OR creator:"{escaped}")'
+        # Search title, artist/creator and album so album-name queries and
+        # partial user searches are not silently excluded by a title-only path.
+        search_query = (
+            f'mediatype:audio AND (title:"{escaped}" '
+            f'OR creator:"{escaped}" OR album:"{escaped}")'
+        )
         params = [
             ("q", search_query),
             ("fl[]", "identifier"),
             ("fl[]", "title"),
             ("fl[]", "creator"),
+            ("fl[]", "album"),
             ("fl[]", "licenseurl"),
             ("rows", str(limit)),
             ("page", "1"),
