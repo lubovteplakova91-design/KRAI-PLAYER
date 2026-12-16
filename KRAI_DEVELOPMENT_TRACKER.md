@@ -530,3 +530,19 @@ The detailed 286-ID matrix remains in this tracker. Existing snapshot counts are
 - The frozen baseline audit report records 286 IDs as VERIFIED 0, PARTIAL 222, NOT IMPLEMENTED 41, FAILED 6, NOT TESTED 17.
 - The current tracker matrix contains candidate-delta labels and legacy equivalents (PARTIAL 225, MISSING 39, BROKEN 5, UNVERIFIED 17). Do not combine those labels with the frozen baseline counts as though they were one snapshot; reconcile each changed ID in the final acceptance matrix.
 - The candidate source contains online provider adapters and video/HWND/fullscreen code, but source presence and mocked tests do not establish actual stream playback, real audio output, or visible video frames on physical Windows 11.
+
+
+---
+
+## Audit repair cycle — 2026-12-17
+
+- Working branch: `audit-repair-20261217`, created from `krai-release-20261216`; default and release branches remain unchanged.
+- Draft PR: [#5](https://github.com/lubovteplakova91-design/KRAI-PLAYER/pull/5); not merged.
+- Reviewed the Master Specification v2.0 and all 286 requirement rows. Original IDs and wording are retained in `KRAI_FINAL_286_ACCEPTANCE_REPORT.md`.
+- Candidate matrix status totals at this snapshot: PARTIAL 225, BROKEN 5, MISSING 39, UNVERIFIED 17, DONE 0.
+- Online fix: `krai_player/core/online_music.py` now sends configured Audius app credentials as `x-api-key` rather than an OAuth Bearer token and recognizes explicitly allowed versioned CC-BY/CC-BY-SA/CC0/Public Domain identifiers. Regression test updated in `tests/test_online_music.py`.
+- Video diagnostics: `krai_player/core/engine.py` logs LibVLC HWND bind attempts/results/failures. `krai_player/ui/main_window.py` logs main/video/LibVLC HWNDs, parent/page/surface geometry, monitor geometry, DPR, logical/physical DPI and vout state. Fullscreen surface geometry is assigned from the parent page client rect.
+- Regression test added in `tests/test_video_output_lifecycle.py` for full-parent client-area geometry. This is not a physical frame-rendering test.
+- Commits in this repair cycle: `40b74a5`, `c48109d`, `c326d8a`, `886baad`, `e1d9eb1`.
+- PR checks for the latest head were queued at snapshot time; no pass is claimed yet. Physical Windows 11 fullscreen, online live search/stream, audio endpoint and clean-device acceptance remain UNVERIFIED.
+- No changes were made to the original `KRAI-PLAYER` or `krai-release-20261216` branches. No force-push or history rewrite was used.
