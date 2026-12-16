@@ -138,23 +138,44 @@ class WindowsMasterVolume:
         return percent
 
 
+def _decode_native_media_command(message_code, wparam, lparam):
+    """Map Windows media-key MSG fields to player commands; leave volume to Windows."""
+    message_code = int(message_code)
+    wparam = int(wparam)
+    lparam = int(lparam)
+
+    if message_code == 0x0319:  # WM_APPCOMMAND
+        command = (lparam >> 16) & 0x07FF  # GET_APPCOMMAND_LPARAM / APPCOMMAND_MASK
+        return {
+            11: "next",       # APPCOMMAND_MEDIA_NEXTTRACK
+            12: "previous",   # APPCOMMAND_MEDIA_PREVIOUSTRACK
+            13: "stop",       # APPCOMMAND_MEDIA_STOP
+            14: "toggle",     # APPCOMMAND_MEDIA_PLAY_PAUSE
+        }.get(command)
+
+    if message_code == 0x0100:  # WM_KEYDOWN
+        # Bit 30 indicates that the key was already down; ignore repeats so
+        # holding a media key cannot skip an arbitrary number of tracks.
+        if lparam & (1 << 30):
+            return None
+        return {
+            0xB0: "next",       # VK_MEDIA_NEXT_TRACK
+            0xB1: "previous",   # VK_MEDIA_PREV_TRACK
+            0xB2: "stop",       # VK_MEDIA_STOP
+            0xB3: "toggle",     # VK_MEDIA_PLAY_PAUSE
+        }.get(wparam)
+
+    # Windows owns its volume/mute commands. WindowsMasterVolume polls the
+    # actual endpoint and mirrors it into the KRAI controls and LibVLC.
+    return None
+
+
 def _native_media_volume_command(message):
-    """Read Windows multimedia volume and playback keys from a native MSG."""
+    """Read Windows multimedia media keys from a native MSG."""
     msg = _read_native_message(message)
     if msg is None:
         return None
-    if int(msg.message) == 0x0319:  # WM_APPCOMMAND
-        # Let Windows handle volume/mute keys itself. The UI mirrors the
-        # actual endpoint level through WindowsMasterVolume polling.
-        return None
-    if int(msg.message) == 0x0100:  # WM_KEYDOWN
-        key = int(msg.wParam)
-        if key == 0x20 and not (int(msg.lParam) & (1 << 30)):
-            return "toggle"
-        # Hardware volume keys are handled by Windows so its configured
-        # master-volume increment (normally 2%) remains authoritative.
-        return None
-    return None
+    return _decode_native_media_command(msg.message, msg.wParam, msg.lParam)
 
 
 def _wheel_notches(delta):
@@ -3734,6 +3755,15 @@ class KraiMainWindow(QMainWindow):
     def handle_media_key(self, command):
         if command == "toggle":
             self.engine.toggle_play_pause()
+            return None
+        if command == "next":
+            self.play_next()
+            return None
+        if command == "previous":
+            self.play_previous()
+            return None
+        if command == "stop":
+            self.engine.stop()
             return None
         if command == "mute":
             self.toggle_mute()
