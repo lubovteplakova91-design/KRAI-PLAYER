@@ -1750,7 +1750,7 @@ class KraiMainWindow(QMainWindow):
             )
             display_name = (
                 f"{provider_name} · нужны credentials"
-                if missing_credentials else f"{provider_name} · доступен"
+                if missing_credentials else f"{provider_name} · ключ настроен"
             )
             self.online_provider_combo.addItem(display_name, provider_name)
         self.online_provider_combo.setMinimumWidth(170)
@@ -4765,10 +4765,15 @@ class KraiMainWindow(QMainWindow):
             pixmap = QPixmap()
             if not pixmap.loadFromData(payload):
                 return
+            if item.listWidget() is not self.online_results_list:
+                return
             icon_pixmap = pixmap.scaled(
                 56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation
             )
             item.setIcon(QIcon(icon_pixmap))
+        except RuntimeError:
+            # The user may have started a new search and cleared this row.
+            logger.debug("Discarding artwork for a result row that no longer exists")
         finally:
             reply.deleteLater()
 
