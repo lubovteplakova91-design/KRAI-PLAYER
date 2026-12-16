@@ -6,8 +6,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 import json
 from PySide6.QtWidgets import QApplication
-from krai_player.core.database import get_app_data_dir
-from krai_player.ui.widgets import KraiSplashScreen
+from database import get_app_data_dir
+from widgets import KraiSplashScreen
 
 
 def _read_saved_scale() -> str:
@@ -80,7 +80,7 @@ def main():
     app.processEvents()
 
     # Import the heavy UI/media stack only after the splash is visible.
-    from krai_player.ui.main_window import KraiMainWindow
+    from main_window import KraiMainWindow
 
     window = KraiMainWindow(logo_path=logo_path, initial_files=initial_files)
 
