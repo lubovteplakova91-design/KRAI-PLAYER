@@ -103,11 +103,11 @@ def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
     monkeypatch.setattr(online, "_resolve_redirect_url", fake_resolve)
     results = provider.search("test")
     assert len(results) == 1
-    assert results[0].track_id == "1"
+    assert results[0].track_id == "soundcloud:tracks:1"
     assert results[0].duration_ms == 90_000
     assert results[0].stream_url == "https://stream.example/audio"
     assert resolved == [(
-        "https://api.soundcloud.com/tracks/1/stream",
+        "https://api.soundcloud.com/tracks/soundcloud:tracks:1/stream",
         {"Authorization": "OAuth token", "Accept": "application/json; charset=utf-8"},
     )]
 
