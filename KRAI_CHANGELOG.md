@@ -92,3 +92,13 @@ No accepted Windows 11 x64 KRAI PLAYER release or offline installer is recorded 
 - CI run 49823577534 was created and was still queued at the time of this entry. No test pass is claimed yet.
 - No Windows 11 GUI, audio endpoint, LibVLC playback, visualizer, or native video HWND acceptance has been performed.
 - No requirement is marked DONE by this change.
+
+
+## CI milestone — package build artifact (not a release)
+
+- Workflow run: 49823577534 on commit `34d4e6e68ddb839a032c281a23501ac4f3a85a60`.
+- Result: SUCCESS. `compileall` passed, `pytest` reported 3 passed in 0.49s, and PyInstaller completed.
+- Artifact: `KRAI-PLAYER-windows-x64`, 51,550,655 bytes.
+- Artifact SHA-256: `579fa4771ece600a0a79a0ad5b1ad5c40cd9c440a50f588271fd3e284d0f6d2a`.
+- Limitation: this earlier workflow run used the simple PyInstaller step. It did not prove bundled VLC, RTSS export, offline installation, app startup, audible playback, or video output. Do not distribute as a release.
+- The workflow has since been changed to run `build_windows.ps1` and upload `release/KRAI_Setup.exe`. The updated workflow is being checked in the draft PR; its result is pending.
