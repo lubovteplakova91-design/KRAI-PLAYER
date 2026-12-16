@@ -686,3 +686,48 @@ def test_load_and_play_reapplies_current_hwnd_after_video_media_replacement(
     assert engine.video_widget_id == 4242
 
     engine.release()
+
+
+def test_twenty_video_episode_replacements_reapply_same_hwnd_in_media_order(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    player = FakeVideoPlayer()
+    engine = make_engine(monkeypatch, player)
+    engine.video_widget_id = 4242
+    engine.instance = SimpleNamespace(media_new=lambda path: path)
+    engine._apply_equalizer = lambda: None
+    engine._autodetect_external_subtitle = lambda _path: None
+    monkeypatch.setattr(
+        "krai_player.core.engine.QTimer.singleShot",
+        lambda *_args: None,
+    )
+
+    episode_paths = []
+    for index in range(1, 6):
+        path = tmp_path / f"S01E{index:02d}.mp4"
+        path.write_bytes(b"test media placeholder")
+        episode_paths.append(str(path))
+
+    # Mix forward, backward, and automatic-style repeated handoffs. Each
+    # replacement must bind the persistent VideoSurface HWND after set_media
+    # and before play, even though its numeric value never changes.
+    sequence = (
+        episode_paths
+        + list(reversed(episode_paths[:-1]))
+        + episode_paths[1:]
+        + [episode_paths[0]]
+    )
+    for path in sequence:
+        player.calls.clear()
+        engine.load_and_play(path, {"media_type": "video", "title": path})
+        assert player.calls == [
+            ("media", path),
+            ("hwnd", 4242),
+            ("play",),
+        ], f"video output not rebound for {path}"
+        assert engine.video_widget_id == 4242
+
+    assert len(sequence) >= 20
+    engine.release()
