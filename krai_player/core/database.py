@@ -94,7 +94,7 @@ class MediaDatabase:
 
     def _seed_defaults(self):
         defaults = {
-            "volume": "80",
+            "volume": "50",
             "muted": "0",
             "playback_rate": "1.0",
             "shuffle": "0",
