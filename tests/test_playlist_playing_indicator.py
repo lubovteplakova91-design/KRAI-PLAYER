@@ -89,6 +89,9 @@ def test_online_search_refresh_restores_marker_for_already_playing_stream():
         online_status_lbl=status,
         engine=SimpleNamespace(current_path=track_data["stream_url"]),
     )
+    owner._sync_online_list_current_track = (
+        lambda: KraiMainWindow._sync_online_list_current_track(owner)
+    )
     KraiMainWindow._on_online_results_ready(owner, [FakeTrack()], [])
 
     assert results.count() == 1
