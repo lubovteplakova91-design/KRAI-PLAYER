@@ -382,7 +382,7 @@ class FullscreenWindow(QWidget):
         header = QHBoxLayout()
         self._volume_osd_title = QLabel("ГРОМКОСТЬ")
         self._volume_osd_title.setObjectName("VolumeOSDTitle")
-        self._volume_osd_value = QLabel("80%")
+        self._volume_osd_value = QLabel("50%")
         self._volume_osd_value.setObjectName("VolumeOSDValue")
         header.addWidget(self._volume_osd_title)
         header.addStretch()
@@ -390,7 +390,7 @@ class FullscreenWindow(QWidget):
         layout.addLayout(header)
         self._volume_osd_bar = QProgressBar()
         self._volume_osd_bar.setRange(0, 100)
-        self._volume_osd_bar.setValue(80)
+        self._volume_osd_bar.setValue(50)
         self._volume_osd_bar.setTextVisible(False)
         layout.addWidget(self._volume_osd_bar)
         self._volume_bar_animation = QPropertyAnimation(
@@ -1713,7 +1713,7 @@ class KraiMainWindow(QMainWindow):
         self.vol_slider.valueChanged.connect(self.on_volume_changed)
         vol.addWidget(self.vol_slider)
 
-        self.vol_lbl = QLabel("80%")
+        self.vol_lbl = QLabel("50%")
         vol.addWidget(self.vol_lbl)
 
         self.mini_mode_btn = PremiumIconButton("mini")
@@ -2206,6 +2206,10 @@ class KraiMainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=self.play_next)
         QShortcut(QKeySequence(Qt.Key_PageUp), self, activated=self.play_previous)
         QShortcut(QKeySequence("M"), self, activated=self.toggle_mute)
+        QShortcut(QKeySequence("N"), self, activated=self.play_next)
+        QShortcut(QKeySequence("P"), self, activated=self.play_previous)
+        QShortcut(QKeySequence("Ctrl+M"), self, activated=self.toggle_mini_mode)
+        QShortcut(QKeySequence("Ctrl+O"), self, activated=self.dialog_open_files)
         QShortcut(QKeySequence("F"), self, activated=self.toggle_fullscreen)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.exit_fullscreen)
 
@@ -2329,9 +2333,9 @@ class KraiMainWindow(QMainWindow):
             self._last_windows_volume = vol
         else:
             try:
-                stored_volume = int(self.db.get_setting("volume", "80"))
+                stored_volume = int(self.db.get_setting("volume", "50"))
             except (TypeError, ValueError):
-                stored_volume = 80
+                stored_volume = 50
             vol = max(0, min(100, stored_volume))
             self._set_volume_widgets(vol)
             self.engine.set_volume(vol)
