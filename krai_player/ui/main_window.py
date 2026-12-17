@@ -1407,6 +1407,7 @@ class KraiMainWindow(QMainWindow):
             self.custom_music_genres = []
         self.radio_stations: list[dict] = []
         self.current_radio_station: dict | None = None
+        self._radio_play_generation = 0
         self.online_provider_enabled = {}
         for provider_name, provider in self.online_providers.items():
             default_enabled = not (
@@ -5226,28 +5227,78 @@ class KraiMainWindow(QMainWindow):
                 self.db.mark_online_played(info)
             except Exception:
                 logger.exception("Could not persist online playback history")
+        # A media_loaded signal means LibVLC accepted the item, not that an
+        # internet radio stream has reached Playing. Confirm the native player
+        # state before persisting history or incrementing the directory counter.
+        self._radio_play_generation = getattr(self, "_radio_play_generation", 0) + 1
         if info.get("provider") == "Radio Browser":
             station = dict(self.current_radio_station or info)
-            try:
-                self.radio_library.record_playback(station)
-                self._refresh_radio_library_lists()
-            except Exception:
-                logger.exception("Could not persist Radio Browser history")
-            station_uuid = str(station.get("station_uuid") or info.get("station_uuid") or "")
-            if station_uuid:
-                worker = RadioClickWorker(self.radio_provider, station_uuid, parent=self)
-                worker.completed.connect(self._on_radio_click_completed)
-                worker.finished.connect(
-                    lambda current=worker: self._cleanup_radio_click_worker(current)
-                )
-                self.radio_click_workers.add(worker)
-                worker.start()
+            generation = self._radio_play_generation
+            QTimer.singleShot(
+                700,
+                lambda current=station, token=generation:
+                    self._confirm_radio_station_started(current, token, 0),
+            )
         self._crossfade_starting = False
         if getattr(self, "fullscreen_title_lbl", None):
             self.fullscreen_title_lbl.setText(info.get("title", "KRAI PLAYER"))
         visualizer_window = getattr(self, "_visualizer_fullscreen_window", None)
         if visualizer_window and visualizer_window.isVisible():
             visualizer_window.set_now_playing(info.get("title", "Без названия"))
+
+    def _confirm_radio_station_started(
+        self, station: dict, generation: int, attempt: int = 0
+    ):
+        if self._shutdown_requested or generation != self._radio_play_generation:
+            return
+        station_uuid = str(station.get("station_uuid") or "")
+        current_info = getattr(self.engine, "current_media_info", {}) or {}
+        if (
+            current_info.get("provider") != "Radio Browser"
+            or str(current_info.get("station_uuid") or current_info.get("track_id") or "")
+            != station_uuid
+        ):
+            return
+
+        try:
+            player = self.engine.player
+            vlc = self.engine.vlc
+            is_actually_playing = bool(
+                player is not None
+                and vlc is not None
+                and player.get_state() == vlc.State.Playing
+            )
+        except Exception:
+            logger.exception("Could not confirm Radio Browser LibVLC state")
+            is_actually_playing = False
+
+        if not is_actually_playing:
+            if attempt < 9:
+                QTimer.singleShot(
+                    1000,
+                    lambda current=dict(station), token=generation, retry=attempt + 1:
+                        self._confirm_radio_station_started(current, token, retry),
+                )
+            elif getattr(self, "radio_status_lbl", None):
+                self.radio_status_lbl.setText(
+                    "LibVLC не подтвердил состояние Playing; станция не записана в историю."
+                )
+            return
+
+        try:
+            self.radio_library.record_playback(station)
+            self._refresh_radio_library_lists()
+        except Exception:
+            logger.exception("Could not persist Radio Browser history")
+
+        if station_uuid:
+            worker = RadioClickWorker(self.radio_provider, station_uuid, parent=self)
+            worker.completed.connect(self._on_radio_click_completed)
+            worker.finished.connect(
+                lambda current=worker: self._cleanup_radio_click_worker(current)
+            )
+            self.radio_click_workers.add(worker)
+            worker.start()
 
     def _on_radio_click_completed(self, station_uuid: str, success: bool, error: str):
         if not success:
