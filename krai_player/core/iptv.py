@@ -101,7 +101,18 @@ def _safe_http_url(value: str, *, base_url: str = "") -> str:
 
 def _parse_extinf(line: str) -> tuple[dict, str]:
     body = line[len("#EXTINF:"):].strip()
-    comma = body.find(",")
+    # A comma inside a quoted attribute is not the title separator.
+    quote = ""
+    comma = -1
+    for index, char in enumerate(body):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in ('"', "'"):
+            quote = char
+        elif char == ",":
+            comma = index
+            break
     if comma < 0:
         attrs_text, title = body, ""
     else:
@@ -146,7 +157,8 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
         except IPTVError:
             pending = None
             continue
-        key = url.casefold()
+        # URL paths and query values can be case-sensitive.
+        key = url
         if key in seen:
             pending = None
             continue
