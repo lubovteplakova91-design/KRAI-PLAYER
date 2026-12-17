@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from krai_player.core import online_music
-from krai_player.core.online_music import create_online_providers
+from krai_player.core.online_music import JamendoProvider, create_online_providers
 
 
 QUERIES = (
@@ -46,17 +46,29 @@ def install_request_trace(stream, query_context):
         parts = urlsplit(url)
         raw_count = None
         stream_fields = []
+        records = []
         if parts.path.endswith("/advancedsearch.php"):
-            raw_count = len(payload.get("response", {}).get("docs", []))
+            records = payload.get("response", {}).get("docs", [])
+            raw_count = len(records)
         elif "/metadata/" in parts.path:
             raw_count = len(payload.get("files", []))
+            metadata = payload.get("metadata", {})
+            records = [metadata] if isinstance(metadata, dict) else []
         elif parts.path.endswith("/tracks/search"):
-            raw_count = len(payload.get("data", []))
+            records = payload.get("data", [])
+            raw_count = len(records)
         elif parts.path.rstrip("/").endswith("/tracks"):
-            raw_count = len(payload) if isinstance(payload, list) else len(payload.get("results", []))
+            records = payload if isinstance(payload, list) else payload.get("results", [])
+            raw_count = len(records)
         elif parts.path.endswith("/streams") and isinstance(payload, dict):
             stream_fields = sorted(key for key, value in payload.items()
                                    if key.endswith("_url") and value)
+        license_values = sorted({
+            str(item.get("license") or item.get("license_ccurl") or item.get("licenseurl") or "").strip()
+            for item in records
+            if isinstance(item, dict)
+            and (item.get("license") or item.get("license_ccurl") or item.get("licenseurl"))
+        })
         emit(
             stream,
             type="provider_payload",
@@ -64,6 +76,7 @@ def install_request_trace(stream, query_context):
             host=parts.hostname or "",
             path=parts.path,
             raw_count=raw_count,
+            raw_license_values=license_values[:20],
             stream_fields=stream_fields,
         )
         return payload
@@ -203,6 +216,12 @@ def main() -> int:
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     providers = create_online_providers()
+    jamendo_test_client_id_used = False
+    if not os.environ.get("KRAI_JAMENDO_CLIENT_ID"):
+        # Jamendo explicitly publishes this read-only client ID for API testing.
+        # It is used only by this diagnostic script, never by the installed app.
+        providers["Jamendo"] = JamendoProvider(client_id="709fa152")
+        jamendo_test_client_id_used = True
     tested_libvlc = set()
     with output.open("w", encoding="utf-8") as stream:
         query_context = {"query": ""}
@@ -214,6 +233,7 @@ def main() -> int:
             python=sys.version.split()[0],
             configured_credentials={
                 "Jamendo": bool(os.environ.get("KRAI_JAMENDO_CLIENT_ID")),
+                "Jamendo_official_test_client_id_used": jamendo_test_client_id_used,
                 "SoundCloud": bool(
                     os.environ.get("KRAI_SOUNDCLOUD_CLIENT_ID")
                     and os.environ.get("KRAI_SOUNDCLOUD_CLIENT_SECRET")
