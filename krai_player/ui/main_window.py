@@ -1427,6 +1427,8 @@ class KraiMainWindow(QMainWindow):
         self.iptv_current_channel = None
         self.iptv_import_worker = None
         self.iptv_refresh_queue = []
+        self.iptv_reconnect_attempt = 0
+        self.iptv_reconnect_generation = 0
         self.iptv_audio_monitor = None
         self.iptv_audio_probe_samples = 0
         self.iptv_audio_probe_peak = 0.0
@@ -2638,6 +2640,26 @@ class KraiMainWindow(QMainWindow):
             lambda value: self.db.set_setting("iptv_remember_last", "1" if value else "0")
         )
         settings_layout.addWidget(self.iptv_remember_last_checkbox)
+        self.iptv_auto_reconnect_checkbox = QCheckBox("Автопереподключение при временных сетевых ошибках")
+        self.iptv_auto_reconnect_checkbox.setChecked(self.db.get_setting("iptv_auto_reconnect", "1") == "1")
+        self.iptv_auto_reconnect_checkbox.toggled.connect(
+            lambda value: self.db.set_setting("iptv_auto_reconnect", "1" if value else "0")
+        )
+        settings_layout.addWidget(self.iptv_auto_reconnect_checkbox)
+        settings_layout.addWidget(QLabel("Сетевой буфер LibVLC"))
+        self.iptv_buffer_slider = QSlider(Qt.Horizontal)
+        self.iptv_buffer_slider.setRange(500, 5000)
+        self.iptv_buffer_slider.setSingleStep(250)
+        self.iptv_buffer_slider.setPageStep(500)
+        try:
+            buffer_value = int(self.db.get_setting("iptv_network_caching_ms", "1500") or 1500)
+        except (TypeError, ValueError):
+            buffer_value = 1500
+        self.iptv_buffer_slider.setValue(max(500, min(5000, buffer_value)))
+        self.iptv_buffer_value_lbl = QLabel(f"{self.iptv_buffer_slider.value()} мс")
+        self.iptv_buffer_slider.valueChanged.connect(self._on_iptv_buffer_changed)
+        settings_layout.addWidget(self.iptv_buffer_slider)
+        settings_layout.addWidget(self.iptv_buffer_value_lbl)
         settings_layout.addWidget(QLabel("Обновление EPG"))
         self.iptv_epg_refresh_combo = QComboBox()
         self.iptv_epg_refresh_combo.addItem("Вручную", 0)
@@ -3018,6 +3040,41 @@ class KraiMainWindow(QMainWindow):
         except OSError as exc:
             self.iptv_status_lbl.setText("Ошибка экспорта: " + str(exc))
 
+
+    def _on_iptv_buffer_changed(self, value):
+        value = max(500, min(5000, int(value)))
+        self.db.set_setting("iptv_network_caching_ms", str(value))
+        self.iptv_buffer_value_lbl.setText(f"{value} мс")
+
+    def _schedule_iptv_reconnect(self):
+        checkbox = getattr(self, "iptv_auto_reconnect_checkbox", None)
+        if checkbox is not None and not checkbox.isChecked():
+            return
+        channel = self.iptv_current_channel
+        if not channel or not channel.get("rights_confirmed_by_user", False):
+            return
+        status = str(channel.get("availability_status") or "")
+        if status in ("Требует авторизации", "Доступ запрещён · проверьте права/регион", "Ошибка формата"):
+            return
+        delays = (2, 5, 10)
+        if self.iptv_reconnect_attempt >= len(delays):
+            self.iptv_status_lbl.setText("IPTV: автоматические попытки исчерпаны. Проверьте источник вручную.")
+            return
+        delay = delays[self.iptv_reconnect_attempt]
+        self.iptv_reconnect_attempt += 1
+        self.iptv_reconnect_generation += 1
+        generation = self.iptv_reconnect_generation
+        self.iptv_status_lbl.setText(f"Временная ошибка. Повторное подключение через {delay} сек. (попытка {self.iptv_reconnect_attempt}/3).")
+        QTimer.singleShot(delay * 1000, lambda token=generation: self._retry_iptv_channel(token))
+
+    def _retry_iptv_channel(self, generation):
+        if generation != self.iptv_reconnect_generation:
+            return
+        channel = self.iptv_current_channel
+        if not channel or not channel.get("rights_confirmed_by_user", False):
+            return
+        self._play_iptv_channel(channel, _retry=True)
+
     def _on_iptv_auto_start_changed(self, enabled):
         self.db.set_setting("iptv_auto_start_last", "1" if enabled else "0")
         if enabled and not self.iptv_remember_last_checkbox.isChecked():
@@ -3206,7 +3263,10 @@ class KraiMainWindow(QMainWindow):
     def play_selected_iptv_channel(self):
         self._play_iptv_channel(self._selected_iptv_channel())
 
-    def _play_iptv_channel(self, channel):
+    def _play_iptv_channel(self, channel, _retry=False):
+        if not _retry:
+            self.iptv_reconnect_generation += 1
+            self.iptv_reconnect_attempt = 0
         if not channel or not channel.get("url"):
             self.iptv_status_lbl.setText("Выберите канал с HTTP/HTTPS потоком.")
             return
@@ -3235,6 +3295,8 @@ class KraiMainWindow(QMainWindow):
             channel["rights_confirmed_by_user"] = True
             channel["rights_status"] = "Пользователь подтвердил права"
         self.iptv_current_channel = dict(channel)
+        self.iptv_current_channel["availability_status"] = "Проверяется"
+        self._refresh_iptv_lists()
         if self.pages.currentIndex() == 4:
             try:
                 self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
@@ -3250,6 +3312,7 @@ class KraiMainWindow(QMainWindow):
             "is_online": True,
             "tvg_id": str(channel.get("tvg_id") or ""),
             "source_url": str(channel.get("source") or ""),
+            "network_cache_ms": int(self.db.get_setting("iptv_network_caching_ms", "1500") or 1500),
         }
         self.engine.load_and_play(str(channel["url"]), media_info=info)
         self.iptv_status_lbl.setText("LibVLC открывает канал. Ожидается подтверждение Playing.")
@@ -3513,6 +3576,9 @@ class KraiMainWindow(QMainWindow):
         if state == "playing":
             channel = self.iptv_current_channel or {"name": info.get("title", "IPTV"), "url": self.engine.current_path, "tvg_id": info.get("tvg_id", "")}
             channel["availability_status"] = "LibVLC Playing · кадр не проверен"
+            self.iptv_reconnect_attempt = 0
+            self.iptv_reconnect_generation += 1
+            channel.pop("last_error", None)
             self.iptv_library.record_play(channel)
             if self.db.get_setting("iptv_remember_last", "1") == "1":
                 self.db.set_setting("iptv_last_channel", json.dumps(channel, ensure_ascii=False))
@@ -3529,8 +3595,10 @@ class KraiMainWindow(QMainWindow):
                 self._persist_iptv_channel_status(channel)
             self.iptv_status_lbl.setText("IPTV: LibVLC сообщил ошибку запуска.")
             self._refresh_iptv_lists()
+            self._schedule_iptv_reconnect()
         elif state == "stopped":
             self._stop_iptv_audio_probe()
+            self.iptv_reconnect_generation += 1
             self.iptv_status_lbl.setText("IPTV: воспроизведение остановлено.")
 
 
