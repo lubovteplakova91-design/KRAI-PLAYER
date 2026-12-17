@@ -56,7 +56,7 @@ def _time_window(position, duration, *, remaining=False, media_type="video"):
         f"{duration // 60000:02d}:{(duration // 1000) % 60:02d}"
         if duration > 0 else "—:—"
     )
-    return SimpleNamespace(
+    owner = SimpleNamespace(
         engine=engine,
         db=db,
         _is_seeking=False,
@@ -80,6 +80,10 @@ def _time_window(position, duration, *, remaining=False, media_type="video"):
         play_queue=[],
         queue_index=-1,
     )
+    owner._update_video_seek_labels = lambda current, total: (
+        KraiMainWindow._update_video_seek_labels(owner, current, total)
+    )
+    return owner
 
 
 def test_engine_position_signal_updates_all_video_clocks_and_clamps_to_duration():
