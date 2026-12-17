@@ -20,7 +20,7 @@ except Exception:
 
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter
+from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
@@ -3892,7 +3892,8 @@ class KraiMainWindow(QMainWindow):
                 except OSError:
                     pass
             return
-        confirmed = os.path.isfile(path) and os.path.getsize(path) > 0
+        snapshot = QImage(path) if os.path.isfile(path) else QImage()
+        confirmed = not snapshot.isNull() and snapshot.width() > 0 and snapshot.height() > 0
         if os.path.exists(path):
             try:
                 os.unlink(path)
