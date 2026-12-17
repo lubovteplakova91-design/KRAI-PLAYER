@@ -4,11 +4,11 @@ name: Windows build
 # block current validation. The stable release branch remains serialized.
 concurrency:
   group: krai-windows-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' }}
 
 on:
   push:
-    branches: ["krai-release-20261216", "audit-repair-20261217", "online-music-acceptance-20261217"]
+    branches: ["krai-release-20261216", "audit-repair-20261217", "online-music-acceptance-20261217", "feature/iptv-phase1-20261217"]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -31,7 +31,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install pytest
+          python -m pip install pytest pytest-qt
       - name: Compile application package
         run: python -m compileall -q .
       - name: Run tests
@@ -101,14 +101,27 @@ jobs:
           if ($auditExitCode -ne 0) { Write-Warning "Online music live audit exited with code $auditExitCode; preserving partial diagnostics." }
           # Diagnostics are best-effort; do not let their exit code fail installer validation.
           $global:LASTEXITCODE = 0
+          # IPTV live checks only use an operator-supplied playlist whose streams
+          # have been authorized. Public community catalog entries are discovery
+          # metadata, not retransmission rights. No login/DRM/geo bypass is used.
+          $env:KRAI_IPTV_AUTHORIZED_PLAYLIST_URL = "${{ secrets.KRAI_IPTV_AUTHORIZED_PLAYLIST_URL }}"
+          $env:KRAI_IPTV_EPG_URL = "${{ secrets.KRAI_IPTV_EPG_URL }}"
+          New-Item -ItemType File -Force -Path release/iptv-live-audit.jsonl | Out-Null
+          python tools/iptv_live_audit.py --output release/iptv-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
+          $iptvAuditExitCode = $LASTEXITCODE
+          if ($iptvAuditExitCode -ne 0) { Write-Warning "IPTV live audit exited with code $iptvAuditExitCode; preserving partial diagnostics." }
+          $global:LASTEXITCODE = 0
           $uninstaller = Join-Path $installDir "unins000.exe"
           if (!(Test-Path $uninstaller)) { throw "Inno Setup uninstaller is missing." }
           $remove = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
           if ($remove.ExitCode -ne 0) { throw "Uninstaller returned exit code $($remove.ExitCode)." }
           if (Test-Path $installDir) { throw "Installation directory remains after uninstall." }
+          if ($iptvAuditExitCode -ne 0) {
+            throw "IPTV live acceptance failed; inspect release/iptv-live-audit.jsonl for channel-level evidence."
+          }
           Write-Host "Installer install, application launch, VLC runtime and uninstall checks passed."
       - name: Upload offline installer
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/krai-release-20261216' || github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217'))
+        if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/krai-release-20261216' || github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217')))
         uses: actions/upload-artifact@v4
         with:
           name: KRAI-PLAYER-windows-x64-installer
@@ -116,4 +129,5 @@ jobs:
             release/KRAI_Setup.exe
             release/online-music-live-audit.jsonl
             release/radio-browser-live-audit.jsonl
-          if-no-files-found: error
+            release/iptv-live-audit.jsonl
+          if-no-files-found: warn

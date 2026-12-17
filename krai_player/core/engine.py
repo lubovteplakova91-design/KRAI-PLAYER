@@ -734,6 +734,14 @@ class KraiPlaybackEngine(QObject):
             if is_remote
             else self.instance.media_new(self.current_path)
         )
+        if self.current_media_info.get("provider") == "IPTV":
+            try:
+                network_cache = int(self.current_media_info.get("network_cache_ms", 1500))
+            except (TypeError, ValueError):
+                network_cache = 1500
+            network_cache = max(500, min(10000, network_cache))
+            media.add_option(f":network-caching={network_cache}")
+            media.add_option(":http-reconnect")
         self.player.set_media(media)
         if target_video_hwnd:
             # Explicitly reapply even when the HWND value is unchanged. The
@@ -1240,7 +1248,8 @@ class KraiPlaybackEngine(QObject):
         except Exception:
             current = -1
         if current > 0:
-            return current
+            duration = self.get_duration_ms()
+            return min(current, duration) if duration > 0 else current
         if self._last_state == "playing":
             return self._fallback_playback_position_ms(self.get_duration_ms())
         return max(0, int(self._last_media_position_ms))
@@ -1377,6 +1386,11 @@ class KraiPlaybackEngine(QObject):
                 cur = seek_to
                 self._reset_position_fallback_clock(seek_to)
                 used_clock_fallback = False
+
+            if dur > 0:
+                cur = max(0, min(int(cur), int(dur)))
+            else:
+                cur = max(0, int(cur))
 
             if self._pending_start_paused:
                 self._pending_start_paused = False

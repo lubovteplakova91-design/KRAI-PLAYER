@@ -7,6 +7,9 @@ import unicodedata
 import sys
 import platform
 import logging
+import tempfile
+import time
+from datetime import datetime, timezone
 
 try:
     import comtypes
@@ -17,7 +20,7 @@ except Exception:
 
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter
+from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
@@ -32,11 +35,17 @@ from ..core.online_music import create_online_providers
 from ..core.online_credentials import OnlineCredentialStore
 from ..core.radio_browser import RadioBrowserProvider
 from ..core.radio_library import RadioLibrary
+from ..core.iptv import (
+    IPTVLibrary, parse_xmltv, load_m3u_file, current_programme,
+    match_xmltv_channel_id,
+)
+from ..core.audio_visualizer import AudioSpectrumWorker
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
 from .online_worker import OnlineSearchWorker, clear_online_search_cache
 from .radio_worker import RadioSearchWorker, RadioClickWorker
+from .iptv_worker import IPTVImportWorker
 from .discovery_worker import DiscoveryWorker
 
 logger = logging.getLogger(__name__)
@@ -273,6 +282,26 @@ def _set_fullscreen_video_layout_stretch(layout, surface, lists_layout, fullscre
     return saved
 
 
+def _iptv_playback_duration_confirmed(duration_seconds, required_seconds=5.0) -> bool:
+    """Return true only when LibVLC has sustained uninterrupted playback for the threshold."""
+    try:
+        duration = float(duration_seconds)
+        required = max(5.0, float(required_seconds))
+    except (TypeError, ValueError):
+        return False
+    return duration >= required
+
+
+def _normalize_opacity_percent(value) -> int:
+    """Clamp compact-window opacity to the supported 2-percent grid (10–100)."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        numeric = 100.0
+    numeric = max(10.0, min(100.0, numeric))
+    return max(10, min(100, int(((numeric + 1.0) // 2.0) * 2)))
+
+
 def _format_audio_stats(info: dict) -> str:
     """Append available numeric/codec details without inventing missing metadata."""
     artist = str((info or {}).get("artist") or "")
@@ -488,6 +517,20 @@ class PlayingTrackIndicatorDelegate(QStyledItemDelegate):
             option.rect.x() + 3, marker_y, 3, marker_height, 1.5, 1.5
         )
         painter.restore()
+
+
+class IPTVVideoSurface(QWidget):
+    """Native LibVLC host for IPTV; double-click uses the shared fullscreen controller."""
+    double_clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_NativeWindow, True)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def mouseDoubleClickEvent(self, event):
+        self.double_clicked.emit()
+        super().mouseDoubleClickEvent(event)
 
 
 class VideoSurface(QWidget):
@@ -1256,8 +1299,12 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
         # VLC can own the native HWND and consume mouse messages before the
         # QWidget handler. Catch the double-click globally while the Video page
         # is active, then defer the fullscreen toggle until dispatch completes.
-        if message_id == 0x0203 and getattr(self._owner, "_current_page_key", "") == "video":
-            surface = getattr(self._owner, "video_surface", None)
+        if message_id == 0x0203 and getattr(self._owner, "_current_page_key", "") in ("video", "iptv"):
+            surface = (
+                getattr(self._owner, "iptv_video_surface", None)
+                if getattr(self._owner, "_current_page_key", "") == "iptv"
+                else getattr(self._owner, "video_surface", None)
+            )
             try:
                 raw_hwnd = msg.hwnd
                 target_hwnd = int(getattr(raw_hwnd, "value", raw_hwnd) or 0)
@@ -1293,7 +1340,7 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
 
         if message_id in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
             key = int(msg.wParam)
-            if key == 0x1B and getattr(self._owner, "_is_fullscreen", False):
+            if key == 0x1B and (getattr(self._owner, "_is_fullscreen", False) or getattr(self._owner, "_iptv_fullscreen", False)):
                 # VLC's native child HWND can consume Esc before Qt shortcuts.
                 if not (int(msg.lParam) & (1 << 30)):
                     self._owner.exit_fullscreen()
@@ -1378,6 +1425,7 @@ class KraiMainWindow(QMainWindow):
         self.repeat_mode = self.db.get_setting("repeat_mode", "off")
         self._is_seeking = False
         self._is_fullscreen = False
+        self._iptv_fullscreen = False
         self._video_output_rebind_generation = 0
         self._video_page_layout_sync_generation = 0
         self._video_geometry_sync_pending = False
@@ -1396,6 +1444,22 @@ class KraiMainWindow(QMainWindow):
         )
         self.radio_provider = RadioBrowserProvider()
         self.radio_library = RadioLibrary(self.db)
+        self.iptv_library = IPTVLibrary(self.db)
+        self.iptv_channels = self.iptv_library.channels()
+        self.iptv_epg_channels = {}
+        self.iptv_programmes = []
+        self.iptv_current_channel = None
+        self.iptv_import_worker = None
+        self.iptv_refresh_queue = []
+        self.iptv_reconnect_attempt = 0
+        self.iptv_reconnect_generation = 0
+        self.iptv_playback_generation = 0
+        self.iptv_playing_since = 0.0
+        self.iptv_audio_monitor = None
+        self.iptv_audio_probe_samples = 0
+        self.iptv_audio_probe_peak = 0.0
+        self.iptv_audio_probe_generation = 0
+        self.iptv_audio_probe_error = False
         self.radio_worker: RadioSearchWorker | None = None
         self.radio_click_workers: set[RadioClickWorker] = set()
         self.discovery_worker: DiscoveryWorker | None = None
@@ -1432,6 +1496,7 @@ class KraiMainWindow(QMainWindow):
         self._online_artwork_manager.setTransferTimeout(8000)
         self._online_artwork_replies = {}
         self._radio_artwork_replies = {}
+        self.iptv_artwork_replies = {}
         self._radio_check_worker = None
         self._shutdown_requested = False
         self._ab_repeat_a_ms = None
@@ -1465,15 +1530,22 @@ class KraiMainWindow(QMainWindow):
             QTimer.singleShot(700, lambda: self.start_folder_scan(self.db.get_watched_folders()))
         if initial_files:
             QTimer.singleShot(300, lambda: self.open_external_paths(initial_files))
+        QTimer.singleShot(1200, self._restore_saved_iptv_epg)
+        if self.db.get_setting("iptv_auto_start_last", "0") == "1":
+            QTimer.singleShot(2500, self._restore_last_iptv_channel)
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() != QEvent.Type.WindowStateChange:
             return
-        if not getattr(self, "_is_fullscreen", False):
+        if not getattr(self, "_is_fullscreen", False) and not getattr(self, "_iptv_fullscreen", False):
             return
 
-        fullscreen_window = getattr(self, "_fullscreen_window", None)
+        fullscreen_window = (
+            getattr(self, "_iptv_fullscreen_window", None)
+            if getattr(self, "_iptv_fullscreen", False)
+            else getattr(self, "_fullscreen_window", None)
+        )
         if fullscreen_window is None:
             return
 
@@ -1489,12 +1561,16 @@ class KraiMainWindow(QMainWindow):
 
     def _restore_fullscreen_controls_after_owner_restore(self):
         if (
-            not getattr(self, "_is_fullscreen", False)
+            (not getattr(self, "_is_fullscreen", False) and not getattr(self, "_iptv_fullscreen", False))
             or self.isMinimized()
             or not self.isVisible()
         ):
             return
-        fullscreen_window = getattr(self, "_fullscreen_window", None)
+        fullscreen_window = (
+            getattr(self, "_iptv_fullscreen_window", None)
+            if getattr(self, "_iptv_fullscreen", False)
+            else getattr(self, "_fullscreen_window", None)
+        )
         if fullscreen_window is None:
             return
         if not fullscreen_window.isVisible():
@@ -1585,6 +1661,7 @@ class KraiMainWindow(QMainWindow):
             ("music", "🎵   Музыка"),
             ("online", "🌐   Онлайн музыка"),
             ("radio", "📻   Онлайн радио"),
+            ("iptv", "📺   IPTV"),
             ("settings", "⚙   Настройки"),
         ]:
             btn = QPushButton(text)
@@ -1657,6 +1734,7 @@ class KraiMainWindow(QMainWindow):
         self.pages.addWidget(self._build_music_page())
         self.pages.addWidget(self._build_online_page())
         self.pages.addWidget(self._build_radio_page())
+        self.pages.addWidget(self._build_iptv_page())
         self.pages.addWidget(self._build_settings_page())
         right_col.addWidget(self.pages, 1)
 
@@ -2481,6 +2559,1584 @@ class KraiMainWindow(QMainWindow):
         self._refresh_radio_library_lists()
         return page
 
+
+    def _build_iptv_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("IPTVPage")
+        self._iptv_page = page
+        layout = QVBoxLayout(page)
+        self._iptv_page_layout = layout
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        self.iptv_video_surface = IPTVVideoSurface()
+        self.iptv_video_surface.setObjectName("IPTVVideoSurface")
+        self.iptv_video_surface.double_clicked.connect(self.toggle_fullscreen)
+        self.iptv_video_surface.setMinimumHeight(220)
+        self.iptv_video_surface.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.iptv_video_surface.setStyleSheet("background:#000; border:1px solid rgba(210,223,234,.3); border-radius:12px;")
+        layout.addWidget(self.iptv_video_surface, 3)
+
+        source = QHBoxLayout()
+        self.iptv_playlist_url = QLineEdit()
+        self.iptv_playlist_url.setPlaceholderText("URL M3U/M3U8")
+        self.iptv_playlist_url.setText("https://iptv-org.github.io/iptv/countries/ru.m3u")
+        source.addWidget(self.iptv_playlist_url, 1)
+        self.iptv_ru_catalog_button = QPushButton("Каталог RU")
+        self.iptv_ru_catalog_button.setToolTip("Публичный community-каталог; права на каждую трансляцию проверяются отдельно.")
+        self.iptv_ru_catalog_button.clicked.connect(self.load_iptv_russian_catalog)
+        source.addWidget(self.iptv_ru_catalog_button)
+        self.iptv_rus_catalog_button = QPushButton("Русский")
+        self.iptv_rus_catalog_button.clicked.connect(self.load_iptv_russian_language_catalog)
+        source.addWidget(self.iptv_rus_catalog_button)
+        self.iptv_load_url_button = QPushButton("Загрузить плейлист")
+        self.iptv_load_url_button.clicked.connect(self.load_iptv_playlist_url)
+        source.addWidget(self.iptv_load_url_button)
+        self.iptv_load_file_button = QPushButton("Открыть M3U")
+        self.iptv_load_file_button.clicked.connect(self.load_iptv_playlist_file)
+        source.addWidget(self.iptv_load_file_button)
+
+        epg = QHBoxLayout()
+        self.iptv_epg_url = QLineEdit()
+        self.iptv_epg_url.setPlaceholderText("URL XMLTV EPG")
+        epg.addWidget(self.iptv_epg_url, 1)
+        self.iptv_load_epg_url_button = QPushButton("Загрузить EPG")
+        self.iptv_load_epg_url_button.clicked.connect(self.load_iptv_epg_url)
+        epg.addWidget(self.iptv_load_epg_url_button)
+        self.iptv_load_epg_file_button = QPushButton("Открыть XMLTV")
+        self.iptv_load_epg_file_button.clicked.connect(self.load_iptv_epg_file)
+        epg.addWidget(self.iptv_load_epg_file_button)
+
+        filters = QHBoxLayout()
+        self.iptv_search_input = QLineEdit()
+        self.iptv_search_input.setPlaceholderText("Поиск канала, страны, языка, категории…")
+        self.iptv_search_input.textChanged.connect(self._refresh_iptv_lists)
+        filters.addWidget(self.iptv_search_input, 1)
+        self.iptv_group_combo = QComboBox()
+        self.iptv_group_combo.addItem("Все категории", "")
+        self.iptv_group_combo.currentIndexChanged.connect(self._refresh_iptv_lists)
+        filters.addWidget(self.iptv_group_combo)
+        self.iptv_country_combo = QComboBox()
+        self.iptv_country_combo.addItem("Все страны", "")
+        self.iptv_country_combo.currentIndexChanged.connect(self._refresh_iptv_lists)
+        filters.addWidget(self.iptv_country_combo)
+        self.iptv_language_combo = QComboBox()
+        self.iptv_language_combo.addItem("Все языки", "")
+        self.iptv_language_combo.currentIndexChanged.connect(self._refresh_iptv_lists)
+        filters.addWidget(self.iptv_language_combo)
+
+        self.iptv_tabs = QTabWidget()
+
+        # 1. Television: live channel list alongside the shared LibVLC surface.
+        self.iptv_channel_list = QListWidget()
+        self.iptv_channel_list.setObjectName("IPTVChannelList")
+        self.iptv_channel_list.setIconSize(QSize(48, 48))
+        self.iptv_channel_list.itemDoubleClicked.connect(lambda _item: self.play_selected_iptv_channel())
+        self.iptv_channel_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        self.iptv_tabs.addTab(self.iptv_channel_list, "Телевидение")
+
+        # 2. All imported channels, independent of the current search/filter.
+        all_channels_page = QWidget()
+        all_channels_layout = QVBoxLayout(all_channels_page)
+        self.iptv_all_channels_list = QListWidget()
+        self.iptv_all_channels_list.setObjectName("IPTVAllChannelsList")
+        self.iptv_all_channels_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_all_channels_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        all_channels_layout.addWidget(self.iptv_all_channels_list)
+        self.iptv_tabs.addTab(all_channels_page, "Все каналы")
+
+        # 3. Search and its filters are a dedicated working view.
+        search_page = QWidget()
+        search_layout = QVBoxLayout(search_page)
+        search_layout.addLayout(filters)
+        self.iptv_search_results_list = QListWidget()
+        self.iptv_search_results_list.setObjectName("IPTVSearchResultsList")
+        self.iptv_search_results_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_search_results_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        search_layout.addWidget(self.iptv_search_results_list, 1)
+        self.iptv_tabs.addTab(search_page, "Поиск")
+
+        # 4. Category browser. Double-clicking a category applies the real search filter.
+        categories_page = QWidget()
+        categories_layout = QVBoxLayout(categories_page)
+        self.iptv_categories_list = QListWidget()
+        self.iptv_categories_list.setObjectName("IPTVCategoriesList")
+        self.iptv_categories_list.itemDoubleClicked.connect(self._select_iptv_category_item)
+        categories_layout.addWidget(self.iptv_categories_list)
+        self.iptv_tabs.addTab(categories_page, "Категории")
+
+        # 5. Favorites.
+        self.iptv_favorites_list = QListWidget()
+        self.iptv_favorites_list.setObjectName("IPTVFavoritesList")
+        self.iptv_favorites_list.setIconSize(QSize(48, 48))
+        self.iptv_favorites_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_favorites_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        self.iptv_tabs.addTab(self.iptv_favorites_list, "Избранное")
+
+        # 6. Viewing history.
+        self.iptv_history_list = QListWidget()
+        self.iptv_history_list.setObjectName("IPTVHistoryList")
+        self.iptv_history_list.setIconSize(QSize(48, 48))
+        self.iptv_history_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_history_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        self.iptv_tabs.addTab(self.iptv_history_list, "История просмотра")
+
+        # 7. EPG/XMLTV.
+        epg_page = QWidget()
+        epg_layout = QVBoxLayout(epg_page)
+        epg_layout.addLayout(epg)
+        self.iptv_epg_search = QLineEdit()
+        self.iptv_epg_search.setPlaceholderText("Поиск передачи в программе выбранного канала…")
+        self.iptv_epg_search.textChanged.connect(self._refresh_iptv_epg_list)
+        epg_layout.addWidget(self.iptv_epg_search)
+        self.iptv_epg_list = QListWidget()
+        self.iptv_epg_list.setObjectName("IPTVEPGList")
+        epg_layout.addWidget(self.iptv_epg_list, 1)
+        self.iptv_tabs.addTab(epg_page, "EPG")
+
+        # 8. Country browser. A country selection opens the Search view with a country filter.
+        countries_page = QWidget()
+        countries_layout = QVBoxLayout(countries_page)
+        self.iptv_countries_list = QListWidget()
+        self.iptv_countries_list.setObjectName("IPTVCountriesList")
+        self.iptv_countries_list.itemDoubleClicked.connect(self._select_iptv_country_item)
+        countries_layout.addWidget(self.iptv_countries_list)
+        self.iptv_tabs.addTab(countries_page, "Страны")
+
+        # 9. User IPTV playlists and their complete CRUD/update controls.
+        playlists_page = QWidget()
+        playlists_layout = QVBoxLayout(playlists_page)
+        playlists_layout.addLayout(source)
+        self.iptv_sources_list = QListWidget()
+        self.iptv_sources_list.setObjectName("IPTVSourcesList")
+        playlists_layout.addWidget(self.iptv_sources_list, 1)
+        source_actions = QHBoxLayout()
+        add_source_button = QPushButton("Добавить источник")
+        add_source_button.clicked.connect(self.add_iptv_source)
+        rename_source_button = QPushButton("Переименовать")
+        rename_source_button.clicked.connect(self.rename_iptv_source)
+        load_source_button = QPushButton("Обновить / загрузить")
+        load_source_button.clicked.connect(self.load_selected_iptv_source)
+        toggle_source_button = QPushButton("Вкл / выкл")
+        toggle_source_button.clicked.connect(self.toggle_selected_iptv_source)
+        priority_up_button = QPushButton("Приоритет ↑")
+        priority_up_button.clicked.connect(lambda: self.move_selected_iptv_source(-1))
+        priority_down_button = QPushButton("Приоритет ↓")
+        priority_down_button.clicked.connect(lambda: self.move_selected_iptv_source(1))
+        confirm_rights_button = QPushButton("Подтвердить права")
+        confirm_rights_button.clicked.connect(self.confirm_iptv_source_rights)
+        remove_source_button = QPushButton("Удалить")
+        remove_source_button.clicked.connect(self.remove_iptv_source)
+        export_playlist_button = QPushButton("Экспорт M3U")
+        export_playlist_button.clicked.connect(self.export_iptv_playlist)
+        for button in (add_source_button, rename_source_button, load_source_button, toggle_source_button,
+                       priority_up_button, priority_down_button, confirm_rights_button, remove_source_button,
+                       export_playlist_button):
+            source_actions.addWidget(button)
+        playlists_layout.addLayout(source_actions)
+        playlists_note = QLabel(
+            "Локальные и сетевые M3U/M3U8 сохраняются отдельно. Обновление каталога не удаляет "
+            "пользовательские источники; изменившиеся URL требуют повторного подтверждения прав."
+        )
+        playlists_note.setWordWrap(True)
+        playlists_layout.addWidget(playlists_note)
+        self.iptv_tabs.addTab(playlists_page, "IPTV-плейлисты")
+
+        # 10. Channel sources: read-only overview, with a shortcut to playlist management.
+        channel_sources_page = QWidget()
+        channel_sources_layout = QVBoxLayout(channel_sources_page)
+        self.iptv_sources_summary_lbl = QLabel("Источники каналов не добавлены.")
+        self.iptv_sources_summary_lbl.setWordWrap(True)
+        channel_sources_layout.addWidget(self.iptv_sources_summary_lbl)
+        self.iptv_source_channels_list = QListWidget()
+        self.iptv_source_channels_list.setObjectName("IPTVChannelSourcesList")
+        self.iptv_source_channels_list.itemDoubleClicked.connect(self._open_iptv_source_in_playlist_manager)
+        channel_sources_layout.addWidget(self.iptv_source_channels_list, 1)
+        source_manager_button = QPushButton("Управление плейлистами и источниками")
+        source_manager_button.clicked.connect(lambda: self.iptv_tabs.setCurrentIndex(8))
+        channel_sources_layout.addWidget(source_manager_button)
+        self.iptv_tabs.addTab(channel_sources_page, "Источники каналов")
+
+        # 11. Availability diagnostics. Starting a test opens the selected channel in the
+        # same LibVLC player; the visible status is updated only by real runtime evidence.
+        availability_page = QWidget()
+        availability_layout = QVBoxLayout(availability_page)
+        availability_note = QLabel(
+            "Проверка запускает выбранный поток через текущий LibVLC и ждёт фактических "
+            "доказательств воспроизведения. Запись в каталоге или HTTP 200 не означает «Работает»."
+        )
+        availability_note.setWordWrap(True)
+        availability_layout.addWidget(availability_note)
+        self.iptv_availability_list = QListWidget()
+        self.iptv_availability_list.setObjectName("IPTVAvailabilityList")
+        self.iptv_availability_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_availability_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        availability_layout.addWidget(self.iptv_availability_list, 1)
+        availability_actions = QHBoxLayout()
+        check_availability_button = QPushButton("Проверить выбранный канал")
+        check_availability_button.clicked.connect(
+            lambda: self._play_iptv_library_item(self.iptv_availability_list.currentItem())
+        )
+        refresh_availability_button = QPushButton("Обновить статусы")
+        refresh_availability_button.clicked.connect(self._refresh_iptv_lists)
+        availability_actions.addWidget(check_availability_button)
+        availability_actions.addWidget(refresh_availability_button)
+        availability_layout.addLayout(availability_actions)
+        self.iptv_tabs.addTab(availability_page, "Проверка доступности")
+
+        # 12. IPTV-only settings; the general application settings remain in the sixth main tab.
+        settings_page = QWidget()
+        settings_layout = QVBoxLayout(settings_page)
+        settings_layout.addWidget(QLabel("Настройки IPTV"))
+        self.iptv_auto_start_checkbox = QCheckBox("Автоматически запускать последний канал при старте")
+        self.iptv_auto_start_checkbox.setChecked(self.db.get_setting("iptv_auto_start_last", "0") == "1")
+        self.iptv_auto_start_checkbox.toggled.connect(self._on_iptv_auto_start_changed)
+        settings_layout.addWidget(self.iptv_auto_start_checkbox)
+        self.iptv_remember_last_checkbox = QCheckBox("Запоминать последний успешно запущенный канал")
+        self.iptv_remember_last_checkbox.setChecked(self.db.get_setting("iptv_remember_last", "1") == "1")
+        self.iptv_remember_last_checkbox.toggled.connect(
+            lambda value: self.db.set_setting("iptv_remember_last", "1" if value else "0")
+        )
+        settings_layout.addWidget(self.iptv_remember_last_checkbox)
+        self.iptv_auto_reconnect_checkbox = QCheckBox("Автопереподключение при временных сетевых ошибках")
+        self.iptv_auto_reconnect_checkbox.setChecked(self.db.get_setting("iptv_auto_reconnect", "1") == "1")
+        self.iptv_auto_reconnect_checkbox.toggled.connect(
+            lambda value: self.db.set_setting("iptv_auto_reconnect", "1" if value else "0")
+        )
+        settings_layout.addWidget(self.iptv_auto_reconnect_checkbox)
+        settings_layout.addWidget(QLabel("Сетевой буфер LibVLC"))
+        self.iptv_buffer_slider = QSlider(Qt.Horizontal)
+        self.iptv_buffer_slider.setRange(500, 5000)
+        self.iptv_buffer_slider.setSingleStep(250)
+        self.iptv_buffer_slider.setPageStep(500)
+        try:
+            buffer_value = int(self.db.get_setting("iptv_network_caching_ms", "1500") or 1500)
+        except (TypeError, ValueError):
+            buffer_value = 1500
+        self.iptv_buffer_slider.setValue(max(500, min(5000, buffer_value)))
+        self.iptv_buffer_value_lbl = QLabel(f"{self.iptv_buffer_slider.value()} мс")
+        self.iptv_buffer_slider.valueChanged.connect(self._on_iptv_buffer_changed)
+        settings_layout.addWidget(self.iptv_buffer_slider)
+        settings_layout.addWidget(self.iptv_buffer_value_lbl)
+
+        settings_layout.addWidget(QLabel("Аудиодорожка IPTV"))
+        self.iptv_audio_track_combo = QComboBox()
+        self.iptv_audio_track_combo.setObjectName("IPTVAudioTrackCombo")
+        self.iptv_audio_track_combo.addItem("Дорожки не загружены", None)
+        self.iptv_audio_track_combo.currentIndexChanged.connect(self._on_iptv_audio_track_changed)
+        settings_layout.addWidget(self.iptv_audio_track_combo)
+        settings_layout.addWidget(QLabel("Субтитры IPTV"))
+        self.iptv_subtitle_track_combo = QComboBox()
+        self.iptv_subtitle_track_combo.setObjectName("IPTVSubtitleTrackCombo")
+        self.iptv_subtitle_track_combo.addItem("Выключены", -1)
+        self.iptv_subtitle_track_combo.currentIndexChanged.connect(self._on_iptv_subtitle_track_changed)
+        settings_layout.addWidget(self.iptv_subtitle_track_combo)
+        load_iptv_subtitle_button = QPushButton("Загрузить файл субтитров SRT / ASS…")
+        load_iptv_subtitle_button.clicked.connect(self.dialog_load_subtitle)
+        settings_layout.addWidget(load_iptv_subtitle_button)
+
+        settings_layout.addWidget(QLabel("Обновление EPG"))
+        self.iptv_epg_refresh_combo = QComboBox()
+        self.iptv_epg_refresh_combo.addItem("Вручную", 0)
+        self.iptv_epg_refresh_combo.addItem("Каждые 30 минут", 30)
+        self.iptv_epg_refresh_combo.addItem("Каждые 60 минут", 60)
+        self.iptv_epg_refresh_combo.addItem("Каждые 6 часов", 360)
+        saved_epg_interval = int(self.db.get_setting("iptv_epg_refresh_minutes", "60") or 60)
+        epg_index = self.iptv_epg_refresh_combo.findData(saved_epg_interval)
+        self.iptv_epg_refresh_combo.setCurrentIndex(epg_index if epg_index >= 0 else 2)
+        self.iptv_epg_refresh_combo.currentIndexChanged.connect(self._on_iptv_epg_interval_changed)
+        settings_layout.addWidget(self.iptv_epg_refresh_combo)
+        settings_layout.addWidget(QLabel("Часовой пояс телепрограммы"))
+        self.iptv_timezone_combo = QComboBox()
+        self.iptv_timezone_combo.addItem("Местный часовой пояс Windows", "local")
+        self.iptv_timezone_combo.addItem("UTC", "utc")
+        saved_timezone = self.db.get_setting("iptv_epg_timezone", "local")
+        timezone_index = self.iptv_timezone_combo.findData(saved_timezone)
+        self.iptv_timezone_combo.setCurrentIndex(timezone_index if timezone_index >= 0 else 0)
+        self.iptv_timezone_combo.currentIndexChanged.connect(
+            lambda _index: (self.db.set_setting("iptv_epg_timezone", str(self.iptv_timezone_combo.currentData() or "local")), self._refresh_iptv_epg_display())
+        )
+        settings_layout.addWidget(self.iptv_timezone_combo)
+        settings_layout.addWidget(QLabel("Автообновление плейлистов"))
+        self.iptv_playlist_refresh_combo = QComboBox()
+        self.iptv_playlist_refresh_combo.addItem("Вручную", 0)
+        self.iptv_playlist_refresh_combo.addItem("Каждый час", 60)
+        self.iptv_playlist_refresh_combo.addItem("Каждые 6 часов", 360)
+        self.iptv_playlist_refresh_combo.addItem("Раз в сутки", 1440)
+        saved_playlist_interval = int(self.db.get_setting("iptv_playlist_refresh_minutes", "0") or 0)
+        playlist_index = self.iptv_playlist_refresh_combo.findData(saved_playlist_interval)
+        self.iptv_playlist_refresh_combo.setCurrentIndex(playlist_index if playlist_index >= 0 else 0)
+        self.iptv_playlist_refresh_combo.currentIndexChanged.connect(self._on_iptv_playlist_interval_changed)
+        settings_layout.addWidget(self.iptv_playlist_refresh_combo)
+        settings_note = QLabel(
+            "Настройки IPTV хранятся отдельно от общих настроек приложения. "
+            "Субтитры и аудиодорожки меняют треки того же LibVLC-плеера; отдельный видео-движок не создаётся."
+        )
+        settings_note.setWordWrap(True)
+        settings_layout.addWidget(settings_note)
+        self.iptv_tabs.addTab(settings_page, "Настройки IPTV")
+
+
+        self.iptv_tabs.currentChanged.connect(
+            lambda _index: (self._refresh_iptv_sources(), self._on_iptv_selection_changed())
+        )
+        layout.addWidget(self.iptv_tabs, 2)
+
+        self.iptv_programme_lbl = QLabel("EPG: программа передач не загружена")
+        self.iptv_programme_lbl.setWordWrap(True)
+        layout.addWidget(self.iptv_programme_lbl)
+        self.iptv_next_programme_lbl = QLabel("Далее: —")
+        self.iptv_next_programme_lbl.setWordWrap(True)
+        layout.addWidget(self.iptv_next_programme_lbl)
+        self.iptv_programme_progress = QProgressBar()
+        self.iptv_programme_progress.setRange(0, 100)
+        self.iptv_programme_progress.setValue(0)
+        self.iptv_programme_progress.setTextVisible(False)
+        self.iptv_programme_progress.setMaximumHeight(8)
+        layout.addWidget(self.iptv_programme_progress)
+        self.iptv_epg_timer = QTimer(self)
+        self.iptv_epg_timer.setInterval(60000)
+        self.iptv_epg_timer.timeout.connect(self._refresh_iptv_epg_display)
+        self.iptv_epg_timer.start()
+        self.iptv_epg_refresh_timer = QTimer(self)
+        self.iptv_epg_refresh_timer.timeout.connect(self._refresh_iptv_epg_from_saved_url)
+        self._on_iptv_epg_interval_changed(self.iptv_epg_refresh_combo.currentIndex())
+        self.iptv_playlist_refresh_timer = QTimer(self)
+        self.iptv_playlist_refresh_timer.timeout.connect(self._refresh_iptv_sources_auto)
+        self._on_iptv_playlist_interval_changed(self.iptv_playlist_refresh_combo.currentIndex())
+        actions = QHBoxLayout()
+        self.iptv_previous_button = QPushButton("◀ Предыдущий")
+        self.iptv_previous_button.clicked.connect(lambda: self._step_iptv_channel(-1))
+        self.iptv_play_button = QPushButton("▶ Смотреть канал")
+        self.iptv_play_button.clicked.connect(self.play_selected_iptv_channel)
+        self.iptv_pause_button = QPushButton("Пауза / Продолжить")
+        self.iptv_pause_button.clicked.connect(self.engine.toggle_play_pause)
+        self.iptv_stop_button = QPushButton("Стоп")
+        self.iptv_stop_button.clicked.connect(self.engine.stop)
+        self.iptv_next_button = QPushButton("Следующий ▶")
+        self.iptv_next_button.clicked.connect(lambda: self._step_iptv_channel(1))
+        self.iptv_favorite_button = QPushButton("☆ В избранное")
+        self.iptv_favorite_button.clicked.connect(self.toggle_iptv_favorite)
+        actions.addWidget(self.iptv_previous_button)
+        actions.addWidget(self.iptv_play_button)
+        actions.addWidget(self.iptv_pause_button)
+        actions.addWidget(self.iptv_stop_button)
+        actions.addWidget(self.iptv_next_button)
+        actions.addWidget(self.iptv_favorite_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        self.iptv_status_lbl = QLabel("Добавьте M3U/M3U8. Наличие канала в каталоге не гарантирует воспроизведение.")
+        self.iptv_status_lbl.setWordWrap(True)
+        self.iptv_status_lbl.setStyleSheet("color:#AEBBC6; font-size:10px;")
+        layout.addWidget(self.iptv_status_lbl)
+        self._refresh_iptv_lists()
+        self._refresh_iptv_sources()
+        return page
+
+
+
+    def _refresh_iptv_epg_display(self):
+        channel = self._selected_iptv_channel() or self.iptv_current_channel or {}
+        channel_id = match_xmltv_channel_id(channel, self.iptv_epg_channels)
+        if not channel_id or not self.iptv_programmes:
+            self.iptv_programme_lbl.setText(
+                "EPG: для выбранного канала нет однозначного сопоставления или программа не загружена."
+            )
+            self.iptv_next_programme_lbl.setText("Далее: —")
+            self.iptv_programme_progress.setValue(0)
+            self._refresh_iptv_epg_list()
+            return
+        now = datetime.now(timezone.utc)
+        current = current_programme(self.iptv_programmes, channel_id, now)
+        future = sorted(
+            (item for item in self.iptv_programmes
+             if item.channel_id == channel_id and item.start > now),
+            key=lambda item: item.start,
+        )
+        mode = str(self.db.get_setting("iptv_epg_timezone", "local"))
+        def display_time(value):
+            if mode == "utc":
+                value = value.astimezone(timezone.utc)
+                return value.strftime("%H:%M UTC")
+            return value.astimezone().strftime("%H:%M")
+        if current:
+            start_label = display_time(current.start)
+            stop_label = display_time(current.stop) if current.stop else "?"
+            self.iptv_programme_lbl.setText(f"Сейчас: {current.title} · {start_label}–{stop_label}")
+            if current.stop:
+                total = max(1.0, (current.stop - current.start).total_seconds())
+                elapsed = max(0.0, min(total, (now - current.start).total_seconds()))
+                self.iptv_programme_progress.setValue(int(elapsed * 100 / total))
+            else:
+                self.iptv_programme_progress.setValue(0)
+        else:
+            self.iptv_programme_lbl.setText("EPG: текущая передача не найдена.")
+            self.iptv_programme_progress.setValue(0)
+        if future:
+            next_item = future[0]
+            self.iptv_next_programme_lbl.setText(f"Далее: {display_time(next_item.start)} · {next_item.title}")
+        else:
+            self.iptv_next_programme_lbl.setText("Далее: программа не предоставлена источником.")
+        self._refresh_iptv_epg_list()
+
+    def _refresh_iptv_epg_list(self, *_args):
+        if not hasattr(self, "iptv_epg_list"):
+            return
+        self.iptv_epg_list.clear()
+        channel = self._selected_iptv_channel() or self.iptv_current_channel or {}
+        channel_id = match_xmltv_channel_id(channel, self.iptv_epg_channels)
+        query = self.iptv_epg_search.text().strip().casefold()
+        mode = str(self.db.get_setting("iptv_epg_timezone", "local"))
+        if channel:
+            items = [
+                item for item in self.iptv_programmes
+                if channel_id and item.channel_id == channel_id
+            ]
+        else:
+            items = list(self.iptv_programmes)
+        if channel and not channel_id:
+            self.iptv_epg_list.addItem("Нет однозначного соответствия XMLTV для выбранного канала.")
+        for programme in sorted(items, key=lambda item: item.start):
+            haystack = (programme.title + " " + programme.description + " " + programme.category).casefold()
+            if query and query not in haystack:
+                continue
+            start = programme.start.astimezone(timezone.utc) if mode == "utc" else programme.start.astimezone()
+            label = start.strftime("%Y-%m-%d %H:%M") + " · " + programme.title
+            if programme.category:
+                label += " · " + programme.category
+            row = QListWidgetItem(label)
+            row.setToolTip(programme.description)
+            self.iptv_epg_list.addItem(row)
+
+    def _on_iptv_epg_interval_changed(self, _index):
+        minutes = int(self.iptv_epg_refresh_combo.currentData() or 0)
+        self.db.set_setting("iptv_epg_refresh_minutes", str(minutes))
+        self.iptv_epg_refresh_timer.stop()
+        if minutes > 0 and self.db.get_setting("iptv_epg_url", ""):
+            self.iptv_epg_refresh_timer.start(minutes * 60 * 1000)
+
+    def _refresh_iptv_epg_from_saved_url(self):
+        url = self.db.get_setting("iptv_epg_url", "")
+        if url and (self.iptv_import_worker is None or not self.iptv_import_worker.isRunning()):
+            self._start_iptv_import("epg", url)
+
+
+    def _on_iptv_playlist_interval_changed(self, _index):
+        minutes = int(self.iptv_playlist_refresh_combo.currentData() or 0)
+        self.db.set_setting("iptv_playlist_refresh_minutes", str(minutes))
+        self.iptv_playlist_refresh_timer.stop()
+        if minutes > 0:
+            self.iptv_playlist_refresh_timer.start(minutes * 60 * 1000)
+
+    def _refresh_iptv_sources_auto(self):
+        if self.iptv_refresh_queue or (self.iptv_import_worker is not None and self.iptv_import_worker.isRunning()):
+            return
+        sources = [
+            source for source in sorted(self.iptv_library.sources(), key=lambda item: int(item.get("priority", 0)))
+            if source.get("enabled", True) and source.get("kind") in ("m3u", "local")
+        ]
+        self.iptv_refresh_queue = [str(source.get("id")) for source in sources]
+        self._load_next_iptv_source()
+
+    def _load_next_iptv_source(self):
+        if self.iptv_import_worker is not None and self.iptv_import_worker.isRunning():
+            return
+        if not self.iptv_refresh_queue:
+            return
+        source_id = self.iptv_refresh_queue.pop(0)
+        source = next((item for item in self.iptv_library.sources() if str(item.get("id")) == source_id), None)
+        if not source or not source.get("enabled", True):
+            QTimer.singleShot(0, self._load_next_iptv_source)
+            return
+        kind = "local_playlist" if source.get("kind") == "local" else "playlist"
+        self._start_iptv_import(kind, str(source.get("url") or ""), source_id=source_id)
+
+    def _refresh_iptv_sources(self):
+        if not hasattr(self, "iptv_sources_list"):
+            return
+        sources = sorted(
+            self.iptv_library.sources(),
+            key=lambda item: int(item.get("priority", 0)),
+        )
+        selected = self.iptv_sources_list.currentItem()
+        selected_id = str((selected.data(Qt.UserRole) or {}).get("id") or "") if selected else ""
+        channel_counts = {}
+        for channel in self.iptv_channels:
+            source_id = str(channel.get("source_id") or "")
+            if source_id:
+                channel_counts[source_id] = channel_counts.get(source_id, 0) + 1
+
+        self.iptv_sources_list.clear()
+        if hasattr(self, "iptv_source_channels_list"):
+            self.iptv_source_channels_list.clear()
+        for source in sources:
+            source_id = str(source.get("id") or "")
+            state = "включён" if source.get("enabled", True) else "отключён"
+            rights = (
+                "права подтверждены пользователем"
+                if source.get("rights_confirmed_by_user")
+                else "права не подтверждены"
+            )
+            count = channel_counts.get(source_id, 0)
+            item = QListWidgetItem(
+                f"{source.get('name') or 'Источник'} · {state} · {rights} · каналов: {count}"
+            )
+            item.setData(Qt.UserRole, source)
+            item.setToolTip(str(source.get("url") or ""))
+            self.iptv_sources_list.addItem(item)
+            if source_id == selected_id:
+                self.iptv_sources_list.setCurrentItem(item)
+
+            if hasattr(self, "iptv_source_channels_list"):
+                source_item = QListWidgetItem(
+                    f"{source.get('name') or 'Источник'} · {source.get('kind') or 'playlist'} · "
+                    f"{state} · {rights} · каналов: {count} · приоритет: {source.get('priority', 0)}"
+                )
+                source_item.setData(Qt.UserRole, source)
+                source_item.setToolTip(str(source.get("url") or ""))
+                self.iptv_source_channels_list.addItem(source_item)
+
+        if hasattr(self, "iptv_sources_summary_lbl"):
+            enabled = sum(1 for source in sources if source.get("enabled", True))
+            total_channels = sum(channel_counts.values())
+            self.iptv_sources_summary_lbl.setText(
+                f"Источников: {len(sources)} · включено: {enabled} · "
+                f"каналов по источникам: {total_channels}. "
+                "Дважды щёлкните источник, чтобы открыть его управление."
+            )
+
+    def _open_iptv_source_in_playlist_manager(self, item):
+        source = item.data(Qt.UserRole) if item is not None else None
+        source_id = str((source or {}).get("id") or "")
+        if not source_id:
+            return
+        for row in range(self.iptv_sources_list.count()):
+            candidate = self.iptv_sources_list.item(row)
+            current = candidate.data(Qt.UserRole) or {}
+            if str(current.get("id") or "") == source_id:
+                self.iptv_sources_list.setCurrentItem(candidate)
+                self.iptv_tabs.setCurrentIndex(8)
+                return
+
+    def add_iptv_source(self):
+        name, ok = QInputDialog.getText(self, "Добавить IPTV-источник", "Название источника:")
+        if not ok or not name.strip():
+            return
+        url, ok = QInputDialog.getText(self, "Добавить IPTV-источник", "HTTP/HTTPS URL M3U/M3U8:")
+        if not ok or not url.strip():
+            return
+        try:
+            self.iptv_library.add_source(name.strip(), url.strip())
+            self._refresh_iptv_sources()
+            self.iptv_playlist_url.setText(url.strip())
+            self._start_iptv_import("playlist", url.strip())
+        except Exception as exc:
+            self.iptv_status_lbl.setText("Источник не добавлен: " + str(exc))
+
+
+    def confirm_iptv_source_rights(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Подтверждение прав на IPTV",
+            "Каталог IPTV-org — общественный список ссылок, а не лицензия на трансляцию. "
+            "Подтверждаете, что у вас есть право получать и воспроизводить потоки этого источника, "
+            "что он не требует обхода регистрации/подписки/DRM/геоблокировки и что его условия это разрешают?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self.iptv_library.update_source(str(source.get("id")), rights_confirmed_by_user=True)
+        for channel in self.iptv_channels:
+            if str(channel.get("source_id") or "") == str(source.get("id")):
+                channel["rights_confirmed_by_user"] = True
+                channel["rights_status"] = "Пользователь подтвердил права"
+        self.iptv_library.replace_channels(self.iptv_channels)
+        self._refresh_iptv_sources()
+        self._refresh_iptv_lists()
+        self.iptv_status_lbl.setText("Сохранено пользовательское подтверждение. Это не является юридической проверкой лицензии потока.")
+
+    def rename_iptv_source(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        name, ok = QInputDialog.getText(
+            self, "Переименовать источник", "Новое название:",
+            text=str(source.get("name") or "")
+        )
+        if ok and name.strip():
+            self.iptv_library.update_source(str(source.get("id")), name=name.strip())
+            self._refresh_iptv_sources()
+
+    def remove_iptv_source(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        if self.iptv_library.remove_source(str(source.get("id"))):
+            self.iptv_channels = self.iptv_library.channels()
+            self._refresh_iptv_sources()
+            self._refresh_iptv_lists()
+            self.iptv_status_lbl.setText("Источник и его каналы удалены; файлы и другие источники не затронуты.")
+
+
+    def toggle_selected_iptv_source(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        enabled = not bool(source.get("enabled", True))
+        self.iptv_library.update_source(str(source.get("id")), enabled=enabled)
+        self._refresh_iptv_sources()
+        self._refresh_iptv_lists()
+
+    def move_selected_iptv_source(self, direction):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        sources = sorted(self.iptv_library.sources(), key=lambda value: int(value.get("priority", 0)))
+        index = next((i for i, value in enumerate(sources) if str(value.get("id")) == str(source.get("id"))), -1)
+        target = index + int(direction)
+        if index < 0 or target < 0 or target >= len(sources):
+            return
+        sources[index], sources[target] = sources[target], sources[index]
+        for position, value in enumerate(sources):
+            self.iptv_library.update_source(str(value.get("id")), priority=position)
+        self._refresh_iptv_sources()
+        self.iptv_sources_list.setCurrentRow(target)
+
+    def load_selected_iptv_source(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        kind = "local_playlist" if source.get("kind") == "local" else "playlist"
+        self._start_iptv_import(kind, str(source.get("url") or ""), source_id=str(source.get("id") or ""))
+
+
+    def export_iptv_playlist(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Экспорт IPTV-плейлиста", "krai_iptv_backup.m3u",
+            "M3U (*.m3u);;Все файлы (*.*)"
+        )
+        if not path:
+            return
+        try:
+            lines = ["#EXTM3U"]
+            for channel in self.iptv_channels:
+                def safe(value):
+                    return str(value or "").replace('"', "").replace("\\r", " ").replace("\\n", " ").strip()
+                attrs = []
+                for key, value in (
+                    ("tvg-id", channel.get("tvg_id")),
+                    ("tvg-logo", channel.get("logo")),
+                    ("group-title", channel.get("group")),
+                    ("tvg-country", channel.get("country")),
+                    ("tvg-language", channel.get("language")),
+                ):
+                    if value:
+                        attrs.append(f'{key}="{safe(value)}"')
+                lines.append("#EXTINF:-1 " + " ".join(attrs) + "," + safe(channel.get("name")))
+                lines.append(safe(channel.get("url")))
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write("\n".join(lines) + "\n")
+            self.iptv_status_lbl.setText(f"Резервная копия плейлиста сохранена: {path}")
+        except OSError as exc:
+            self.iptv_status_lbl.setText("Ошибка экспорта: " + str(exc))
+
+
+    def _on_iptv_buffer_changed(self, value):
+        value = max(500, min(5000, int(value)))
+        self.db.set_setting("iptv_network_caching_ms", str(value))
+        self.iptv_buffer_value_lbl.setText(f"{value} мс")
+
+    def _schedule_iptv_reconnect(self):
+        checkbox = getattr(self, "iptv_auto_reconnect_checkbox", None)
+        if checkbox is not None and not checkbox.isChecked():
+            return
+        channel = self.iptv_current_channel
+        if not channel or not channel.get("rights_confirmed_by_user", False):
+            return
+        status = str(channel.get("availability_status") or "")
+        if status in ("Требует авторизации", "Доступ запрещён · проверьте права/регион", "Ошибка формата"):
+            return
+        delays = (2, 5, 10)
+        if self.iptv_reconnect_attempt >= len(delays):
+            self.iptv_status_lbl.setText("IPTV: автоматические попытки исчерпаны. Проверьте источник вручную.")
+            return
+        delay = delays[self.iptv_reconnect_attempt]
+        self.iptv_reconnect_attempt += 1
+        self.iptv_reconnect_generation += 1
+        generation = self.iptv_reconnect_generation
+        self.iptv_status_lbl.setText(f"Временная ошибка. Повторное подключение через {delay} сек. (попытка {self.iptv_reconnect_attempt}/3).")
+        QTimer.singleShot(delay * 1000, lambda token=generation: self._retry_iptv_channel(token))
+
+    def _retry_iptv_channel(self, generation):
+        if generation != self.iptv_reconnect_generation:
+            return
+        channel = self.iptv_current_channel
+        if not channel or not channel.get("rights_confirmed_by_user", False):
+            return
+        self._play_iptv_channel(channel, _retry=True)
+
+    def _on_iptv_auto_start_changed(self, enabled):
+        self.db.set_setting("iptv_auto_start_last", "1" if enabled else "0")
+        if enabled and not self.iptv_remember_last_checkbox.isChecked():
+            self.iptv_remember_last_checkbox.setChecked(True)
+
+    def _restore_last_iptv_channel(self):
+        if self._shutdown_requested or self.db.get_setting("iptv_auto_start_last", "0") != "1":
+            return
+        try:
+            saved = json.loads(self.db.get_setting("iptv_last_channel", "{}"))
+        except (TypeError, ValueError):
+            saved = {}
+        url = str(saved.get("url") or "")
+        channel = next((item for item in self.iptv_channels if str(item.get("url") or "") == url), None)
+        if channel:
+            self.switch_page("iptv")
+            self._play_iptv_channel(channel)
+        else:
+            self.iptv_status_lbl.setText("Последний канал не найден в сохранённых плейлистах.")
+
+    def load_iptv_russian_catalog(self):
+        from ..core.iptv import RUSSIAN_CATALOG_URL
+        self.iptv_playlist_url.setText(RUSSIAN_CATALOG_URL)
+        self._start_iptv_import("russian_catalog", RUSSIAN_CATALOG_URL)
+
+    def load_iptv_russian_language_catalog(self):
+        from ..core.iptv import RUSSIAN_LANGUAGE_CATALOG_URL
+        self.iptv_playlist_url.setText(RUSSIAN_LANGUAGE_CATALOG_URL)
+        self._start_iptv_import("playlist", RUSSIAN_LANGUAGE_CATALOG_URL)
+
+    def _iptv_current_list(self):
+        index = self.iptv_tabs.currentIndex()
+        if index == 1:
+            return self.iptv_all_channels_list
+        if index == 2:
+            return self.iptv_search_results_list
+        if index == 4:
+            return self.iptv_favorites_list
+        if index == 5:
+            return self.iptv_history_list
+        if index == 10:
+            return self.iptv_availability_list
+        return self.iptv_channel_list
+
+    def _populate_iptv_channel_view(self, target, channels, selected_url=""):
+        target.clear()
+        for channel in channels:
+            status = str(channel.get("availability_status") or "Не проверен")
+            rights = str(channel.get("rights_status") or "Права не подтверждены")
+            item = QListWidgetItem(
+                f"{channel.get('name') or 'Без названия'} · "
+                f"{channel.get('country') or '—'} · "
+                f"{channel.get('group') or 'Без категории'} · {status} · {rights}"
+            )
+            item.setData(Qt.UserRole, channel)
+            target.addItem(item)
+            if str(channel.get("url") or "") == selected_url:
+                target.setCurrentItem(item)
+
+    def _select_iptv_category_item(self, item):
+        category = str(item.data(Qt.UserRole) or "") if item is not None else ""
+        index = self.iptv_group_combo.findData(category)
+        if index >= 0:
+            self.iptv_group_combo.setCurrentIndex(index)
+            self.iptv_tabs.setCurrentIndex(2)
+
+    def _select_iptv_country_item(self, item):
+        country = str(item.data(Qt.UserRole) or "") if item is not None else ""
+        index = self.iptv_country_combo.findData(country)
+        if index >= 0:
+            self.iptv_country_combo.setCurrentIndex(index)
+            self.iptv_tabs.setCurrentIndex(2)
+
+    def _refresh_iptv_lists(self, *_args):
+        if not hasattr(self, "iptv_channel_list"):
+            return
+        selected = self._selected_iptv_channel()
+        selected_url = str(selected.get("url") or "") if selected else ""
+        query = self.iptv_search_input.text().strip().casefold()
+        old_group = self.iptv_group_combo.currentData()
+        old_country = self.iptv_country_combo.currentData()
+        old_language = self.iptv_language_combo.currentData()
+        enabled_source_ids = {
+            str(source.get("id")) for source in self.iptv_library.sources()
+            if source.get("enabled", True)
+        }
+        channels = [
+            item for item in self.iptv_channels
+            if not item.get("source_id") or str(item.get("source_id")) in enabled_source_ids
+        ]
+        source_priority = {
+            str(source.get("id")): int(source.get("priority", 0))
+            for source in self.iptv_library.sources()
+        }
+        channels.sort(key=lambda c: (
+            0 if str(c.get("country", "")).casefold() in ("ru", "russia", "россия")
+                 or str(c.get("language", "")).casefold() in ("ru", "rus", "russian", "русский") else 1,
+            source_priority.get(str(c.get("source_id") or ""), 9999),
+            str(c.get("name", "")).casefold(),
+        ))
+        unique_channels = []
+        seen_urls = set()
+        for channel in channels:
+            url_key = str(channel.get("url") or "").casefold()
+            if not url_key or url_key in seen_urls:
+                continue
+            seen_urls.add(url_key)
+            unique_channels.append(channel)
+        channels = unique_channels
+        groups = sorted(
+            {str(c.get("group") or "Без категории") for c in channels}
+            | {str(category) for c in channels for category in (c.get("categories") or []) if category},
+            key=str.casefold,
+        )
+        self.iptv_group_combo.blockSignals(True)
+        self.iptv_group_combo.clear()
+        self.iptv_group_combo.addItem("Все категории", "")
+        for group_name in groups:
+            self.iptv_group_combo.addItem(group_name, group_name)
+        group_index = self.iptv_group_combo.findData(old_group)
+        self.iptv_group_combo.setCurrentIndex(group_index if group_index >= 0 else 0)
+        self.iptv_group_combo.blockSignals(False)
+        countries = sorted({str(c.get("country") or "").upper() for c in channels if c.get("country")}, key=str.casefold)
+        self.iptv_country_combo.blockSignals(True)
+        self.iptv_country_combo.clear()
+        self.iptv_country_combo.addItem("Все страны", "")
+        for country in countries:
+            self.iptv_country_combo.addItem(country, country)
+        country_index = self.iptv_country_combo.findData(old_country)
+        self.iptv_country_combo.setCurrentIndex(country_index if country_index >= 0 else 0)
+        self.iptv_country_combo.blockSignals(False)
+        languages = sorted({str(c.get("language") or "").casefold() for c in channels if c.get("language")}, key=str.casefold)
+        self.iptv_language_combo.blockSignals(True)
+        self.iptv_language_combo.clear()
+        self.iptv_language_combo.addItem("Все языки", "")
+        for language in languages:
+            self.iptv_language_combo.addItem(language, language)
+        language_index = self.iptv_language_combo.findData(old_language)
+        self.iptv_language_combo.setCurrentIndex(language_index if language_index >= 0 else 0)
+        self.iptv_language_combo.blockSignals(False)
+        group = str(self.iptv_group_combo.currentData() or "")
+        country = str(self.iptv_country_combo.currentData() or "")
+        language = str(self.iptv_language_combo.currentData() or "")
+        filtered = []
+        for channel in channels:
+            haystack = " ".join(
+                [str(channel.get(k) or "") for k in ("name", "country", "language", "group", "tvg_id")]
+                + [str(value) for value in (channel.get("categories") or [])]
+            ).casefold()
+            if query and query not in haystack:
+                continue
+            channel_categories = set(channel.get("categories") or [])
+            if group and group != str(channel.get("group") or "Без категории") and group not in channel_categories:
+                continue
+            if country and str(channel.get("country") or "").upper() != country:
+                continue
+            if language and str(channel.get("language") or "").casefold() != language:
+                continue
+            filtered.append(channel)
+        self.iptv_channel_list.clear()
+        for channel in filtered:
+            status = str(channel.get("availability_status") or "Не проверен")
+            rights = str(channel.get("rights_status") or "Права не подтверждены")
+            item = QListWidgetItem(f"{channel.get('name') or 'Без названия'} · {channel.get('country') or '—'} · {channel.get('group') or 'Без категории'} · {status} · {rights}")
+            item.setData(Qt.UserRole, channel)
+            if os.path.exists(self.logo_path):
+                item.setIcon(QIcon(self.logo_path))
+            self.iptv_channel_list.addItem(item)
+            logo_url = str(channel.get("logo") or "")
+            if logo_url.startswith("https://"):
+                self._load_iptv_logo(item, logo_url)
+            if channel.get("url") == selected_url:
+                self.iptv_channel_list.setCurrentItem(item)
+        self._populate_iptv_channel_view(
+            self.iptv_all_channels_list, channels, selected_url
+        )
+        self._populate_iptv_channel_view(
+            self.iptv_search_results_list, filtered, selected_url
+        )
+        self._populate_iptv_channel_view(
+            self.iptv_availability_list, channels, selected_url
+        )
+
+        category_counts = {}
+        country_counts = {}
+        for channel in channels:
+            category_values = set(channel.get("categories") or [])
+            category_values.add(str(channel.get("group") or "Без категории"))
+            for category in category_values:
+                category = str(category or "").strip()
+                if category:
+                    category_counts[category] = category_counts.get(category, 0) + 1
+            country_value = str(channel.get("country") or "").upper()
+            if country_value:
+                country_counts[country_value] = country_counts.get(country_value, 0) + 1
+
+        self.iptv_categories_list.clear()
+        for category, count in sorted(category_counts.items(), key=lambda pair: pair[0].casefold()):
+            category_item = QListWidgetItem(f"{category} · {count}")
+            category_item.setData(Qt.UserRole, category)
+            self.iptv_categories_list.addItem(category_item)
+
+        self.iptv_countries_list.clear()
+        for country_value, count in sorted(country_counts.items(), key=lambda pair: pair[0].casefold()):
+            country_item = QListWidgetItem(f"{country_value} · {count}")
+            country_item.setData(Qt.UserRole, country_value)
+            self.iptv_countries_list.addItem(country_item)
+
+        favorite_urls = set(self.iptv_library.favorites())
+        self.iptv_favorites_list.clear()
+        for channel in channels:
+            if channel.get("url") in favorite_urls:
+                item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
+                item.setData(Qt.UserRole, channel)
+                self.iptv_favorites_list.addItem(item)
+        self.iptv_history_list.clear()
+        known = {str(c.get("url")): c for c in channels}
+        for entry in self.iptv_library.history():
+            channel = dict(known.get(str(entry.get("url")), entry))
+            item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
+            item.setData(Qt.UserRole, channel)
+            self.iptv_history_list.addItem(item)
+        self.iptv_status_lbl.setText(f"Каналов: {len(channels)} · по фильтру: {len(filtered)}. Поток ещё не проверен.")
+        self._on_iptv_selection_changed()
+
+
+    def _load_iptv_logo(self, item, url):
+        if not url.startswith("https://"):
+            return
+        try:
+            reply = self._online_artwork_manager.get(QNetworkRequest(QUrl(url)))
+            self.iptv_artwork_replies[reply] = item
+            reply.finished.connect(lambda current=reply: self._finish_iptv_logo(current))
+        except Exception:
+            logger.debug("Could not request IPTV channel logo", exc_info=True)
+
+    def _finish_iptv_logo(self, reply):
+        item = self.iptv_artwork_replies.pop(reply, None)
+        try:
+            payload = bytes(reply.readAll())
+            pixmap = QPixmap()
+            if item is not None and item.listWidget() is not None and pixmap.loadFromData(payload):
+                item.setIcon(QIcon(pixmap.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+        except (RuntimeError, TypeError, ValueError):
+            logger.debug("Could not apply IPTV logo", exc_info=True)
+        finally:
+            reply.deleteLater()
+
+    def _selected_iptv_channel(self):
+        item = self._iptv_current_list().currentItem()
+        data = item.data(Qt.UserRole) if item is not None else None
+        return data if isinstance(data, dict) else None
+
+    def _on_iptv_selection_changed(self):
+        channel = self._selected_iptv_channel()
+        self.iptv_play_button.setEnabled(bool(channel and channel.get("url")))
+        self.iptv_favorite_button.setEnabled(bool(channel))
+        if not channel:
+            self.iptv_programme_lbl.setText("EPG: выберите канал")
+            self.iptv_next_programme_lbl.setText("Далее: —")
+            self.iptv_programme_progress.setValue(0)
+            self._refresh_iptv_epg_list()
+            return
+        favorite = channel.get("url") in self.iptv_library.favorites()
+        self.iptv_favorite_button.setText("★ В избранном" if favorite else "☆ В избранное")
+        self._refresh_iptv_epg_display()
+
+    def _play_iptv_library_item(self, item):
+        data = item.data(Qt.UserRole) if item is not None else None
+        if isinstance(data, dict):
+            self._play_iptv_channel(data)
+
+    def play_selected_iptv_channel(self):
+        self._play_iptv_channel(self._selected_iptv_channel())
+
+    def _play_iptv_channel(self, channel, _retry=False):
+        if not _retry:
+            self.iptv_reconnect_generation += 1
+            self.iptv_reconnect_attempt = 0
+        if not channel or not channel.get("url"):
+            self.iptv_status_lbl.setText("Выберите канал с HTTP/HTTPS потоком.")
+            return
+        if not channel.get("rights_confirmed_by_user", False):
+            answer = QMessageBox.question(
+                self,
+                "Источник IPTV не проверен",
+                "Для этого источника нет подтверждения прав на трансляцию. IPTV-org не предоставляет "
+                "права на каналы. Продолжайте только если вы проверили официальные условия вещателя и "
+                "имеете право на воспроизведение. Не используйте потоки, требующие обхода входа, подписки, "
+                "DRM или региональных ограничений. Подтвердить права для этого источника?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                self.iptv_status_lbl.setText("Запуск отменён: права на источник не подтверждены.")
+                return
+            source_id = str(channel.get("source_id") or "")
+            if source_id:
+                self.iptv_library.update_source(source_id, rights_confirmed_by_user=True)
+                for saved in self.iptv_channels:
+                    if str(saved.get("source_id") or "") == source_id:
+                        saved["rights_confirmed_by_user"] = True
+                        saved["rights_status"] = "Пользователь подтвердил права"
+                self.iptv_library.replace_channels(self.iptv_channels)
+            channel["rights_confirmed_by_user"] = True
+            channel["rights_status"] = "Пользователь подтвердил права"
+        self.iptv_current_channel = dict(channel)
+        self.iptv_current_channel.pop("last_error", None)
+        self.iptv_current_channel["availability_status"] = "Проверяется"
+        self.iptv_current_channel["video_frame_confirmed"] = False
+        self.iptv_current_channel["audio_loopback_status"] = "pending"
+        self.iptv_current_channel["playback_duration_confirmed"] = False
+        self.iptv_current_channel["playing_duration_seconds"] = 0.0
+        self.iptv_playback_generation += 1
+        self.iptv_playing_since = 0.0
+        self._persist_iptv_channel_status(self.iptv_current_channel)
+        if self.pages.currentIndex() == 4:
+            try:
+                self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
+                self.engine.set_video_output(int(self.iptv_video_surface.winId()), force=True)
+            except Exception:
+                logger.exception("Could not bind LibVLC to IPTV video surface")
+        info = {
+            "file_path": str(channel["url"]),
+            "title": str(channel.get("name") or "IPTV"),
+            "artist": str(channel.get("group") or "Телевидение"),
+            "media_type": "video",
+            "provider": "IPTV",
+            "is_online": True,
+            "tvg_id": str(channel.get("tvg_id") or ""),
+            "source_url": str(channel.get("source") or ""),
+            "network_cache_ms": int(self.db.get_setting("iptv_network_caching_ms", "1500") or 1500),
+        }
+        self.engine.load_and_play(str(channel["url"]), media_info=info)
+        self.iptv_status_lbl.setText("LibVLC открывает канал. Ожидается подтверждение Playing.")
+
+    def toggle_iptv_favorite(self):
+        channel = self._selected_iptv_channel()
+        if not channel:
+            return
+        self.iptv_library.toggle_favorite(str(channel.get("url") or ""))
+        self._refresh_iptv_lists()
+
+    def load_iptv_playlist_url(self):
+        url = self.iptv_playlist_url.text().strip()
+        if url:
+            self._start_iptv_import("playlist", url)
+        else:
+            self.iptv_status_lbl.setText("Укажите URL M3U/M3U8.")
+
+    def load_iptv_epg_url(self):
+        url = self.iptv_epg_url.text().strip()
+        if url:
+            self.db.set_setting("iptv_epg_url", url)
+            self.db.set_setting("iptv_epg_local_path", "")
+            self._on_iptv_epg_interval_changed(self.iptv_epg_refresh_combo.currentIndex())
+            self._start_iptv_import("epg", url)
+        else:
+            self.iptv_status_lbl.setText("Укажите URL XMLTV.")
+
+    def _start_iptv_import(self, kind, url, source_id=""):
+        if self.iptv_import_worker is not None and self.iptv_import_worker.isRunning():
+            self.iptv_status_lbl.setText("Предыдущая загрузка IPTV/EPG ещё выполняется.")
+            return
+        self.iptv_pending_source_id = str(source_id or "")
+        self.iptv_pending_source_url = str(url or "")
+        self.iptv_status_lbl.setText("Загружаем источник в фоновом потоке…")
+        worker = IPTVImportWorker(kind, url, self)
+        worker.completed.connect(self._on_iptv_import_completed)
+        worker.finished.connect(lambda: setattr(self, "iptv_import_worker", None))
+        worker.finished.connect(self._load_next_iptv_source)
+        self.iptv_import_worker = worker
+        worker.start()
+
+    def _on_iptv_import_completed(self, kind, result, error):
+        if error:
+            self.iptv_status_lbl.setText("Ошибка источника: " + error)
+            return
+        if kind in ("playlist", "local_playlist", "russian_catalog"):
+            channels = [item.as_dict() if hasattr(item, "as_dict") else dict(item) for item in result]
+            source_id = str(getattr(self, "iptv_pending_source_id", "") or "")
+            source_url = str(getattr(self, "iptv_pending_source_url", "") or "")
+            source = next((item for item in self.iptv_library.sources()
+                           if (source_id and str(item.get("id")) == source_id)
+                           or (source_url and str(item.get("url") or "").casefold() == source_url.casefold())), None)
+            if source is None and source_url:
+                source_name = "Российский каталог IPTV-org" if kind == "russian_catalog" else source_url
+                try:
+                    source = self.iptv_library.add_source(source_name, source_url)
+                except Exception:
+                    source = None
+            if source is not None:
+                self.iptv_library.replace_source_channels(source, channels)
+                self._refresh_iptv_sources()
+            else:
+                self.iptv_library.replace_channels(channels)
+            self.iptv_channels = self.iptv_library.channels()
+            self._refresh_iptv_lists()
+            self.iptv_status_lbl.setText(
+                f"Загружено записей: {len(channels)}. Все потоки имеют статус «Не проверен» до реального запуска."
+            )
+        elif kind in ("epg", "epg_file"):
+            self.iptv_epg_channels, self.iptv_programmes = result
+            self.iptv_status_lbl.setText(f"EPG: {len(self.iptv_epg_channels)} каналов, {len(self.iptv_programmes)} передач.")
+            self._on_iptv_selection_changed()
+            self._refresh_iptv_epg_display()
+
+    def load_iptv_playlist_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Открыть IPTV-плейлист", "", "M3U (*.m3u *.m3u8);;Все файлы (*.*)")
+        if not path:
+            return
+        try:
+            source = next((item for item in self.iptv_library.sources()
+                           if item.get("kind") == "local" and str(item.get("url")) == os.path.abspath(path)), None)
+            if source is None:
+                source = self.iptv_library.add_source(os.path.basename(path), os.path.abspath(path), kind="local")
+            self._refresh_iptv_sources()
+            self._start_iptv_import("local_playlist", os.path.abspath(path), source_id=str(source.get("id") or ""))
+        except Exception as exc:
+            self.iptv_status_lbl.setText("Ошибка плейлиста: " + str(exc))
+
+    def load_iptv_epg_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Открыть XMLTV EPG", "", "XMLTV (*.xml *.xmltv *.gz);;Все файлы (*.*)")
+        if not path:
+            return
+        self.db.set_setting("iptv_epg_local_path", os.path.abspath(path))
+        self.db.set_setting("iptv_epg_url", "")
+        self.iptv_epg_refresh_timer.stop()
+        self._start_iptv_import("epg_file", os.path.abspath(path))
+
+    def _restore_saved_iptv_epg(self):
+        local_path = self.db.get_setting("iptv_epg_local_path", "")
+        remote_url = self.db.get_setting("iptv_epg_url", "")
+        if local_path:
+            if os.path.isfile(local_path):
+                self._start_iptv_import("epg_file", local_path)
+            else:
+                self.iptv_status_lbl.setText("Сохранённый локальный XMLTV-файл не найден.")
+        elif remote_url:
+            self.iptv_epg_url.setText(remote_url)
+            self._start_iptv_import("epg", remote_url)
+
+
+    def _persist_iptv_channel_status(self, channel):
+        url = str(channel.get("url") or "")
+        if not url:
+            return
+        source_id = str(channel.get("source_id") or "")
+        updated = []
+        for item in self.iptv_channels:
+            current = dict(item)
+            same_url = str(current.get("url") or "") == url
+            same_source = not source_id or str(current.get("source_id") or "") == source_id
+            if same_url and same_source:
+                current.update(channel)
+            updated.append(current)
+        self.iptv_channels = updated
+        self.iptv_library.replace_channels(updated)
+
+    def _start_iptv_audio_probe(self):
+        self._stop_iptv_audio_probe()
+        self.iptv_audio_probe_generation += 1
+        generation = self.iptv_audio_probe_generation
+        self.iptv_audio_probe_error = False
+        self.iptv_audio_probe_samples = 0
+        self.iptv_audio_probe_peak = 0.0
+        if self.iptv_current_channel:
+            self.iptv_current_channel["audio_loopback_status"] = "pending"
+        worker = AudioSpectrumWorker(self)
+        worker.spectrum_ready.connect(self._on_iptv_audio_spectrum)
+        worker.capture_error.connect(self._on_iptv_audio_probe_error)
+        worker.finished.connect(lambda current=worker: current.deleteLater())
+        self.iptv_audio_monitor = worker
+        worker.start()
+        QTimer.singleShot(6000, lambda token=generation: self._finish_iptv_audio_probe(token))
+
+    def _on_iptv_audio_spectrum(self, values):
+        try:
+            peak = max(float(value) for value in values) if values else 0.0
+        except (TypeError, ValueError):
+            return
+        self.iptv_audio_probe_peak = max(self.iptv_audio_probe_peak, peak)
+        if peak > 0.025:
+            self.iptv_audio_probe_samples += 1
+
+    def _on_iptv_audio_probe_error(self, message):
+        logger.info("IPTV WASAPI loopback probe unavailable: %s", message)
+        self.iptv_audio_probe_error = True
+        if self.iptv_current_channel:
+            self.iptv_current_channel["audio_loopback_status"] = "unavailable"
+            self._update_iptv_acceptance_status(self.iptv_current_channel)
+
+    def _finish_iptv_audio_probe(self, generation=None):
+        if generation is not None and generation != self.iptv_audio_probe_generation:
+            return
+        worker = self.iptv_audio_monitor
+        self.iptv_audio_monitor = None
+        if worker is not None and worker.isRunning():
+            worker.stop_capture()
+            worker.wait(1500)
+        channel = self.iptv_current_channel
+        if not channel:
+            return
+        channel["audio_loopback_status"] = (
+            "unavailable" if self.iptv_audio_probe_error
+            else ("detected" if self.iptv_audio_probe_samples >= 3 else "not_detected")
+        )
+        self._update_iptv_acceptance_status(channel)
+
+    def _stop_iptv_audio_probe(self):
+        self.iptv_audio_probe_generation += 1
+        worker = self.iptv_audio_monitor
+        self.iptv_audio_monitor = None
+        if worker is not None and worker.isRunning():
+            worker.stop_capture()
+            worker.wait(1500)
+
+    def _update_iptv_acceptance_status(self, channel):
+        frame = bool(channel.get("video_frame_confirmed"))
+        audio = channel.get("audio_loopback_status") == "detected"
+        pending = channel.get("audio_loopback_status") == "pending"
+        unavailable = channel.get("audio_loopback_status") == "unavailable"
+        duration = bool(channel.get("playback_duration_confirmed"))
+        if frame and audio and duration:
+            channel["availability_status"] = "Видеокадр + аудиовыход + длительность подтверждены"
+            self.iptv_status_lbl.setText("LibVLC выдал видеокадр, Windows WASAPI loopback зарегистрировал аудиосигнал, а непрерывное воспроизведение длилось не менее 5 секунд. Это ещё не заменяет ручную проверку слышимого звука.")
+        elif frame and audio:
+            channel["availability_status"] = "Видеокадр и аудиовыход подтверждены · проверяется длительность"
+            self.iptv_status_lbl.setText("Кадр и системный аудиосигнал получены. Ожидается подтверждение непрерывного воспроизведения не менее 5 секунд.")
+        elif frame and pending:
+            channel["availability_status"] = "Видеокадр подтверждён · проверяется звук"
+            self.iptv_status_lbl.setText("Видеокадр получен. Проверяем аудиовыход через WASAPI loopback.")
+        elif frame:
+            channel["availability_status"] = "Видеокадр подтверждён · звук не подтверждён"
+            self.iptv_status_lbl.setText("Видеокадр получен. Аудиовыход через WASAPI loopback не подтверждён.")
+        elif audio:
+            channel["availability_status"] = "Аудиовыход подтверждён · кадр не подтверждён"
+            self.iptv_status_lbl.setText("Аудиосигнал обнаружен на WASAPI loopback, но видеокадр не подтверждён.")
+        elif pending:
+            channel["availability_status"] = "LibVLC Playing · проверяется аудиовыход"
+            self.iptv_status_lbl.setText("LibVLC сообщает Playing. Проверяем аудиовыход; видеокадр ещё не подтверждён.")
+        elif unavailable:
+            channel["availability_status"] = "Проверка аудиовыхода недоступна · кадр не подтверждён"
+            self.iptv_status_lbl.setText("WASAPI loopback недоступен, видеокадр также не подтверждён.")
+        else:
+            channel["availability_status"] = "LibVLC Playing · кадр/звук/длительность не подтверждены"
+            self.iptv_status_lbl.setText("LibVLC сообщает Playing, но подтверждения видеокадра, аудиовыхода и устойчивой длительности пока нет.")
+        self._persist_iptv_channel_status(channel)
+        self._refresh_iptv_lists()
+
+    def _confirm_iptv_playback_duration(self, generation):
+        if generation != self.iptv_playback_generation:
+            return
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        channel = self.iptv_current_channel
+        if info.get("provider") != "IPTV" or not channel or not self.iptv_playing_since:
+            return
+        elapsed = max(0.0, time.monotonic() - self.iptv_playing_since)
+        required = 5.0
+        if not self.engine.is_playing():
+            return
+        if not _iptv_playback_duration_confirmed(elapsed, required):
+            remaining_ms = max(50, int((required - elapsed) * 1000))
+            QTimer.singleShot(
+                remaining_ms,
+                lambda token=generation: self._confirm_iptv_playback_duration(token),
+            )
+            return
+        channel["playing_duration_seconds"] = round(elapsed, 2)
+        channel["playback_duration_confirmed"] = True
+        self._update_iptv_acceptance_status(channel)
+
+    def _probe_iptv_video_frame(self):
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        channel = self.iptv_current_channel
+        if info.get("provider") != "IPTV" or not channel or self.engine.player is None:
+            return
+        path = ""
+        try:
+            player = self.engine.player
+            if not player.has_vout():
+                raise RuntimeError("LibVLC has no video output")
+            width, height = player.video_get_size(0)
+            if int(width) <= 0 or int(height) <= 0:
+                raise RuntimeError("LibVLC has not reported decoded frame dimensions")
+            fd, path = tempfile.mkstemp(prefix="krai_iptv_frame_", suffix=".png")
+            os.close(fd)
+            os.unlink(path)
+            result = player.video_take_snapshot(0, path, 0, 0)
+            if result != 0:
+                raise RuntimeError(f"LibVLC snapshot returned {result}")
+            channel_url = str(channel.get("url") or "")
+            QTimer.singleShot(
+                700,
+                lambda p=path, u=channel_url, w=int(width), h=int(height):
+                    self._finish_iptv_video_snapshot(p, u, w, h),
+            )
+            return
+        except Exception:
+            logger.info("IPTV frame verification unavailable", exc_info=True)
+        if path and os.path.exists(path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        channel["video_frame_confirmed"] = False
+        self._update_iptv_acceptance_status(channel)
+
+    def _finish_iptv_video_snapshot(self, path, channel_url, width, height):
+        channel = self.iptv_current_channel
+        if not channel or str(channel.get("url") or "") != channel_url:
+            if os.path.exists(path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            return
+        snapshot = QImage(path) if os.path.isfile(path) else QImage()
+        confirmed = not snapshot.isNull() and snapshot.width() > 0 and snapshot.height() > 0
+        if os.path.exists(path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        channel["video_frame_confirmed"] = bool(confirmed)
+        if confirmed:
+            channel["video_frame_size"] = [int(width), int(height)]
+        self._update_iptv_acceptance_status(channel)
+
+    def _on_iptv_engine_error(self, message):
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        if info.get("provider") != "IPTV":
+            return
+        detail = str(message or "")
+        lowered = detail.casefold()
+        if "401" in lowered or "unauthorized" in lowered or "authentication" in lowered:
+            status = "Требует авторизации"
+        elif "403" in lowered or "forbidden" in lowered:
+            status = "Доступ запрещён · проверьте права/регион"
+        elif any(token in lowered for token in ("timeout", "timed out", "connection reset", "network unreachable")):
+            status = "Временно недоступен"
+        elif any(token in lowered for token in ("codec", "demux", "format", "unsupported")):
+            status = "Ошибка формата"
+        else:
+            status = "Не работает"
+        channel = self.iptv_current_channel
+        if channel:
+            channel["availability_status"] = status
+            channel["last_error"] = detail[:500]
+            self._persist_iptv_channel_status(channel)
+        if status in ("Требует авторизации", "Доступ запрещён · проверьте права/регион", "Ошибка формата"):
+            self.iptv_reconnect_generation += 1
+        self.iptv_status_lbl.setText("IPTV: " + status + ". " + detail[:300])
+        self._refresh_iptv_lists()
+
+    def _on_iptv_engine_state_changed(self, state):
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        if info.get("provider") != "IPTV":
+            return
+        if state == "playing":
+            channel = self.iptv_current_channel or {"name": info.get("title", "IPTV"), "url": self.engine.current_path, "tvg_id": info.get("tvg_id", "")}
+            self.iptv_playback_generation += 1
+            playback_generation = self.iptv_playback_generation
+            self.iptv_playing_since = time.monotonic()
+            channel["availability_status"] = "LibVLC Playing · проверяется устойчивость потока"
+            channel["video_frame_confirmed"] = False
+            channel["audio_loopback_status"] = "pending"
+            channel["playback_duration_confirmed"] = False
+            channel["playing_duration_seconds"] = 0.0
+            QTimer.singleShot(
+                5000,
+                lambda token=playback_generation: self._confirm_iptv_playback_duration(token),
+            )
+            self.iptv_reconnect_attempt = 0
+            self.iptv_reconnect_generation += 1
+            channel.pop("last_error", None)
+            self.iptv_library.record_play(channel)
+            if self.db.get_setting("iptv_remember_last", "1") == "1":
+                self.db.set_setting("iptv_last_channel", json.dumps(channel, ensure_ascii=False))
+            self._persist_iptv_channel_status(channel)
+            self._refresh_iptv_lists()
+            self.iptv_status_lbl.setText("LibVLC подтвердил Playing. Проверяем видеокадр и системный аудиовыход.")
+            QTimer.singleShot(2500, self._probe_iptv_video_frame)
+            self._start_iptv_audio_probe()
+        elif state == "error":
+            self.iptv_playback_generation += 1
+            self._stop_iptv_audio_probe()
+            channel = self.iptv_current_channel
+            if channel:
+                if not channel.get("last_error"):
+                    channel["availability_status"] = "Не работает"
+                self._persist_iptv_channel_status(channel)
+            self.iptv_status_lbl.setText("IPTV: LibVLC сообщил ошибку запуска.")
+            self._refresh_iptv_lists()
+            self._schedule_iptv_reconnect()
+        elif state in ("stopped", "ended"):
+            self.iptv_playback_generation += 1
+            self._stop_iptv_audio_probe()
+            self.iptv_reconnect_generation += 1
+            if self.iptv_current_channel and not self.iptv_current_channel.get("playback_duration_confirmed"):
+                self.iptv_current_channel["availability_status"] = "Поток завершился до подтверждения устойчивого воспроизведения"
+                self._persist_iptv_channel_status(self.iptv_current_channel)
+            self.iptv_status_lbl.setText("IPTV: воспроизведение завершилось или остановлено.")
+
+
+    def toggle_iptv_fullscreen(self):
+        if self._iptv_fullscreen:
+            self.exit_iptv_fullscreen()
+            return
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        if info.get("provider") != "IPTV" or not self.engine.current_path:
+            self.iptv_status_lbl.setText("Сначала запустите IPTV-канал.")
+            return
+        page = self._iptv_page
+        surface = self.iptv_video_surface
+        self._iptv_fullscreen_saved = {
+            "maximized": self.isMaximized(),
+            "right_margins": self._right_col_layout.getContentsMargins(),
+            "right_spacing": self._right_col_layout.spacing(),
+            "page_margins": self._iptv_page_layout.getContentsMargins(),
+            "page_spacing": self._iptv_page_layout.spacing(),
+            "surface_minimum": surface.minimumSize(),
+            "surface_maximum": surface.maximumSize(),
+            "chrome": [],
+            "page_widgets": [],
+        }
+        chrome = [self.sidebar, self.page_header_lbl, self.scan_status_lbl,
+                  self.search_input, self.sort_combo, self.transport_bar]
+        for widget in chrome:
+            self._iptv_fullscreen_saved["chrome"].append((widget, widget.isVisible()))
+            widget.hide()
+        for widget in page.findChildren(QWidget):
+            if widget is surface:
+                continue
+            self._iptv_fullscreen_saved["page_widgets"].append((widget, widget.isVisible()))
+            widget.hide()
+        self._right_col_layout.setContentsMargins(0, 0, 0, 0)
+        self._right_col_layout.setSpacing(0)
+        self._iptv_page_layout.setContentsMargins(0, 0, 0, 0)
+        self._iptv_page_layout.setSpacing(0)
+        surface.setMinimumSize(0, 0)
+        surface.setMaximumSize(16777215, 16777215)
+        self.pages.setCurrentWidget(page)
+        self._current_page_key = "iptv"
+        self._iptv_fullscreen = True
+        self.showFullScreen()
+        surface.show()
+        surface.raise_()
+        self._bind_iptv_video_output()
+        window = FullscreenWindow(
+            self.exit_fullscreen, self.handle_media_key,
+            parent=self, transparent_overlay=True,
+        )
+        self._iptv_fullscreen_window = window
+        target_screen = self.screen()
+        window.setGeometry(target_screen.geometry() if target_screen else self.geometry())
+        panel = QFrame()
+        panel.setObjectName("IPTVFullscreenControls")
+        panel.setStyleSheet("""
+            QFrame#IPTVFullscreenControls {
+                background: rgba(15, 21, 27, 238);
+                border-top: 1px solid rgba(220, 232, 241, .42);
+                border-radius: 12px;
+            }
+            QFrame#IPTVFullscreenControls QLabel { color:#F1F5F8; background:transparent; border:none; font-weight:700; }
+            QFrame#IPTVFullscreenControls QPushButton {
+                color:#F1F5F8; background:rgba(150,166,180,.22);
+                border:1px solid rgba(235,244,250,.34); border-radius:9px;
+                padding:8px 14px; min-height:28px; font-weight:700;
+            }
+            QFrame#IPTVFullscreenControls QPushButton:hover { background:rgba(190,205,216,.34); }
+        """)
+        row = QHBoxLayout(panel)
+        row.setContentsMargins(18, 8, 18, 8)
+        self.iptv_fullscreen_title = QLabel(str(info.get("title") or "IPTV"))
+        row.addWidget(self.iptv_fullscreen_title, 1)
+        previous = QPushButton("◀ Канал")
+        previous.clicked.connect(lambda: self._step_iptv_channel(-1))
+        row.addWidget(previous)
+        play_pause = QPushButton("Пауза / Продолжить")
+        play_pause.clicked.connect(self.engine.toggle_play_pause)
+        row.addWidget(play_pause)
+        following = QPushButton("Канал ▶")
+        following.clicked.connect(lambda: self._step_iptv_channel(1))
+        row.addWidget(following)
+        stop = QPushButton("Стоп")
+        stop.clicked.connect(self.engine.stop)
+        row.addWidget(stop)
+        close = QPushButton("Выйти · Esc")
+        close.clicked.connect(self.exit_fullscreen)
+        row.addWidget(close)
+        window.set_controls_overlay(panel)
+        self._iptv_fullscreen_controls = panel
+        window.show()
+        window.start_mouse_tracking()
+        self.raise_()
+        self.activateWindow()
+
+    def exit_iptv_fullscreen(self):
+        if not self._iptv_fullscreen:
+            return
+        self._iptv_fullscreen = False
+        window = getattr(self, "_iptv_fullscreen_window", None)
+        if window is not None:
+            window.stop_mouse_tracking()
+            window.hide()
+            window.deleteLater()
+        self._iptv_fullscreen_window = None
+        controls = getattr(self, "_iptv_fullscreen_controls", None)
+        if controls is not None:
+            controls.hide()
+            controls.deleteLater()
+        self._iptv_fullscreen_controls = None
+        saved = getattr(self, "_iptv_fullscreen_saved", None) or {}
+        self._right_col_layout.setContentsMargins(*saved.get("right_margins", (20, 16, 20, 12)))
+        self._right_col_layout.setSpacing(saved.get("right_spacing", 14))
+        self._iptv_page_layout.setContentsMargins(*saved.get("page_margins", (0, 0, 0, 0)))
+        self._iptv_page_layout.setSpacing(saved.get("page_spacing", 8))
+        surface = self.iptv_video_surface
+        surface.setMinimumSize(saved.get("surface_minimum", QSize(0, 220)))
+        surface.setMaximumSize(saved.get("surface_maximum", QSize(16777215, 16777215)))
+        for widget, was_visible in saved.get("page_widgets", []):
+            widget.setVisible(bool(was_visible))
+        for widget, was_visible in saved.get("chrome", []):
+            widget.setVisible(bool(was_visible))
+        if saved.get("maximized", False):
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self._iptv_fullscreen_saved = None
+        surface.show()
+        QTimer.singleShot(0, self._bind_iptv_video_output)
+        self.raise_()
+        self.activateWindow()
+
+    def _step_iptv_channel(self, direction):
+        enabled_ids = {str(item.get("id")) for item in self.iptv_library.sources() if item.get("enabled", True)}
+        channels = [item for item in self.iptv_channels if not item.get("source_id") or str(item.get("source_id")) in enabled_ids]
+        if not channels:
+            return
+        current_url = str((self.iptv_current_channel or {}).get("url") or self.engine.current_path)
+        index = next((i for i, item in enumerate(channels) if str(item.get("url") or "") == current_url), -1)
+        next_index = (index + int(direction)) % len(channels)
+        channel = channels[next_index]
+        self._play_iptv_channel(channel)
+        for row in range(self.iptv_channel_list.count()):
+            item = self.iptv_channel_list.item(row)
+            data = item.data(Qt.UserRole) or {}
+            if str(data.get("url") or "") == str(channel.get("url") or ""):
+                self.iptv_channel_list.setCurrentRow(row)
+                break
+
     def _radio_current_list(self):
         index = self.radio_tabs.currentIndex()
         if index == 1:
@@ -3173,8 +4829,8 @@ class KraiMainWindow(QMainWindow):
         opacity_row.addWidget(QLabel("Прозрачность мини/компактного режима:"))
         self.mini_opacity_slider = QSlider(Qt.Horizontal)
         self.mini_opacity_slider.setRange(10, 100)
-        self.mini_opacity_slider.setSingleStep(5)
-        self.mini_opacity_slider.setPageStep(10)
+        self.mini_opacity_slider.setSingleStep(2)
+        self.mini_opacity_slider.setPageStep(2)
         self.mini_opacity_slider.setMinimumWidth(100)
         self.mini_opacity_slider.setMaximumWidth(220)
         self.mini_opacity_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -3182,7 +4838,7 @@ class KraiMainWindow(QMainWindow):
             saved_mini_opacity = int(self.db.get_setting("mini_window_opacity", "100"))
         except (TypeError, ValueError):
             saved_mini_opacity = 100
-        saved_mini_opacity = max(10, min(100, saved_mini_opacity))
+        saved_mini_opacity = _normalize_opacity_percent(saved_mini_opacity)
         self.mini_opacity_slider.setValue(saved_mini_opacity)
         self.mini_opacity_lbl = QLabel(f"{saved_mini_opacity}%")
         self.mini_opacity_slider.valueChanged.connect(self.on_mini_opacity_changed)
@@ -3376,31 +5032,29 @@ class KraiMainWindow(QMainWindow):
             self._normal_window_size = QSize(self.size())
             self._normal_minimum_size = QSize(self.minimumSize())
             self._mini_mode = True
-            opacity = max(10, min(100, int(self.db.get_setting("mini_window_opacity", "100"))))
+            opacity = _normalize_opacity_percent(
+                self.db.get_setting("mini_window_opacity", "100")
+            )
             self.setWindowOpacity(opacity / 100.0)
 
             self.main_content.hide()
             # Video pages hide the regular transport strip; compact mode must
             # explicitly expose it or the mini window becomes completely blank.
             self.transport_bar.show()
-            for widget in (
-                self.now_title_lbl,
-                self.now_sub_lbl,
-                self.cur_time_lbl,
-                self.seek_slider,
-                self.tot_time_lbl,
-                self.vol_slider,
-                self.vol_lbl,
-            ):
-                widget.hide()
+            # Keep the current title, playback clock, seek and master-volume
+            # control available in Mini Player. Only secondary metadata and
+            # shuffle/repeat actions are collapsed to preserve the compact UI.
+            self.now_sub_lbl.hide()
+            self.shuffle_btn.hide()
+            self.repeat_btn.hide()
 
-            self.transport_bar.setFixedHeight(78)
-            self.transport_bar.layout().setContentsMargins(9, 5, 9, 5)
+            self.transport_bar.setFixedHeight(112)
+            self.transport_bar.layout().setContentsMargins(12, 6, 12, 6)
             self.mini_mode_btn.set_icon_name("restore")
             self.mini_mode_btn.setToolTip("Вернуть полный режим")
-            self.setMinimumSize(390, 108)
+            self.setMinimumSize(600, 136)
             self.setMaximumSize(16777215, 16777215)
-            self.resize(430, 112)
+            self.resize(720, 142)
             self.setWindowTitle("KRAI PLAYER — Mini")
             self.mini_mode_btn.setFocus(Qt.OtherFocusReason)
             return
@@ -3416,6 +5070,8 @@ class KraiMainWindow(QMainWindow):
             self.tot_time_lbl,
             self.vol_slider,
             self.vol_lbl,
+            self.shuffle_btn,
+            self.repeat_btn,
         ):
             widget.show()
 
@@ -3536,6 +5192,22 @@ class KraiMainWindow(QMainWindow):
                 background: transparent;
                 border: none;
             }
+            QFrame#VisualizerFullscreenControls QSlider::groove:horizontal {
+                height: 5px;
+                background: rgba(160, 174, 186, 0.34);
+                border-radius: 2px;
+            }
+            QFrame#VisualizerFullscreenControls QSlider::sub-page:horizontal {
+                background: #D7E0E7;
+                border-radius: 2px;
+            }
+            QFrame#VisualizerFullscreenControls QSlider::handle:horizontal {
+                width: 13px;
+                margin: -5px 0;
+                border-radius: 6px;
+                background: #F4F7F9;
+                border: 1px solid #9EABB5;
+            }
         """)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(26, 9, 26, 10)
@@ -3570,6 +5242,45 @@ class KraiMainWindow(QMainWindow):
         modes.addWidget(self._visualizer_fullscreen_style_selector)
         modes.addStretch()
         layout.addLayout(modes)
+
+        seek_row = QHBoxLayout()
+        seek_row.setSpacing(8)
+        self.visualizer_fullscreen_cur_time_lbl = ClickableLabel("00:00")
+        self.visualizer_fullscreen_cur_time_lbl.setCursor(Qt.PointingHandCursor)
+        self.visualizer_fullscreen_cur_time_lbl.setMinimumWidth(68)
+        self.visualizer_fullscreen_cur_time_lbl.setAlignment(
+            Qt.AlignRight | Qt.AlignVCenter
+        )
+        self.visualizer_fullscreen_cur_time_lbl.setToolTip(
+            "Нажмите, чтобы переключить прошедшее/оставшееся время"
+        )
+        self.visualizer_fullscreen_cur_time_lbl.clicked.connect(
+            self.toggle_time_display_mode
+        )
+        self.visualizer_fullscreen_seek_slider = QSlider(Qt.Horizontal)
+        self.visualizer_fullscreen_seek_slider.setRange(0, 1000)
+        self.visualizer_fullscreen_seek_slider.setMinimumWidth(160)
+        self.visualizer_fullscreen_seek_slider.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed
+        )
+        self.visualizer_fullscreen_seek_slider.sliderPressed.connect(
+            lambda: setattr(self, "_is_seeking", True)
+        )
+        self.visualizer_fullscreen_seek_slider.sliderMoved.connect(
+            self.on_visualizer_fullscreen_seek_moved
+        )
+        self.visualizer_fullscreen_seek_slider.sliderReleased.connect(
+            self.on_visualizer_fullscreen_seek_released
+        )
+        self.visualizer_fullscreen_tot_time_lbl = QLabel("—:—")
+        self.visualizer_fullscreen_tot_time_lbl.setMinimumWidth(68)
+        self.visualizer_fullscreen_tot_time_lbl.setAlignment(
+            Qt.AlignLeft | Qt.AlignVCenter
+        )
+        seek_row.addWidget(self.visualizer_fullscreen_cur_time_lbl)
+        seek_row.addWidget(self.visualizer_fullscreen_seek_slider, 1)
+        seek_row.addWidget(self.visualizer_fullscreen_tot_time_lbl)
+        layout.addLayout(seek_row)
 
         transport = QHBoxLayout()
         transport.setSpacing(10)
@@ -3629,6 +5340,19 @@ class KraiMainWindow(QMainWindow):
         self.visualizer_fullscreen_vol_slider.blockSignals(True)
         self.visualizer_fullscreen_vol_slider.setValue(self.vol_slider.value())
         self.visualizer_fullscreen_vol_slider.blockSignals(False)
+        position_ms = self.engine.get_position_ms()
+        duration_ms = self.engine.get_duration_ms()
+        self.visualizer_fullscreen_cur_time_lbl.setText(
+            format_track_position(position_ms, duration_ms, self._show_remaining_time)
+        )
+        self.visualizer_fullscreen_tot_time_lbl.setText(
+            format_ms(duration_ms) if duration_ms > 0 else "—:—"
+        )
+        self.visualizer_fullscreen_seek_slider.setEnabled(duration_ms > 0)
+        if duration_ms > 0:
+            self.visualizer_fullscreen_seek_slider.setValue(
+                max(0, min(1000, int(position_ms * 1000 / duration_ms)))
+            )
         self._sync_visualizer_style_buttons()
         return panel
 
@@ -3702,7 +5426,12 @@ class KraiMainWindow(QMainWindow):
         layout.addLayout(header)
 
         seek_row = QHBoxLayout()
-        self.fullscreen_cur_time_lbl = QLabel("00:00")
+        self.fullscreen_cur_time_lbl = ClickableLabel("00:00")
+        self.fullscreen_cur_time_lbl.setCursor(Qt.PointingHandCursor)
+        self.fullscreen_cur_time_lbl.setToolTip(
+            "Нажмите, чтобы переключить прошедшее/оставшееся время"
+        )
+        self.fullscreen_cur_time_lbl.clicked.connect(self.toggle_time_display_mode)
         self.fullscreen_seek_slider = QSlider(Qt.Horizontal)
         self.fullscreen_seek_slider.setRange(0, 1000)
         self.fullscreen_seek_slider.setMinimumWidth(240)
@@ -3710,7 +5439,7 @@ class KraiMainWindow(QMainWindow):
             lambda: setattr(self, "_is_seeking", True)
         )
         self.fullscreen_seek_slider.sliderReleased.connect(self.on_fullscreen_seek_released)
-        self.fullscreen_tot_time_lbl = QLabel("−00:00")
+        self.fullscreen_tot_time_lbl = QLabel("—:—")
         seek_row.addWidget(self.fullscreen_cur_time_lbl)
         seek_row.addWidget(self.fullscreen_seek_slider, 1)
         seek_row.addWidget(self.fullscreen_tot_time_lbl)
@@ -3778,9 +5507,12 @@ class KraiMainWindow(QMainWindow):
         # Build the fullscreen overlay from the current playback state, including paused playback.
         current_ms = self.engine.get_position_ms()
         duration_ms = self.engine.get_duration_ms()
-        self.fullscreen_cur_time_lbl.setText(format_ms(current_ms))
-        remaining_ms = max(0, duration_ms - current_ms)
-        self.fullscreen_tot_time_lbl.setText(f"−{format_ms(remaining_ms)}" if duration_ms > 0 else "−00:00")
+        self.fullscreen_cur_time_lbl.setText(
+            format_track_position(current_ms, duration_ms, self._show_remaining_time)
+        )
+        self.fullscreen_tot_time_lbl.setText(
+            format_ms(duration_ms) if duration_ms > 0 else "—:—"
+        )
         if duration_ms > 0:
             self.fullscreen_seek_slider.setValue(int((current_ms / duration_ms) * 1000))
         return panel
@@ -3793,8 +5525,30 @@ class KraiMainWindow(QMainWindow):
                 int((self.fullscreen_seek_slider.value() / 1000.0) * duration)
             )
 
+    def on_visualizer_fullscreen_seek_moved(self, value: int):
+        """Preview the selected position in the fullscreen visualizer transport."""
+        duration = self.engine.get_duration_ms()
+        if duration <= 0:
+            return
+        target = max(0, min(duration, int(value) * duration // 1000))
+        label = getattr(self, "visualizer_fullscreen_cur_time_lbl", None)
+        if label is not None:
+            label.setText(
+                format_track_position(target, duration, self._show_remaining_time)
+            )
+
+    def on_visualizer_fullscreen_seek_released(self):
+        self._is_seeking = False
+        duration = self.engine.get_duration_ms()
+        slider = getattr(self, "visualizer_fullscreen_seek_slider", None)
+        if duration > 0 and slider is not None:
+            target = max(0, min(duration, int(slider.value()) * duration // 1000))
+            self.engine.seek_ms(target)
+
     def _connect_signals(self):
         self.engine.state_changed.connect(self.on_engine_state_changed)
+        self.engine.state_changed.connect(self._on_iptv_engine_state_changed)
+        self.engine.error_occurred.connect(self._on_iptv_engine_error)
         self.engine.position_changed.connect(self.on_engine_position_changed)
         self.engine.media_loaded.connect(self.on_engine_media_loaded)
         self.engine.metadata_changed.connect(self._on_engine_metadata_changed)
@@ -3935,11 +5689,18 @@ class KraiMainWindow(QMainWindow):
         self.db.set_setting("crossfade_profile", str(profile))
 
     def on_mini_opacity_changed(self, percent: int):
-        """Persist mini-window opacity and apply it immediately while mini mode is active."""
-        percent = max(10, min(100, int(percent)))
-        self.mini_opacity_lbl.setText(f"{percent}%")
+        """Keep the slider, label, persisted value and native window opacity in sync."""
+        percent = _normalize_opacity_percent(percent)
+        slider = getattr(self, "mini_opacity_slider", None)
+        if slider is not None and slider.value() != percent:
+            slider.blockSignals(True)
+            slider.setValue(percent)
+            slider.blockSignals(False)
+        label = getattr(self, "mini_opacity_lbl", None)
+        if label is not None:
+            label.setText(f"{percent}%")
         self.db.set_setting("mini_window_opacity", str(percent))
-        if self._mini_mode:
+        if getattr(self, "_mini_mode", False):
             self.setWindowOpacity(percent / 100.0)
 
     def apply_ui_scale(self, *_):
@@ -4362,12 +6123,12 @@ class KraiMainWindow(QMainWindow):
 
     def switch_page(self, key: str, restore_playback: bool = True):
         mapping = {
-            "video": 0, "music": 1, "online": 2, "radio": 3, "settings": 4,
+            "video": 0, "music": 1, "online": 2, "radio": 3, "iptv": 4, "settings": 5,
         }
         titles = {
             "video": "Видео", "music": "Музыка",
             "online": "Онлайн музыка", "radio": "Онлайн радио",
-            "settings": "Настройки",
+            "iptv": "IPTV", "settings": "Настройки",
         }
         if key not in mapping:
             key = "video"
@@ -4376,7 +6137,7 @@ class KraiMainWindow(QMainWindow):
             # window. Close that host before selecting another page so no
             # music-owned native widget can survive above VideoPage.
             self.exit_visualizer_fullscreen()
-        if key != "video" and self._is_fullscreen:
+        if key != self._current_page_key and (getattr(self, "_is_fullscreen", False) or getattr(self, "_iptv_fullscreen", False)):
             # Leaving the Video page while fullscreen must tear down the
             # topmost controller, restore the normal/maximized main window and
             # reinstate the saved layout before another page becomes active.
@@ -4387,7 +6148,7 @@ class KraiMainWindow(QMainWindow):
                 int(getattr(self, "_video_page_layout_sync_generation", 0)) + 1
             )
 
-        target_tab = "video" if key == "video" else ("music" if key in ("music", "online", "radio") else None)
+        target_tab = "video" if key in ("video", "iptv") else ("music" if key in ("music", "online", "radio") else None)
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         current_type = media_info.get("media_type")
         current_tab = "music" if current_type == "audio" else ("video" if current_type == "video" else None)
@@ -4401,8 +6162,8 @@ class KraiMainWindow(QMainWindow):
         if key == "music":
             self._populate_playlists_list()
         self.transport_bar.setVisible(key != "video")
-        self.search_input.setVisible(key not in ("online", "radio"))
-        self.sort_combo.setVisible(key not in ("online", "radio"))
+        self.search_input.setVisible(key not in ("online", "radio", "iptv"))
+        self.sort_combo.setVisible(key not in ("online", "radio", "iptv"))
         self.page_header_lbl.setText(titles[key])
         for k, btn in self.nav_buttons.items():
             btn.setProperty("active", "true" if k == key else "false")
@@ -4413,7 +6174,36 @@ class KraiMainWindow(QMainWindow):
             self._restore_tab_playback_state(target_tab)
 
         if key == "video":
-            self._schedule_video_page_layout_sync()
+            if (getattr(self.engine, "current_media_info", {}) or {}).get("provider") == "IPTV":
+                QTimer.singleShot(0, self._bind_iptv_output_to_video_page)
+            else:
+                self._schedule_video_page_layout_sync()
+        elif key == "iptv":
+            QTimer.singleShot(0, self._bind_iptv_video_output)
+
+    def _bind_iptv_video_output(self):
+        if self._current_page_key != "iptv":
+            return False
+        if (getattr(self.engine, "current_media_info", {}) or {}).get("provider") != "IPTV":
+            return False
+        try:
+            self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
+            self.iptv_video_surface.show()
+            return self.engine.set_video_output(int(self.iptv_video_surface.winId()), force=True)
+        except Exception:
+            logger.exception("Could not bind LibVLC to IPTV video surface")
+            return False
+
+    def _bind_iptv_output_to_video_page(self):
+        if self._current_page_key != "video":
+            return False
+        try:
+            self.video_surface.setAttribute(Qt.WA_NativeWindow, True)
+            self.video_surface.show()
+            return self.engine.set_video_output(int(self.video_surface.winId()), force=True)
+        except Exception:
+            logger.exception("Could not restore the Video page output after IPTV")
+            return False
 
     def refresh_all_views(self):
         search = self.search_input.text()
@@ -5197,39 +6987,54 @@ class KraiMainWindow(QMainWindow):
         self._show_remaining_time = not self._show_remaining_time
         mode = "remaining" if self._show_remaining_time else "elapsed"
         self.db.set_setting("time_display_mode", mode)
-        self.cur_time_lbl.setText(
-            format_track_position(
-                self.engine.get_position_ms(),
-                self.engine.get_duration_ms(),
-                self._show_remaining_time,
-            )
+        current_ms = self.engine.get_position_ms()
+        duration_ms = self.engine.get_duration_ms()
+        time_text = format_track_position(
+            current_ms, duration_ms, self._show_remaining_time
         )
-        self.cur_time_lbl.setToolTip(
+        tooltip = (
             "Длительность неизвестна — показывается прошедшее время"
-            if self.engine.get_duration_ms() <= 0
+            if duration_ms <= 0
             else (
                 "Нажмите, чтобы показать прошедшее время"
                 if self._show_remaining_time
                 else "Нажмите, чтобы показать оставшееся время"
             )
         )
+        self.cur_time_lbl.setText(time_text)
+        self.cur_time_lbl.setToolTip(tooltip)
+        fullscreen_time = getattr(self, "fullscreen_cur_time_lbl", None)
+        if fullscreen_time is not None:
+            fullscreen_time.setText(time_text)
+            fullscreen_time.setToolTip(tooltip)
+        visualizer_time = getattr(self, "visualizer_fullscreen_cur_time_lbl", None)
+        if visualizer_time is not None:
+            visualizer_time.setText(time_text)
+            visualizer_time.setToolTip(tooltip)
 
     def on_engine_position_changed(self, cur_ms: int, dur_ms: int):
+        cur_ms = max(0, int(cur_ms))
+        dur_ms = max(0, int(dur_ms))
+        if dur_ms > 0:
+            cur_ms = min(cur_ms, dur_ms)
+
+        media_info = getattr(self.engine, "current_media_info", {}) or {}
+        is_video = media_info.get("media_type") == "video"
         if not self._is_seeking and dur_ms > 0:
-            value = int((cur_ms / dur_ms) * 1000)
+            value = max(0, min(1000, int((cur_ms / dur_ms) * 1000)))
             self.seek_slider.setValue(value)
-            if getattr(self, "fullscreen_seek_slider", None):
-                self.fullscreen_seek_slider.setValue(value)
-            if getattr(self, "video_seek_slider", None):
-                is_video = (self.engine.current_media_info or {}).get("media_type") == "video"
-                self.video_seek_slider.setEnabled(is_video)
-                if is_video:
-                    self.video_seek_slider.setValue(value)
-                    self._update_video_seek_labels(cur_ms, dur_ms)
-        remaining_text = (
-            f"−{format_ms(max(0, dur_ms - cur_ms))}"
-            if dur_ms > 0 else "—:—"
-        )
+            fullscreen_seek = getattr(self, "fullscreen_seek_slider", None)
+            if fullscreen_seek is not None:
+                fullscreen_seek.setValue(value)
+            video_seek = getattr(self, "video_seek_slider", None)
+            if video_seek is not None and is_video:
+                video_seek.setValue(value)
+        video_seek = getattr(self, "video_seek_slider", None)
+        if video_seek is not None:
+            video_seek.setEnabled(is_video and dur_ms > 0)
+        if is_video:
+            self._update_video_seek_labels(cur_ms, dur_ms)
+
         self.cur_time_lbl.setText(
             format_track_position(cur_ms, dur_ms, self._show_remaining_time)
         )
@@ -5249,8 +7054,27 @@ class KraiMainWindow(QMainWindow):
         ):
             self._ab_repeat_seek_in_progress = False
         if getattr(self, "fullscreen_cur_time_lbl", None):
-            self.fullscreen_cur_time_lbl.setText(format_ms(cur_ms))
-            self.fullscreen_tot_time_lbl.setText(remaining_text)
+            self.fullscreen_cur_time_lbl.setText(
+                format_track_position(cur_ms, dur_ms, self._show_remaining_time)
+            )
+            self.fullscreen_tot_time_lbl.setText(
+                format_ms(dur_ms) if dur_ms > 0 else "—:—"
+            )
+        visualizer_time = getattr(self, "visualizer_fullscreen_cur_time_lbl", None)
+        if visualizer_time is not None:
+            visualizer_time.setText(
+                format_track_position(cur_ms, dur_ms, self._show_remaining_time)
+            )
+            self.visualizer_fullscreen_tot_time_lbl.setText(
+                format_ms(dur_ms) if dur_ms > 0 else "—:—"
+            )
+            visualizer_seek = getattr(self, "visualizer_fullscreen_seek_slider", None)
+            if visualizer_seek is not None:
+                visualizer_seek.setEnabled(dur_ms > 0)
+                if dur_ms > 0 and not self._is_seeking:
+                    visualizer_seek.setValue(
+                        max(0, min(1000, int(cur_ms * 1000 / dur_ms)))
+                    )
         if (
             dur_ms > 0
             and 0 < dur_ms - cur_ms
@@ -5315,8 +7139,22 @@ class KraiMainWindow(QMainWindow):
             self._update_video_seek_labels(0, initial_duration)
         self.tot_time_lbl.setText(format_ms(initial_duration) if initial_duration > 0 else "00:00")
         if getattr(self, "fullscreen_cur_time_lbl", None):
-            self.fullscreen_cur_time_lbl.setText("00:00")
-            self.fullscreen_tot_time_lbl.setText(f"−{format_ms(initial_duration)}" if initial_duration > 0 else "−00:00")
+            self.fullscreen_cur_time_lbl.setText(
+                format_track_position(0, initial_duration, self._show_remaining_time)
+            )
+            self.fullscreen_tot_time_lbl.setText(
+                format_ms(initial_duration) if initial_duration > 0 else "—:—"
+            )
+        visualizer_time = getattr(self, "visualizer_fullscreen_cur_time_lbl", None)
+        if visualizer_time is not None:
+            visualizer_time.setText(
+                format_track_position(0, initial_duration, self._show_remaining_time)
+            )
+            self.visualizer_fullscreen_tot_time_lbl.setText(
+                format_ms(initial_duration) if initial_duration > 0 else "—:—"
+            )
+            self.visualizer_fullscreen_seek_slider.setEnabled(initial_duration > 0)
+            self.visualizer_fullscreen_seek_slider.setValue(0)
         self.music_title_lbl.setText(info.get("title", ""))
         self.music_title_lbl.setToolTip(info.get("title", ""))
         self.music_artist_lbl.setText(audio_details)
@@ -5554,10 +7392,12 @@ class KraiMainWindow(QMainWindow):
     def _update_video_seek_labels(self, position_ms: int, duration_ms: int):
         position_ms = max(0, int(position_ms))
         duration_ms = max(0, int(duration_ms))
+        if duration_ms > 0:
+            position_ms = min(position_ms, duration_ms)
         self.video_cur_time_lbl.setText(format_ms(position_ms))
         remaining_ms = max(0, duration_ms - position_ms)
         self.video_remaining_time_lbl.setText(
-            f"−{format_ms(remaining_ms)}" if duration_ms > 0 else "−00:00"
+            f"−{format_ms(remaining_ms)}" if duration_ms > 0 else "—:—"
         )
 
     def on_video_seek_moved(self, value: int):
@@ -5703,6 +7543,44 @@ class KraiMainWindow(QMainWindow):
         self.db.set_setting("repeat_mode", self.repeat_mode)
         self._refresh_repeat_icon()
 
+    def _on_iptv_audio_track_changed(self, _index=None):
+        track_id = self.iptv_audio_track_combo.currentData()
+        if track_id is not None:
+            self.engine.set_audio_track(int(track_id))
+
+    def _on_iptv_subtitle_track_changed(self, _index=None):
+        track_id = self.iptv_subtitle_track_combo.currentData()
+        if track_id is not None:
+            self.engine.set_subtitle_track(int(track_id))
+
+    def _populate_iptv_track_choices(self, audio_tracks, sub_tracks):
+        audio_combo = getattr(self, "iptv_audio_track_combo", None)
+        if audio_combo is not None:
+            current_audio = self.engine.get_current_audio_track()
+            audio_combo.blockSignals(True)
+            audio_combo.clear()
+            if audio_tracks:
+                for track_id, name in audio_tracks:
+                    audio_combo.addItem(str(name), int(track_id))
+                current_index = audio_combo.findData(int(current_audio))
+                if current_index >= 0:
+                    audio_combo.setCurrentIndex(current_index)
+            else:
+                audio_combo.addItem("Аудиодорожки не обнаружены", None)
+            audio_combo.blockSignals(False)
+
+        subtitle_combo = getattr(self, "iptv_subtitle_track_combo", None)
+        if subtitle_combo is not None:
+            current_subtitle = self.engine.get_current_subtitle_track()
+            subtitle_combo.blockSignals(True)
+            subtitle_combo.clear()
+            subtitle_combo.addItem("Выключены", -1)
+            for track_id, name in sub_tracks:
+                subtitle_combo.addItem(str(name), int(track_id))
+            current_index = subtitle_combo.findData(int(current_subtitle))
+            subtitle_combo.setCurrentIndex(current_index if current_index >= 0 else 0)
+            subtitle_combo.blockSignals(False)
+
     def on_tracks_updated(self, audio_tracks: list, sub_tracks: list):
         self.audio_track_combo.blockSignals(True)
         self.audio_track_combo.clear()
@@ -5715,6 +7593,7 @@ class KraiMainWindow(QMainWindow):
         for tid, name in sub_tracks:
             self.sub_track_combo.addItem(name, tid)
         self.sub_track_combo.blockSignals(False)
+        self._populate_iptv_track_choices(audio_tracks, sub_tracks)
 
     def show_video_context_menu(self, global_pos):
         if not self.engine.current_path:
@@ -5909,6 +7788,9 @@ class KraiMainWindow(QMainWindow):
         self.toggle_mini_mode()
 
     def toggle_fullscreen(self):
+        if getattr(self, "_current_page_key", "") == "iptv":
+            self.toggle_iptv_fullscreen()
+            return
         if self._is_fullscreen:
             self.exit_fullscreen()
             return
@@ -6126,6 +8008,9 @@ class KraiMainWindow(QMainWindow):
             return False
 
     def exit_fullscreen(self):
+        if getattr(self, "_iptv_fullscreen", False):
+            self.exit_iptv_fullscreen()
+            return
         if not self._is_fullscreen:
             return
 
@@ -6209,7 +8094,7 @@ class KraiMainWindow(QMainWindow):
         self._visualizer_fullscreen_window = FullscreenWindow(
             self.exit_visualizer_fullscreen, self.handle_media_key, show_now_playing=True
         )
-        self._visualizer_fullscreen_window.CONTROLS_HEIGHT = 196
+        self._visualizer_fullscreen_window.CONTROLS_HEIGHT = 232
         self._visualizer_fullscreen_window.setWindowTitle("KRAI PLAYER — Визуализатор")
         self._visualizer_fullscreen_window.setWindowFlag(Qt.FramelessWindowHint, True)
         self._visualizer_fullscreen_window.setStyleSheet("background-color: #080A10;")
@@ -6270,6 +8155,9 @@ class KraiMainWindow(QMainWindow):
         self._visualizer_fullscreen_escape = None
         self._visualizer_fullscreen_controls = None
         self._visualizer_fullscreen_style_selector = None
+        self.visualizer_fullscreen_cur_time_lbl = None
+        self.visualizer_fullscreen_seek_slider = None
+        self.visualizer_fullscreen_tot_time_lbl = None
         # Restore the player only after the fullscreen host has been closed.
         if getattr(self, "_visualizer_was_maximized", False):
             self.showMaximized()
