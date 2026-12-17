@@ -37,10 +37,14 @@ def _provider_search_cached(name, provider, query, limit):
     with _SEARCH_CACHE_LOCK:
         _SEARCH_CACHE[key] = (
             monotonic() + _CACHE_TTL_SECONDS,
-            provider, list(results),
+            provider,
+            list(results),
         )
         while len(_SEARCH_CACHE) > _CACHE_MAX_ENTRIES:
-            oldest = min(_SEARCH_CACHE, key=lambda cache_key: _SEARCH_CACHE[cache_key][0])
+            oldest = min(
+                _SEARCH_CACHE,
+                key=lambda cache_key: _SEARCH_CACHE[cache_key][0],
+            )
             _SEARCH_CACHE.pop(oldest, None)
     return results, False
 
@@ -49,7 +53,11 @@ class OnlineSearchWorker(QThread):
     results_ready = Signal(list, list)
 
     def __init__(
-        self, providers: dict, provider_key: str, query: str, parent=None,
+        self,
+        providers: dict,
+        provider_key: str,
+        query: str,
+        parent=None,
         timeout_seconds: float = 25.0,
         limit: int = 50,
         use_cache: bool = True,
@@ -80,12 +88,12 @@ class OnlineSearchWorker(QThread):
         )
         if not selected or self.isInterruptionRequested():
             if self.isInterruptionRequested():
-                errors.extend(f"{name}: поиск прерван" for name, _provider in selected)
-            self.results = results
-            self.errors = errors
+                errors.extend(
+                    f"{name}: поиск прерван" for name, _provider in selected
+                )
             self.results = list(results)
-        self.errors = list(errors)
-        self.results_ready.emit(results, errors)
+            self.errors = list(errors)
+            self.results_ready.emit(results, errors)
             return
 
         # Use daemon workers: provider socket timeouts may outlive the UI
@@ -100,7 +108,9 @@ class OnlineSearchWorker(QThread):
                         name, provider, self.query, self.limit
                     )
                 else:
-                    provider_results = list(provider.search(self.query, limit=self.limit) or [])
+                    provider_results = list(
+                        provider.search(self.query, limit=self.limit) or []
+                    )
                     cache_hit = False
                 completed.put((index, provider_results, None, cache_hit))
             except Exception as exc:
@@ -111,7 +121,9 @@ class OnlineSearchWorker(QThread):
         for index, (name, provider) in enumerate(selected):
             if not _ACTIVE_PROVIDER_CALLS.acquire(blocking=False):
                 completed.put((
-                    index, [], f"{name}: слишком много незавершённых сетевых запросов",
+                    index,
+                    [],
+                    f"{name}: слишком много незавершённых сетевых запросов",
                     False,
                 ))
                 continue
@@ -123,9 +135,11 @@ class OnlineSearchWorker(QThread):
             )
             try:
                 thread.start()
-            except Exception:
+            except Exception as exc:
                 _ACTIVE_PROVIDER_CALLS.release()
-                raise
+                completed.put((
+                    index, [], f"{name}: не удалось запустить поиск: {exc}", False
+                ))
 
         deadline = monotonic() + self.timeout_seconds
         received = {}
@@ -158,4 +172,6 @@ class OnlineSearchWorker(QThread):
                     f"{name}: поиск превысил лимит {self.timeout_seconds:g} с"
                 )
 
+        self.results = list(results)
+        self.errors = list(errors)
         self.results_ready.emit(results, errors)
