@@ -12,20 +12,108 @@ $BuildDir = Join-Path $Root "build"
 $ReleaseDir = Join-Path $Root "release"
 $PythonVersion = "3.11.9"
 $VlcVersion = "3.0.21"
+$VCRedistVersion = "14.51.36247"
 New-Item -ItemType Directory -Force -Path $Tools, $ReleaseDir, $RedistDir | Out-Null
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = "SilentlyContinue"
 
-function Download-File(
-    [string]$Url,
+function Assert-DownloadedFile(
     [string]$Path,
-    [long]$MinimumBytes = 100000,
-    [string]$FallbackUrl = ""
+    [string]$ExpectedSha256,
+    [string]$ExpectedSigner = ""
 ) {
-    # Never treat a partial download as a valid cached file.
-    if ((Test-Path $Path) -and (Get-Item $Path).Length -ge $MinimumBytes) {
-        Write-Host "Using cached file: $Path" -ForegroundColor Green
-        return
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Downloaded file is missing: $Path"
+    }
+    if ($ExpectedSha256 -notmatch '^[A-Fa-f0-9]{64}$') {
+        throw "A valid publisher SHA-256 is required for $Path."
+    }
+
+    $actualSha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    if ($actualSha256 -ne $ExpectedSha256.ToUpperInvariant()) {
+        throw "SHA-256 mismatch for $Path. Expected $ExpectedSha256, got $actualSha256."
+    }
+
+    if (![string]::IsNullOrWhiteSpace($ExpectedSigner)) {
+        $signature = Get-AuthenticodeSignature -FilePath $Path
+        if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
+            throw "Authenticode signature is not valid for ${Path}: $($signature.Status)."
+        }
+        if ($null -eq $signature.SignerCertificate -or
+            $signature.SignerCertificate.Subject -notlike "*$ExpectedSigner*") {
+            $subject = if ($signature.SignerCertificate) {
+                $signature.SignerCertificate.Subject
+            } else {
+                "<no signer certificate>"
+            }
+            throw "Unexpected signer for $Path. Expected '$ExpectedSigner', got '$subject'."
+        }
+    }
+}
+
+function Get-PublishedSha256(
+    [string]$Url,
+    [string]$Pattern = '(?i)(?<hash>[0-9a-f]{64})'
+) {
+    $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+    if (!$curlCommand) {
+        throw "curl.exe is not available for checksum retrieval."
+    }
+
+    $checksumPath = Join-Path $env:TEMP ("krai-checksum-" + [guid]::NewGuid().ToString("N") + ".txt")
+    try {
+        & $curlCommand.Source --location --fail --silent --show-error `
+            --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 30 `
+            --output $checksumPath $Url
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $checksumPath)) {
+            throw "Could not retrieve publisher checksum: $Url"
+        }
+
+        $contents = Get-Content -LiteralPath $checksumPath -Raw
+        $match = [regex]::Match($contents, $Pattern)
+        if (!$match.Success -or !$match.Groups["hash"].Success) {
+            throw "Publisher checksum file does not contain a SHA-256 value: $Url"
+        }
+        return $match.Groups["hash"].Value.ToUpperInvariant()
+    }
+    finally {
+        if (Test-Path -LiteralPath $checksumPath) {
+            Remove-Item -LiteralPath $checksumPath -Force
+        }
+    }
+}
+
+function Download-File {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [long]$MinimumBytes = 100000,
+        [string]$FallbackUrl = "",
+        [string]$ExpectedSha256 = "",
+        [string]$ChecksumUrl = "",
+        [string]$ChecksumPattern = '(?i)(?<hash>[0-9a-f]{64})',
+        [string]$ExpectedSigner = ""
+    )
+
+    if (![string]::IsNullOrWhiteSpace($ChecksumUrl)) {
+        $ExpectedSha256 = Get-PublishedSha256 -Url $ChecksumUrl -Pattern $ChecksumPattern
+    }
+    if ($ExpectedSha256 -notmatch '^[A-Fa-f0-9]{64}$') {
+        throw "Download is blocked: no trusted SHA-256 is configured for $Url."
+    }
+
+    # Cached build inputs are never trusted by size alone.
+    if ((Test-Path -LiteralPath $Path) -and
+        (Get-Item -LiteralPath $Path).Length -ge $MinimumBytes) {
+        try {
+            Assert-DownloadedFile -Path $Path -ExpectedSha256 $ExpectedSha256 -ExpectedSigner $ExpectedSigner
+            Write-Host "Using SHA-256 verified cache: $Path" -ForegroundColor Green
+            return
+        }
+        catch {
+            Write-Host "Cached file failed integrity verification; downloading again: $($_.Exception.Message)" -ForegroundColor Yellow
+            Remove-Item -LiteralPath $Path -Force
+        }
     }
 
     $urls = @($Url)
@@ -39,52 +127,41 @@ function Download-File(
         throw "curl.exe is not available on this Windows runner."
     }
 
-    if (Test-Path $Path) {
-        Remove-Item $Path -Force
-    }
-
     foreach ($currentUrl in $urls) {
         for ($attempt = 1; $attempt -le 4; $attempt++) {
             try {
-                if (Test-Path $tempPath) {
-                    Remove-Item $tempPath -Force
+                if (Test-Path -LiteralPath $tempPath) {
+                    Remove-Item -LiteralPath $tempPath -Force
                 }
 
                 Write-Host "Downloading (attempt $attempt/4): $currentUrl" -ForegroundColor Cyan
-
                 & $curlCommand.Source `
-                    --location `
-                    --fail `
-                    --silent `
-                    --show-error `
-                    --retry 3 `
-                    --retry-all-errors `
-                    --retry-delay 3 `
-                    --connect-timeout 30 `
-                    --output $tempPath `
-                    $currentUrl
+                    --location --fail --silent --show-error `
+                    --retry 3 --retry-all-errors --retry-delay 3 `
+                    --connect-timeout 30 --output $tempPath $currentUrl
 
                 if ($LASTEXITCODE -ne 0) {
                     throw "curl.exe exited with code $LASTEXITCODE."
                 }
-
-                if (!(Test-Path $tempPath)) {
+                if (!(Test-Path -LiteralPath $tempPath)) {
                     throw "The download did not create a file."
                 }
 
-                $downloadedBytes = (Get-Item $tempPath).Length
+                $downloadedBytes = (Get-Item -LiteralPath $tempPath).Length
                 if ($downloadedBytes -lt $MinimumBytes) {
                     throw "Downloaded file is too small: $downloadedBytes bytes; expected at least $MinimumBytes."
                 }
 
+                # Validate the temporary file before it can enter the build cache.
+                Assert-DownloadedFile -Path $tempPath -ExpectedSha256 $ExpectedSha256 -ExpectedSigner $ExpectedSigner
                 Move-Item -LiteralPath $tempPath -Destination $Path -Force
-                Write-Host "Download verified: $Path ($downloadedBytes bytes)" -ForegroundColor Green
+                Write-Host "Download verified: $Path ($downloadedBytes bytes; SHA-256 $ExpectedSha256)" -ForegroundColor Green
                 return
             }
             catch {
                 Write-Host "Download attempt failed: $($_.Exception.Message)" -ForegroundColor Yellow
-                if (Test-Path $tempPath) {
-                    Remove-Item $tempPath -Force
+                if (Test-Path -LiteralPath $tempPath) {
+                    Remove-Item -LiteralPath $tempPath -Force
                 }
                 if ($attempt -lt 4) {
                     Start-Sleep -Seconds 5
@@ -93,7 +170,7 @@ function Download-File(
         }
     }
 
-    throw "All download attempts failed: $Path"
+    throw "All download attempts failed integrity verification: $Path"
 }
 
 try {
@@ -102,7 +179,7 @@ try {
     if (!(Test-Path $PythonExe)) {
         New-Item -ItemType Directory -Force -Path $PyDir | Out-Null
         $pythonInstaller = Join-Path $Tools "python-$PythonVersion-amd64.exe"
-        Download-File "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-amd64.exe" $pythonInstaller 10000000
+        Download-File -Url "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-amd64.exe" -Path $pythonInstaller -MinimumBytes 10000000 -ExpectedSha256 "5EE42C4EEE1E6B4464BB23722F90B45303F79442DF63083F05322F1785F5FDDE"
         $args = @('/quiet', 'InstallAllUsers=0', "TargetDir=`"$PyDir`"", 'Include_pip=1', 'Include_test=0', 'Include_launcher=0', 'PrependPath=0', 'Shortcuts=0')
         $proc = Start-Process -FilePath $pythonInstaller -ArgumentList $args -Wait -PassThru
         if ($proc.ExitCode -ne 0 -and !(Test-Path $PythonExe)) { throw "Python build runtime setup failed: $($proc.ExitCode)" }
@@ -113,11 +190,10 @@ try {
     $VlcDll = Join-Path $VlcDir "libvlc.dll"
     if (!(Test-Path $VlcDll) -or !(Test-Path (Join-Path $VlcDir "plugins"))) {
         $vlcZip = Join-Path $Tools "vlc-$VlcVersion-win64.zip"
-        Download-File `
-            "https://get.videolan.org/vlc/$VlcVersion/win64/vlc-$VlcVersion-win64.zip" `
-            $vlcZip `
-            20000000 `
-            "https://download.videolan.org/pub/videolan/vlc/$VlcVersion/win64/vlc-$VlcVersion-win64.zip"
+        $vlcArchiveUrl = "https://get.videolan.org/vlc/$VlcVersion/win64/vlc-$VlcVersion-win64.zip"
+        Download-File -Url $vlcArchiveUrl -Path $vlcZip -MinimumBytes 20000000 `
+            -FallbackUrl "https://download.videolan.org/pub/videolan/vlc/$VlcVersion/win64/vlc-$VlcVersion-win64.zip" `
+            -ChecksumUrl "$vlcArchiveUrl.sha256"
 
         $extract = Join-Path $Tools "vlc_extract"
         if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
@@ -132,7 +208,7 @@ try {
 
     Write-Host "`n[3/7] Downloading Microsoft Visual C++ x64 runtime for offline installation..." -ForegroundColor Yellow
     $vcRedist = Join-Path $RedistDir "vc_redist.x64.exe"
-    Download-File "https://aka.ms/vs/17/release/vc_redist.x64.exe" $vcRedist 5000000
+    Download-File -Url "https://aka.ms/vs/18/release/$VCRedistVersion/VC_redist.x64.exe" -Path $vcRedist -MinimumBytes 5000000 -ExpectedSha256 "843068991DAAA1F73AD9F6239BCE4D0F6A07A51F18C37EA2A867E9BECA71295C" -ExpectedSigner "Microsoft Corporation"
 
     Write-Host "`n[4/7] Installing build dependencies into the temporary build environment..." -ForegroundColor Yellow
     & $PythonExe -m pip install --disable-pip-version-check --upgrade pip
@@ -301,11 +377,29 @@ if (!(Test-Path (Join-Path $appVlcDir "plugins"))) {
 
 Write-Host "VLC runtime successfully copied into application." -ForegroundColor Green
 
+    Write-Host "Running frozen EXE startup smoke test..." -ForegroundColor Yellow
+    $PreviousQtPlatform = $env:QT_QPA_PLATFORM
+    $env:QT_QPA_PLATFORM = "offscreen"
+    try {
+        & $appExe --smoke-test
+        if ($LASTEXITCODE -ne 0) {
+            throw "Frozen EXE startup smoke test failed with exit code $LASTEXITCODE."
+        }
+    }
+    finally {
+        if ($null -eq $PreviousQtPlatform) {
+            Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:QT_QPA_PLATFORM = $PreviousQtPlatform
+        }
+    }
+
     Write-Host "`n[7/7] Preparing Inno Setup and compiling the offline installer..." -ForegroundColor Yellow
     $iscc = Join-Path $InnoDir "ISCC.exe"
     if (!(Test-Path $iscc)) {
         $innoSetup = Join-Path $Tools "innosetup.exe"
-        Download-File "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe" $innoSetup 5000000
+        Download-File -Url "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe" -Path $innoSetup -MinimumBytes 5000000 -ChecksumUrl "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe.issig" -ChecksumPattern '(?i)file-hash\s+(?<hash>[0-9a-f]{64})'
         $proc = Start-Process -FilePath $innoSetup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$InnoDir`"") -Wait -PassThru
         if ($proc.ExitCode -ne 0 -and !(Test-Path $iscc)) { throw "Inno Setup installation failed: $($proc.ExitCode)" }
     }

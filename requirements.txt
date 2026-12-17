@@ -5,3 +5,5 @@ soundcard>=0.4.4,<1
 numpy>=1.26,<3
 pyinstaller>=6.6,<7
 pycaw>=20240210
+keyring>=25.6,<26
+pywin32>=306; platform_system == "Windows"
