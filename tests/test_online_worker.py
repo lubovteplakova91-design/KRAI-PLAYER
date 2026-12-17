@@ -192,18 +192,14 @@ def test_online_worker_cancellation_returns_completed_provider_results():
         "cancel",
         timeout_seconds=2,
     )
-    emitted = []
-    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
     worker.start()
     cancel = Timer(0.08, worker.requestInterruption)
     cancel.start()
     assert worker.wait(2000)
     cancel.join()
 
-    assert emitted
-    results, errors = emitted[0]
-    assert results == ["fast"]
-    assert any("slow: поиск прерван" == error for error in errors)
+    assert worker.results == ["fast"]
+    assert any("slow: поиск прерван" == error for error in worker.errors)
 
 
 def test_online_search_cancel_action_requests_interruption():

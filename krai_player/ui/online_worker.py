@@ -63,6 +63,8 @@ class OnlineSearchWorker(QThread):
         self.use_cache = bool(use_cache)
         self.cache_hits = 0
         self.cache_misses = 0
+        self.results = []
+        self.errors = []
 
     def run(self):
         results = []
@@ -77,7 +79,13 @@ class OnlineSearchWorker(QThread):
             else []
         )
         if not selected or self.isInterruptionRequested():
-            self.results_ready.emit(results, errors)
+            if self.isInterruptionRequested():
+                errors.extend(f"{name}: поиск прерван" for name, _provider in selected)
+            self.results = results
+            self.errors = errors
+            self.results = list(results)
+        self.errors = list(errors)
+        self.results_ready.emit(results, errors)
             return
 
         # Use daemon workers: provider socket timeouts may outlive the UI
