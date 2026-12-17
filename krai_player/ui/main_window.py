@@ -32,11 +32,13 @@ from ..core.online_music import create_online_providers
 from ..core.online_credentials import OnlineCredentialStore
 from ..core.radio_browser import RadioBrowserProvider
 from ..core.radio_library import RadioLibrary
+from ..core.iptv import IPTVLibrary, parse_xmltv, load_m3u_file, current_programme
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
 from .online_worker import OnlineSearchWorker, clear_online_search_cache
 from .radio_worker import RadioSearchWorker, RadioClickWorker
+from .iptv_worker import IPTVImportWorker
 from .discovery_worker import DiscoveryWorker
 
 logger = logging.getLogger(__name__)
@@ -1396,6 +1398,12 @@ class KraiMainWindow(QMainWindow):
         )
         self.radio_provider = RadioBrowserProvider()
         self.radio_library = RadioLibrary(self.db)
+        self.iptv_library = IPTVLibrary(self.db)
+        self.iptv_channels = self.iptv_library.channels()
+        self.iptv_epg_channels = {}
+        self.iptv_programmes = []
+        self.iptv_current_channel = None
+        self.iptv_import_worker = None
         self.radio_worker: RadioSearchWorker | None = None
         self.radio_click_workers: set[RadioClickWorker] = set()
         self.discovery_worker: DiscoveryWorker | None = None
@@ -1585,6 +1593,7 @@ class KraiMainWindow(QMainWindow):
             ("music", "🎵   Музыка"),
             ("online", "🌐   Онлайн музыка"),
             ("radio", "📻   Онлайн радио"),
+            ("iptv", "📺   IPTV"),
             ("settings", "⚙   Настройки"),
         ]:
             btn = QPushButton(text)
@@ -1657,6 +1666,7 @@ class KraiMainWindow(QMainWindow):
         self.pages.addWidget(self._build_music_page())
         self.pages.addWidget(self._build_online_page())
         self.pages.addWidget(self._build_radio_page())
+        self.pages.addWidget(self._build_iptv_page())
         self.pages.addWidget(self._build_settings_page())
         right_col.addWidget(self.pages, 1)
 
