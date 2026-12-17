@@ -162,9 +162,19 @@ def test_time_format_toggle_updates_visualizer_fullscreen_clock():
     assert window.visualizer_fullscreen_cur_time_lbl.text == "−01:00"
 
 
+class CallableSlider:
+    def __init__(self, value=0):
+        self._value = int(value)
+
+    def setValue(self, value):
+        self._value = int(value)
+
+    def value(self):
+        return self._value
+
+
 def test_fullscreen_visualizer_seek_release_uses_shared_libvlc_engine_position():
-    slider = Slider()
-    slider.setValue(625)
+    slider = CallableSlider(625)
     selected = []
     owner = SimpleNamespace(
         engine=SimpleNamespace(
@@ -295,6 +305,8 @@ def _mini_window_owner():
     owner.resize = lambda *args: owner.resized.append(args)
     owner.setMinimumSize = lambda *args: owner.minimum_sizes.append(args)
     owner.setMaximumSize = lambda *args: owner.maximum_sizes.append(args)
+    owner.raise_ = lambda: None
+    owner.activateWindow = lambda: None
     return owner
 
 
