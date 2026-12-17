@@ -35,7 +35,10 @@ from ..core.online_music import create_online_providers
 from ..core.online_credentials import OnlineCredentialStore
 from ..core.radio_browser import RadioBrowserProvider
 from ..core.radio_library import RadioLibrary
-from ..core.iptv import IPTVLibrary, parse_xmltv, load_m3u_file, current_programme
+from ..core.iptv import (
+    IPTVLibrary, parse_xmltv, load_m3u_file, current_programme,
+    match_xmltv_channel_id,
+)
 from ..core.audio_visualizer import AudioSpectrumWorker
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
@@ -2804,9 +2807,11 @@ class KraiMainWindow(QMainWindow):
 
     def _refresh_iptv_epg_display(self):
         channel = self._selected_iptv_channel() or self.iptv_current_channel or {}
-        channel_id = str(channel.get("tvg_id") or "")
+        channel_id = match_xmltv_channel_id(channel, self.iptv_epg_channels)
         if not channel_id or not self.iptv_programmes:
-            self.iptv_programme_lbl.setText("EPG: программа передач недоступна для выбранного канала.")
+            self.iptv_programme_lbl.setText(
+                "EPG: для выбранного канала нет однозначного сопоставления или программа не загружена."
+            )
             self.iptv_next_programme_lbl.setText("Далее: —")
             self.iptv_programme_progress.setValue(0)
             self._refresh_iptv_epg_list()
@@ -2849,10 +2854,18 @@ class KraiMainWindow(QMainWindow):
             return
         self.iptv_epg_list.clear()
         channel = self._selected_iptv_channel() or self.iptv_current_channel or {}
-        channel_id = str(channel.get("tvg_id") or "")
+        channel_id = match_xmltv_channel_id(channel, self.iptv_epg_channels)
         query = self.iptv_epg_search.text().strip().casefold()
         mode = str(self.db.get_setting("iptv_epg_timezone", "local"))
-        items = [item for item in self.iptv_programmes if not channel_id or item.channel_id == channel_id]
+        if channel:
+            items = [
+                item for item in self.iptv_programmes
+                if channel_id and item.channel_id == channel_id
+            ]
+        else:
+            items = list(self.iptv_programmes)
+        if channel and not channel_id:
+            self.iptv_epg_list.addItem("Нет однозначного соответствия XMLTV для выбранного канала.")
         for programme in sorted(items, key=lambda item: item.start):
             haystack = (programme.title + " " + programme.description + " " + programme.category).casefold()
             if query and query not in haystack:
