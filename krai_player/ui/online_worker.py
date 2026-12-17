@@ -91,11 +91,13 @@ class OnlineSearchWorker(QThread):
         self.timeout_seconds = max(0.1, float(timeout_seconds))
         self.limit = max(1, min(200, int(limit)))
         self.use_cache = bool(use_cache)
-        self.filters = {
+        raw_filters = {
             str(key): str(value).strip()
             for key, value in (filters or {}).items()
             if value not in (None, "", [], ())
         }
+        self.match_field = raw_filters.pop("match_field", "any")
+        self.filters = raw_filters
         self.page = max(0, int(page))
         self.cache_hits = 0
         self.cache_misses = 0
@@ -170,7 +172,7 @@ class OnlineSearchWorker(QThread):
                 # Audius/Jamendo search across both artist and title. Let the
                 # explicit field selector narrow the returned rows without
                 # pretending that every source exposes separate search fields.
-                match_field = self.filters.get("match_field", "any")
+                match_field = self.match_field
                 if match_field in {"artist", "title"} and self.query:
                     needle = self.query.casefold()
                     def field_matches(track):
