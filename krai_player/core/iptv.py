@@ -77,7 +77,7 @@ def _is_tokenized_or_xtream_url(value: str) -> bool:
     if "xtream" in host or path.endswith("/get.php") or "player_api.php" in path:
         return True
     segments = [part for part in path.strip("/").split("/") if part]
-    if len(segments) >= 3 and segments[0] in ("live", "movie", "series"):
+    if len(segments) >= 4 and segments[0] in ("live", "movie", "series"):
         return True
     restricted_query_keys = {
         "token", "access_token", "auth", "auth_key", "signature", "sig",
