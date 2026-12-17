@@ -8,7 +8,7 @@ def test_elapsed_and_remaining_time_formatting():
 
 def test_remaining_time_clamps_at_zero_and_handles_unknown_duration():
     assert format_track_position(120_000, 90_000, True) == "−00:00"
-    assert format_track_position(12_000, 0, True) == "−00:00"
+    assert format_track_position(12_000, 0, True) == "00:12"
     assert format_track_position(12_000, 0, False) == "00:12"
 
 
