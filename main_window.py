@@ -13,16 +13,8 @@ except Exception:
     comtypes = None
     AudioUtilities = None
 
-from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, Signal, QUrl
-from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QDesktopServices
-try:
-    from PySide6.QtWebEngineWidgets import QWebEngineView
-    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
-except ImportError:
-    QWebEngineView = None
-    QWebEnginePage = None
-    QWebEngineProfile = None
-
+from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
@@ -889,7 +881,6 @@ class KraiMainWindow(QMainWindow):
         for key, text in [
             ("video", "🎬   Видео"),
             ("music", "🎵   Музыка"),
-            ("zaycev", "🐇   ZAYCEV.NET"),
             ("settings", "⚙   Настройки"),
         ]:
             btn = QPushButton(text)
@@ -953,7 +944,6 @@ class KraiMainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_video_page())
         self.pages.addWidget(self._build_music_page())
-        self.pages.addWidget(self._build_zaycev_page())
         self.pages.addWidget(self._build_settings_page())
         right_col.addWidget(self.pages, 1)
 
@@ -1448,79 +1438,6 @@ class KraiMainWindow(QMainWindow):
         self.playlist_tracks_list.itemDoubleClicked.connect(self.on_playlist_track_double_clicked)
         rl.addWidget(self.playlist_tracks_list, 1)
         lay.addWidget(right, 1)
-        return page
-
-
-    def _build_zaycev_page(self) -> QWidget:
-        """Official ZAYCEV.NET player; no stream extraction or playback proxying."""
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-
-        toolbar = QHBoxLayout()
-        heading = QLabel("ОФИЦИАЛЬНЫЙ ПЛЕЕР ZAYCEV.NET")
-        heading.setStyleSheet("color: #C7D2DC; font-size: 11px; font-weight: 800; letter-spacing: 1px;")
-        toolbar.addWidget(heading)
-        toolbar.addStretch()
-
-        self.zaycev_back_btn = QPushButton("← Назад")
-        self.zaycev_forward_btn = QPushButton("Вперёд →")
-        self.zaycev_reload_btn = QPushButton("↻ Обновить")
-        self.zaycev_external_btn = QPushButton("Открыть в браузере ↗")
-        for button in (self.zaycev_back_btn, self.zaycev_forward_btn,
-                       self.zaycev_reload_btn, self.zaycev_external_btn):
-            button.setProperty("class", "NeonSecondary")
-            toolbar.addWidget(button)
-        layout.addLayout(toolbar)
-
-        if QWebEngineView is None:
-            notice = QLabel(
-                "Встроенный браузер недоступен в этой сборке. "
-                "Откройте официальный сайт во внешнем браузере."
-            )
-            notice.setWordWrap(True)
-            notice.setStyleSheet("color: #C7D2DC; padding: 18px;")
-            layout.addWidget(notice, 1)
-            self.zaycev_browser = None
-        else:
-            # Keep the official site's own login/session state between launches.
-            # This profile is isolated from the rest of KRAI and does not alter
-            # cookies, headers, or authentication for any other website.
-            profile_root = os.path.join(
-                os.getenv("APPDATA") or os.path.expanduser("~"),
-                "KRAI PLAYER",
-                "ZaycevWebProfile",
-            )
-            os.makedirs(profile_root, exist_ok=True)
-            self.zaycev_profile = QWebEngineProfile("KRAI-ZAYCEV", self)
-            self.zaycev_profile.setPersistentStoragePath(
-                os.path.join(profile_root, "storage")
-            )
-            self.zaycev_profile.setCachePath(os.path.join(profile_root, "cache"))
-            self.zaycev_profile.setPersistentCookiesPolicy(
-                QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
-            )
-            self.zaycev_profile.setHttpCacheType(
-                QWebEngineProfile.HttpCacheType.DiskHttpCache
-            )
-
-            self.zaycev_browser = QWebEngineView(page)
-            self.zaycev_browser.setObjectName("ZaycevOfficialBrowser")
-            official_page = QWebEnginePage(self.zaycev_profile, self.zaycev_browser)
-            self.zaycev_browser.setPage(official_page)
-            self.zaycev_browser.setUrl(QUrl("https://zaycev.net/"))
-            layout.addWidget(self.zaycev_browser, 1)
-            self.zaycev_back_btn.clicked.connect(self.zaycev_browser.back)
-            self.zaycev_forward_btn.clicked.connect(self.zaycev_browser.forward)
-            self.zaycev_reload_btn.clicked.connect(self.zaycev_browser.reload)
-
-        self.zaycev_external_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://zaycev.net/"))
-        )
-        self.zaycev_back_btn.setEnabled(QWebEngineView is not None)
-        self.zaycev_forward_btn.setEnabled(QWebEngineView is not None)
-        self.zaycev_reload_btn.setEnabled(QWebEngineView is not None)
         return page
 
     def _build_settings_page(self) -> QWidget:
@@ -2537,8 +2454,8 @@ class KraiMainWindow(QMainWindow):
             QTimer.singleShot(delay_ms, self._reattach_video_output)
 
     def switch_page(self, key: str, restore_playback: bool = True):
-        mapping = {"video": 0, "music": 1, "zaycev": 2, "settings": 3}
-        titles = {"video": "Видео", "music": "Музыка", "zaycev": "ZAYCEV.NET", "settings": "Настройки"}
+        mapping = {"video": 0, "music": 1, "settings": 2}
+        titles = {"video": "Видео", "music": "Музыка", "settings": "Настройки"}
         if key not in mapping:
             key = "video"
 
@@ -2554,13 +2471,8 @@ class KraiMainWindow(QMainWindow):
         if key == "music" and self._music_view_dirty:
             self._populate_music_list()
         # The global transport strip belongs to music playback, not the video library.
-        self.transport_bar.setVisible(key not in ("video", "zaycev"))
+        self.transport_bar.setVisible(key != "video")
         self.page_header_lbl.setText(titles[key])
-        # The ZAYCEV page has its own search controls; keep KRAI's local
-        # library search visible and unchanged on all other sections.
-        self.search_input.setVisible(key != "zaycev")
-        self.sort_combo.setVisible(key != "zaycev")
-        self.scan_status_lbl.setVisible(key != "zaycev")
         for k, btn in self.nav_buttons.items():
             btn.setProperty("active", "true" if k == key else "false")
             btn.style().unpolish(btn)
