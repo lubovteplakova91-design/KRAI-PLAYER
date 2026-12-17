@@ -218,3 +218,46 @@ def test_local_gzip_xmltv_file_loads_channel_and_programme(tmp_path):
     channels, programmes = load_xmltv_file(str(path))
     assert channels["news.ru"]["name"] == "News RU"
     assert programmes[0].title == "News at noon"
+
+
+
+def test_iptv_user_data_survives_real_sqlite_close_and_reopen(tmp_path):
+    from krai_player.core.database import MediaDatabase
+
+    database_path = tmp_path / "krai-player.db"
+    playlist_path = tmp_path / "owned-playlist.m3u"
+    playlist_path.write_text("#EXTM3U\\n", encoding="utf-8")
+    stream_url = "https://authorized.example/live/news.m3u8"
+
+    database = MediaDatabase(str(database_path))
+    library = IPTVLibrary(database)
+    source = library.add_source("Authorized local playlist", str(playlist_path), kind="local")
+    channel = IPTVChannel(
+        "Authorized News",
+        stream_url,
+        tvg_id="authorized.news",
+        group="Новости",
+        country="RU",
+        source=str(playlist_path),
+    )
+    assert library.replace_source_channels(source, [channel]) == 1
+    assert library.toggle_favorite(stream_url) is True
+    library.record_play(channel.as_dict())
+    library.update_source(source["id"], rights_confirmed_by_user=True)
+    database.set_setting("iptv_epg_local_path", str(tmp_path / "guide.xml"))
+    database.set_setting("iptv_network_caching_ms", "2500")
+    database.conn.close()
+
+    reopened_database = MediaDatabase(str(database_path))
+    reopened_library = IPTVLibrary(reopened_database)
+    try:
+        assert reopened_library.sources()[0]["id"] == source["id"]
+        assert reopened_library.sources()[0]["rights_confirmed_by_user"] is True
+        assert reopened_library.channels()[0]["url"] == stream_url
+        assert reopened_library.channels()[0]["name"] == "Authorized News"
+        assert reopened_library.favorites() == [stream_url]
+        assert reopened_library.history()[0]["url"] == stream_url
+        assert reopened_database.get_setting("iptv_epg_local_path") == str(tmp_path / "guide.xml")
+        assert reopened_database.get_setting("iptv_network_caching_ms") == "2500"
+    finally:
+        reopened_database.conn.close()
