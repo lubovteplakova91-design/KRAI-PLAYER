@@ -292,6 +292,16 @@ def _iptv_playback_duration_confirmed(duration_seconds, required_seconds=5.0) ->
     return duration >= required
 
 
+def _normalize_opacity_percent(value) -> int:
+    """Clamp compact-window opacity to the supported 2-percent grid (10–100)."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        numeric = 100.0
+    numeric = max(10.0, min(100.0, numeric))
+    return max(10, min(100, int(round(numeric / 2.0) * 2)))
+
+
 def _format_audio_stats(info: dict) -> str:
     """Append available numeric/codec details without inventing missing metadata."""
     artist = str((info or {}).get("artist") or "")
@@ -4819,8 +4829,8 @@ class KraiMainWindow(QMainWindow):
         opacity_row.addWidget(QLabel("Прозрачность мини/компактного режима:"))
         self.mini_opacity_slider = QSlider(Qt.Horizontal)
         self.mini_opacity_slider.setRange(10, 100)
-        self.mini_opacity_slider.setSingleStep(5)
-        self.mini_opacity_slider.setPageStep(10)
+        self.mini_opacity_slider.setSingleStep(2)
+        self.mini_opacity_slider.setPageStep(2)
         self.mini_opacity_slider.setMinimumWidth(100)
         self.mini_opacity_slider.setMaximumWidth(220)
         self.mini_opacity_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -4828,7 +4838,7 @@ class KraiMainWindow(QMainWindow):
             saved_mini_opacity = int(self.db.get_setting("mini_window_opacity", "100"))
         except (TypeError, ValueError):
             saved_mini_opacity = 100
-        saved_mini_opacity = max(10, min(100, saved_mini_opacity))
+        saved_mini_opacity = _normalize_opacity_percent(saved_mini_opacity)
         self.mini_opacity_slider.setValue(saved_mini_opacity)
         self.mini_opacity_lbl = QLabel(f"{saved_mini_opacity}%")
         self.mini_opacity_slider.valueChanged.connect(self.on_mini_opacity_changed)
@@ -5022,7 +5032,9 @@ class KraiMainWindow(QMainWindow):
             self._normal_window_size = QSize(self.size())
             self._normal_minimum_size = QSize(self.minimumSize())
             self._mini_mode = True
-            opacity = max(10, min(100, int(self.db.get_setting("mini_window_opacity", "100"))))
+            opacity = _normalize_opacity_percent(
+                self.db.get_setting("mini_window_opacity", "100")
+            )
             self.setWindowOpacity(opacity / 100.0)
 
             self.main_content.hide()
@@ -5583,11 +5595,18 @@ class KraiMainWindow(QMainWindow):
         self.db.set_setting("crossfade_profile", str(profile))
 
     def on_mini_opacity_changed(self, percent: int):
-        """Persist mini-window opacity and apply it immediately while mini mode is active."""
-        percent = max(10, min(100, int(percent)))
-        self.mini_opacity_lbl.setText(f"{percent}%")
+        """Keep the slider, label, persisted value and native window opacity in sync."""
+        percent = _normalize_opacity_percent(percent)
+        slider = getattr(self, "mini_opacity_slider", None)
+        if slider is not None and slider.value() != percent:
+            slider.blockSignals(True)
+            slider.setValue(percent)
+            slider.blockSignals(False)
+        label = getattr(self, "mini_opacity_lbl", None)
+        if label is not None:
+            label.setText(f"{percent}%")
         self.db.set_setting("mini_window_opacity", str(percent))
-        if self._mini_mode:
+        if getattr(self, "_mini_mode", False):
             self.setWindowOpacity(percent / 100.0)
 
     def apply_ui_scale(self, *_):
