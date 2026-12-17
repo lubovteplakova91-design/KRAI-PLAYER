@@ -2694,6 +2694,7 @@ class KraiMainWindow(QMainWindow):
         self.iptv_epg_timer.start()
         self.iptv_epg_refresh_timer = QTimer(self)
         self.iptv_epg_refresh_timer.timeout.connect(self._refresh_iptv_epg_from_saved_url)
+        self._on_iptv_epg_interval_changed(self.iptv_epg_refresh_combo.currentIndex())
         actions = QHBoxLayout()
         self.iptv_play_button = QPushButton("▶ Смотреть канал")
         self.iptv_play_button.clicked.connect(self.play_selected_iptv_channel)
@@ -3005,14 +3006,13 @@ class KraiMainWindow(QMainWindow):
         self.iptv_favorite_button.setEnabled(bool(channel))
         if not channel:
             self.iptv_programme_lbl.setText("EPG: выберите канал")
+            self.iptv_next_programme_lbl.setText("Далее: —")
+            self.iptv_programme_progress.setValue(0)
+            self._refresh_iptv_epg_list()
             return
         favorite = channel.get("url") in self.iptv_library.favorites()
         self.iptv_favorite_button.setText("★ В избранном" if favorite else "☆ В избранное")
-        programme = current_programme(self.iptv_programmes, str(channel.get("tvg_id") or ""))
-        if programme:
-            self.iptv_programme_lbl.setText("Сейчас: " + programme.title + (("\n" + programme.description) if programme.description else ""))
-        else:
-            self.iptv_programme_lbl.setText("EPG: передача не найдена; проверьте соответствие tvg-id и XMLTV channel id.")
+        self._refresh_iptv_epg_display()
 
     def _play_iptv_library_item(self, item):
         data = item.data(Qt.UserRole) if item is not None else None
@@ -3141,6 +3141,8 @@ class KraiMainWindow(QMainWindow):
         try:
             with open(path, "r", encoding="utf-8-sig") as handle:
                 content = handle.read(15 * 1024 * 1024 + 1)
+            self.iptv_epg_refresh_timer.stop()
+            self.db.set_setting("iptv_epg_url", "")
             self.iptv_epg_channels, self.iptv_programmes = parse_xmltv(content)
             self.iptv_status_lbl.setText(f"EPG: {len(self.iptv_epg_channels)} каналов, {len(self.iptv_programmes)} передач.")
             self._on_iptv_selection_changed()
