@@ -70,6 +70,9 @@ def _time_window(position, duration, *, remaining=False, media_type="video"):
         video_remaining_time_lbl=Label(),
         fullscreen_cur_time_lbl=Label(),
         fullscreen_tot_time_lbl=fullscreen_total,
+        visualizer_fullscreen_cur_time_lbl=Label(),
+        visualizer_fullscreen_seek_slider=Slider(),
+        visualizer_fullscreen_tot_time_lbl=Label(),
         _ab_repeat_a_ms=None,
         _ab_repeat_b_ms=None,
         _ab_repeat_seek_in_progress=False,
@@ -136,3 +139,58 @@ def test_remaining_mode_uses_real_duration_for_fullscreen_total_label():
     assert window.cur_time_lbl.text == "−01:00"
     assert window.fullscreen_cur_time_lbl.text == "−01:00"
     assert window.fullscreen_tot_time_lbl.text == "01:30"
+
+
+
+def test_position_signal_updates_fullscreen_visualizer_clock_and_seek():
+    window = _time_window(45_000, 180_000, media_type="audio")
+
+    KraiMainWindow.on_engine_position_changed(window, 45_000, 180_000)
+
+    assert window.visualizer_fullscreen_cur_time_lbl.text == "00:45"
+    assert window.visualizer_fullscreen_tot_time_lbl.text == "03:00"
+    assert window.visualizer_fullscreen_seek_slider.value == 250
+
+
+def test_time_format_toggle_updates_visualizer_fullscreen_clock():
+    window = _time_window(30_000, 90_000, media_type="audio")
+
+    KraiMainWindow.toggle_time_display_mode(window)
+
+    assert window.cur_time_lbl.text == "−01:00"
+    assert window.fullscreen_cur_time_lbl.text == "−01:00"
+    assert window.visualizer_fullscreen_cur_time_lbl.text == "−01:00"
+
+
+def test_fullscreen_visualizer_seek_release_uses_shared_libvlc_engine_position():
+    slider = Slider()
+    slider.setValue(625)
+    selected = []
+    owner = SimpleNamespace(
+        engine=SimpleNamespace(
+            get_duration_ms=lambda: 120_000,
+            seek_ms=lambda value: selected.append(value),
+        ),
+        visualizer_fullscreen_seek_slider=slider,
+        _is_seeking=True,
+    )
+
+    KraiMainWindow.on_visualizer_fullscreen_seek_released(owner)
+
+    assert selected == [75_000]
+    assert owner._is_seeking is False
+
+
+def test_fullscreen_visualizer_seek_preview_uses_selected_position_and_display_mode():
+    slider = Slider()
+    slider.setValue(500)
+    label = Label()
+    owner = SimpleNamespace(
+        engine=SimpleNamespace(get_duration_ms=lambda: 90_000),
+        visualizer_fullscreen_cur_time_lbl=label,
+        _show_remaining_time=True,
+    )
+
+    KraiMainWindow.on_visualizer_fullscreen_seek_moved(owner, 500)
+
+    assert label.text == "−00:45"
