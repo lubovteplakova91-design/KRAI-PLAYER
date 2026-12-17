@@ -6677,9 +6677,11 @@ class KraiMainWindow(QMainWindow):
         # stream may already be playing from the previous search.
         self._sync_online_list_current_track()
         worker = getattr(self, "online_worker", None)
-        self.online_next_page_button.setEnabled(
-            bool(worker and getattr(worker, "has_more", False))
-        )
+        next_page_button = getattr(self, "online_next_page_button", None)
+        if next_page_button is not None:
+            next_page_button.setEnabled(
+                bool(worker and getattr(worker, "has_more", False))
+            )
         messages = [f"Найдено: {len(self.online_tracks)}"]
         if errors:
             messages.append("Источники с ошибкой: " + "; ".join(errors))
