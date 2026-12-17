@@ -218,3 +218,26 @@ def test_radio_end_schedules_reconnect_instead_of_advancing_music(monkeypatch):
 
     assert scheduled == ["поток завершился"]
     assert owner.queue_index == 0
+
+
+
+def test_explicit_stop_cancels_radio_reconnect():
+    stopped = []
+    engine = SimpleNamespace(
+        current_media_info={"provider": "Radio Browser", "media_type": "audio"},
+        stop=lambda: stopped.append(True),
+    )
+    owner = SimpleNamespace(
+        engine=engine,
+        _is_radio_playback=lambda: True,
+        _radio_reconnect_enabled=True,
+        _radio_reconnect_pending=True,
+        _radio_play_generation=4,
+    )
+
+    KraiMainWindow.handle_media_key(owner, "stop")
+
+    assert stopped == [True]
+    assert owner._radio_reconnect_enabled is False
+    assert owner._radio_reconnect_pending is False
+    assert owner._radio_play_generation == 5

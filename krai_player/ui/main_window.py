@@ -1411,6 +1411,7 @@ class KraiMainWindow(QMainWindow):
         self._radio_reconnect_attempt = 0
         self._radio_reconnect_delays = (2, 4, 8, 15, 30)
         self._radio_reconnect_enabled = False
+        self._radio_reconnect_pending = False
         self.online_provider_enabled = {}
         for provider_name, provider in self.online_providers.items():
             default_enabled = not (
@@ -2633,6 +2634,7 @@ class KraiMainWindow(QMainWindow):
         self.current_radio_station = dict(station)
         self._radio_reconnect_attempt = 0
         self._radio_reconnect_enabled = True
+        self._radio_reconnect_pending = False
         media_info = {
             "title": str(station.get("title") or "Internet radio"),
             "artist": str(station.get("country") or "Radio Browser"),
@@ -5123,10 +5125,6 @@ class KraiMainWindow(QMainWindow):
             self.play_next()
 
     def on_engine_state_changed(self, state: str):
-        if state == "stopped" and self._is_radio_playback():
-            # A user stop is intentional; invalidate pending retry callbacks.
-            self._radio_reconnect_enabled = False
-            self._radio_play_generation += 1
         self._sync_video_list_current_item()
         self._sync_music_list_current_track()
         self._sync_online_list_current_track()
@@ -5292,6 +5290,7 @@ class KraiMainWindow(QMainWindow):
         # state before persisting history or incrementing the directory counter.
         self._radio_play_generation = getattr(self, "_radio_play_generation", 0) + 1
         self._radio_reconnect_enabled = info.get("provider") == "Radio Browser"
+        self._radio_reconnect_pending = False
         if info.get("provider") == "Radio Browser":
             station = dict(self.current_radio_station or info)
             generation = self._radio_play_generation
@@ -5344,10 +5343,12 @@ class KraiMainWindow(QMainWindow):
                 self.radio_status_lbl.setText(
                     "LibVLC не подтвердил состояние Playing; станция не записана в историю."
                 )
+                self._schedule_radio_reconnect("LibVLC не перешёл в Playing")
             return
 
         self._radio_reconnect_attempt = 0
         self._radio_reconnect_enabled = True
+        self._radio_reconnect_pending = False
         if getattr(self, "radio_status_lbl", None):
             self.radio_status_lbl.setText("В эфире: " + str(station.get("title") or "Radio Browser"))
         try:
@@ -5374,6 +5375,7 @@ class KraiMainWindow(QMainWindow):
         if (
             self._shutdown_requested
             or not getattr(self, "_radio_reconnect_enabled", False)
+            or getattr(self, "_radio_reconnect_pending", False)
             or not self._is_radio_playback()
         ):
             return
@@ -5398,6 +5400,7 @@ class KraiMainWindow(QMainWindow):
             self.radio_status_lbl.setText(
                 f"Поток прерван; повторное подключение {attempt}/{len(delays)}…"
             )
+        self._radio_reconnect_pending = True
         QTimer.singleShot(
             delay_ms,
             lambda current=station, token=generation, retry=attempt:
@@ -5405,6 +5408,7 @@ class KraiMainWindow(QMainWindow):
         )
 
     def _retry_radio_reconnect(self, station: dict, generation: int, attempt: int):
+        self._radio_reconnect_pending = False
         if (
             self._shutdown_requested
             or not getattr(self, "_radio_reconnect_enabled", False)
@@ -5496,6 +5500,10 @@ class KraiMainWindow(QMainWindow):
             self.play_previous()
             return None
         if command == "stop":
+            if self._is_radio_playback():
+                self._radio_reconnect_enabled = False
+                self._radio_reconnect_pending = False
+                self._radio_play_generation += 1
             self.engine.stop()
             return None
         if command == "mute":
