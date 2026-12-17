@@ -32,7 +32,8 @@ from krai_player.core.online_music import JamendoProvider, create_online_provide
 QUERIES = (
     "Bohemian Rhapsody",  # song title
     "Queen",              # artist
-    "Bohemian",           # partial title
+    "ambient",            # genre / mood catalogue
+    "jazz",               # genre catalogue
     "Кино",               # Russian query
     "Nirvana",            # English artist
 )
@@ -344,7 +345,8 @@ def main() -> int:
                             and args.vlc_dir
                         ):
                             record["libvlc"] = probe_libvlc(stream_url, args.vlc_dir)
-                            tested_libvlc.add(name)
+                            if record["libvlc"].get("reached_playing"):
+                                tested_libvlc.add(name)
                         emit(stream, **record)
                 except Exception as exc:
                     emit(

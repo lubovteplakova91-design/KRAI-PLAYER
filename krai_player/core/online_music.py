@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import time
 import xml.etree.ElementTree as ET
@@ -248,8 +249,10 @@ class InternetArchiveProvider:
         query = str(query or "").strip()
         if not query:
             return []
-        limit = max(1, min(50, int(limit)))
-        # Escape Lucene operators so user input cannot alter the API query.
+        # IA requires one metadata request per item to verify the license and
+        # exact file. Keep this provider bounded and parallel so it cannot
+        # exceed OnlineSearchWorker's 25-second deadline.
+        limit = max(1, min(8, int(limit)))
         escaped = "".join(
             ("\\" + char) if char in '+-&|!(){}[]^"~*?:\\/' else char
             for char in query
@@ -257,8 +260,6 @@ class InternetArchiveProvider:
         exact_query = (
             f'title:"{escaped}" OR creator:"{escaped}" OR album:"{escaped}"'
         )
-        # A single token is also searched as a prefix, allowing partial-title
-        # queries such as "Rhaps" or "Bohem" without scraping the website.
         if len(query.split()) == 1 and len(query) >= 3:
             partial_query = (
                 f'title:{escaped}* OR creator:{escaped}* OR album:{escaped}*'
@@ -277,26 +278,48 @@ class InternetArchiveProvider:
             ("page", "1"),
             ("output", "json"),
         ]
-        data = _json_request("https://archive.org/advancedsearch.php?" + urlencode(params))
+        data = _json_request(
+            "https://archive.org/advancedsearch.php?" + urlencode(params),
+            timeout=8,
+        )
         docs = data.get("response", {}).get("docs", []) if isinstance(data, dict) else []
-        results = []
-        for doc in docs:
+        candidates = [
+            doc for doc in docs[:limit]
+            if isinstance(doc, dict) and str(doc.get("identifier") or "").strip()
+        ]
+        if not candidates:
+            return []
+
+        def fetch_metadata(doc):
             identifier = str(doc.get("identifier") or "").strip()
-            if not identifier:
-                continue
             try:
                 metadata = _json_request(
-                    "https://archive.org/metadata/" + quote(identifier, safe="")
+                    "https://archive.org/metadata/" + quote(identifier, safe=""),
+                    timeout=6,
                 )
+                return doc, metadata
             except OnlineProviderError:
+                return doc, None
+
+        # Four concurrent metadata calls preserve the provider's ranking while
+        # avoiding the 25-40 second serial lookup observed in the live audit.
+        with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as executor:
+            metadata_pairs = list(executor.map(fetch_metadata, candidates))
+
+        results = []
+        for doc, metadata in metadata_pairs:
+            if not isinstance(metadata, dict):
                 continue
-            meta = metadata.get("metadata", {}) if isinstance(metadata, dict) else {}
+            meta = metadata.get("metadata", {})
+            meta = meta if isinstance(meta, dict) else {}
             license_url = str(meta.get("licenseurl") or doc.get("licenseurl") or "")
             if not _allowed_cc_license(license_url):
                 continue
-            files = metadata.get("files", []) if isinstance(metadata, dict) else []
+            files = metadata.get("files", [])
             audio_file = None
-            for file_info in files:
+            for file_info in files if isinstance(files, list) else []:
+                if not isinstance(file_info, dict):
+                    continue
                 filename = str(file_info.get("name") or "")
                 fmt = str(file_info.get("format") or "").lower()
                 if filename.lower().endswith(".mp3") and (
@@ -306,6 +329,7 @@ class InternetArchiveProvider:
                     break
             if not audio_file:
                 continue
+            identifier = str(doc.get("identifier") or "").strip()
             filename = str(audio_file["name"])
             stream_url = (
                 "https://archive.org/download/"
@@ -316,7 +340,9 @@ class InternetArchiveProvider:
             if not _https_url(stream_url):
                 continue
             try:
-                duration_ms = int(float(audio_file.get("length") or meta.get("runtime") or 0) * 1000)
+                duration_ms = int(
+                    float(audio_file.get("length") or meta.get("runtime") or 0) * 1000
+                )
             except (TypeError, ValueError):
                 duration_ms = 0
             title = str(meta.get("title") or doc.get("title") or filename)
@@ -439,6 +465,11 @@ class AudiusProvider:
             artwork = item.get("artwork") or {}
             artwork_url = str(artwork.get("150x150") or artwork.get("480x480") or "")
             stream_url = self.API_BASE + f"/tracks/{quote(track_id, safe='')}/stream"
+            source_url = str(item.get("permalink") or "").strip()
+            if source_url.startswith("/"):
+                source_url = "https://audius.co" + source_url
+            elif not source_url.startswith("https://"):
+                source_url = f"https://audius.co/{quote(track_id, safe='')}"
             results.append(OnlineTrack(
                 provider=self.name,
                 track_id=track_id,
@@ -447,7 +478,7 @@ class AudiusProvider:
                 duration_ms=duration_ms,
                 artwork_url=artwork_url,
                 stream_url=stream_url,
-                source_url=str(item.get("permalink") or f"https://audius.co/{track_id}"),
+                source_url=source_url,
                 license_url=license_url,
                 attribution=(
                     f"{artist} — {item.get('title', 'Untitled')} · Audius"

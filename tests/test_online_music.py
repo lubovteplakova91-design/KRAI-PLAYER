@@ -569,3 +569,56 @@ def test_ccmixter_is_registered_as_an_independent_provider():
     providers = online.create_online_providers({})
     assert "ccMixter" in providers
     assert isinstance(providers["ccMixter"], online.CCMixterProvider)
+
+
+
+def test_audius_normalizes_relative_permalink_to_official_https_page(monkeypatch):
+    provider = online.AudiusProvider()
+
+    monkeypatch.setattr(online, "_json_request", lambda *args, **kwargs: {
+        "data": [{
+            "id": "relative-1", "title": "Relative", "duration": 30,
+            "license": "CC-BY", "is_streamable": True,
+            "is_stream_gated": False, "is_available": True,
+            "user": {"name": "Artist"}, "permalink": "/artist/relative-track",
+        }]
+    })
+
+    track = provider.search("relative")[0]
+    assert track.source_url == "https://audius.co/artist/relative-track"
+
+
+def test_internet_archive_limits_metadata_work_and_uses_bounded_parallel_requests(monkeypatch):
+    provider = online.InternetArchiveProvider()
+    calls = []
+
+    docs = [
+        {"identifier": f"licensed-{index}", "title": f"Song {index}",
+         "creator": "Artist", "licenseurl": "https://creativecommons.org/licenses/by/4.0/"}
+        for index in range(12)
+    ]
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        calls.append((url, timeout))
+        if "advancedsearch.php" in url:
+            return {"response": {"docs": docs}}
+        identifier = url.rsplit("/", 1)[-1]
+        return {
+            "metadata": {
+                "title": identifier, "creator": "Artist",
+                "licenseurl": "https://creativecommons.org/licenses/by/4.0/",
+            },
+            "files": [{"name": "song.mp3", "format": "MP3", "length": "10"}],
+        }
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    results = provider.search("song", limit=50)
+
+    assert len(results) == 8
+    search_call = next(call for call in calls if "advancedsearch.php" in call[0])
+    metadata_calls = [call for call in calls if "/metadata/" in call[0]]
+    from urllib.parse import parse_qs, urlparse
+    assert parse_qs(urlparse(search_call[0]).query)["rows"] == ["8"]
+    assert search_call[1] == 8
+    assert len(metadata_calls) == 8
+    assert {timeout for _, timeout in metadata_calls} == {6}
