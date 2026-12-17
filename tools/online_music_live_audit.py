@@ -49,8 +49,10 @@ def install_request_trace(stream, query_context):
     original = online_music.urlopen
     original_json = online_music._json_request
 
-    def traced_json(url, headers=None, data=None, timeout=12):
-        payload = original_json(url, headers=headers, data=data, timeout=timeout)
+    def traced_json(url, headers=None, data=None, timeout=12, retries=0):
+        payload = original_json(
+            url, headers=headers, data=data, timeout=timeout, retries=retries
+        )
         parts = urlsplit(url)
         raw_count = None
         stream_fields = []
@@ -100,6 +102,7 @@ def install_request_trace(stream, query_context):
             raw_count=raw_count,
             raw_license_values=license_values[:20],
             stream_fields=stream_fields,
+            filters=query_context.get("filters", {}),
         )
         return payload
 
@@ -230,6 +233,98 @@ def probe_libvlc(url: str, vlc_dir: str | None) -> dict:
             dll_cookie.close()
 
 
+def probe_libvlc_audio_output(url: str, vlc_dir: str | None, seconds: float = 4.0) -> dict:
+    """Play a real catalog stream through the default Windows output and capture WASAPI loopback PCM."""
+    dll_cookie = None
+    player = None
+    instance = None
+    try:
+        try:
+            import numpy as np
+            import soundcard as sc
+            import vlc
+        except Exception as exc:
+            return {"verified": False, "reason": f"audio diagnostic dependency unavailable: {exc}"}
+
+        speaker = sc.default_speaker()
+        if speaker is None:
+            return {"verified": False, "reason": "Windows has no default audio output device"}
+        loopback = sc.get_microphone(speaker.id, include_loopback=True)
+
+        if vlc_dir and os.name == "nt":
+            vlc_dir = str(Path(vlc_dir).resolve())
+            if not Path(vlc_dir, "libvlc.dll").is_file():
+                return {"verified": False, "reason": "libvlc.dll not found"}
+            dll_cookie = os.add_dll_directory(vlc_dir)
+            os.environ["PATH"] = vlc_dir + os.pathsep + os.environ.get("PATH", "")
+            os.environ["VLC_PLUGIN_PATH"] = str(Path(vlc_dir, "plugins"))
+
+        instance = vlc.Instance("--no-video", "--quiet")
+        if instance is None:
+            return {"verified": False, "reason": "LibVLC instance creation failed"}
+        player = instance.media_player_new()
+        player.set_media(instance.media_new_location(url))
+
+        baseline_chunks = []
+        signal_chunks = []
+        with loopback.recorder(samplerate=48000, blocksize=2048) as recorder:
+            for _ in range(5):
+                baseline_chunks.append(recorder.record(numframes=4096))
+            started = time.monotonic()
+            if player.play() == -1:
+                return {"verified": False, "reason": "LibVLC play() returned -1"}
+            state = player.get_state()
+            deadline = started + max(2.0, float(seconds))
+            while time.monotonic() < deadline:
+                signal_chunks.append(recorder.record(numframes=8192))
+                state = player.get_state()
+                if state in (vlc.State.Error, vlc.State.Ended):
+                    break
+
+        if not signal_chunks:
+            return {
+                "verified": False,
+                "reason": "No WASAPI loopback samples were captured",
+                "audio_device": str(getattr(speaker, "name", speaker.id)),
+                "libvlc_state": str(state),
+            }
+        baseline = np.concatenate([np.asarray(x) for x in baseline_chunks], axis=0)
+        samples = np.concatenate([np.asarray(x) for x in signal_chunks], axis=0)
+        baseline_rms = float(np.sqrt(np.mean(np.square(baseline, dtype=np.float64))))
+        rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
+        peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+        verified = (
+            state == vlc.State.Playing
+            and rms >= 0.0001
+            and rms >= max(0.0001, baseline_rms * 2.0)
+            and peak >= 0.001
+        )
+        return {
+            "verified": bool(verified),
+            "audio_device": str(getattr(speaker, "name", speaker.id)),
+            "libvlc_state": str(state),
+            "sample_frames": int(samples.shape[0]),
+            "channels": int(samples.shape[1]) if samples.ndim > 1 else 1,
+            "baseline_rms": round(baseline_rms, 8),
+            "rms": round(rms, 8),
+            "peak": round(peak, 8),
+            "note": "non-silent PCM captured from the default Windows speaker loopback; not a human listening test",
+        }
+    except Exception as exc:
+        return {"verified": False, "reason": f"{type(exc).__name__}: {exc}"}
+    finally:
+        try:
+            if player is not None:
+                player.stop()
+                player.release()
+            if instance is not None:
+                instance.release()
+        except Exception:
+            pass
+        if dll_cookie is not None:
+            dll_cookie.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default="online-music-live-audit.jsonl")
@@ -249,6 +344,9 @@ def main() -> int:
         providers["Jamendo"] = JamendoProvider(client_id="709fa152")
         jamendo_test_client_id_used = True
     tested_libvlc = set()
+    playback_attempts = {}
+    audio_output_verified = []
+    playback_sources = {"Audius", "Jamendo", "Internet Archive", "Wikimedia Commons"}
     with output.open("w", encoding="utf-8") as stream:
         query_context = {"query": ""}
         install_request_trace(stream, query_context)
@@ -280,9 +378,16 @@ def main() -> int:
                 ),
             },
             queries=list(QUERIES),
+            structured_filters=[
+                {"genre": "Rock"},
+                {"genre": "Electronic"},
+                {"mood": "Спокойная"},
+                {"mood": "Энергичная"},
+            ],
         )
         for query in QUERIES:
             query_context["query"] = query
+            query_context["filters"] = {}
             for name, provider in providers.items():
                 if (
                     name == "SoundCloud"
@@ -344,9 +449,27 @@ def main() -> int:
                             and name not in tested_libvlc
                             and args.vlc_dir
                         ):
-                            record["libvlc"] = probe_libvlc(stream_url, args.vlc_dir)
-                            if record["libvlc"].get("reached_playing"):
+                            record["libvlc_dummy_diagnostic"] = probe_libvlc(
+                                stream_url, args.vlc_dir
+                            )
+                            if record["libvlc_dummy_diagnostic"].get("reached_playing"):
                                 tested_libvlc.add(name)
+                        if stream_url.startswith("https://") and name in playback_sources:
+                            attempts = playback_attempts.get(name, 0)
+                            if attempts < 5 and len(audio_output_verified) < 10:
+                                playback_attempts[name] = attempts + 1
+                                record["windows_audio_output"] = probe_libvlc_audio_output(
+                                    stream_url, args.vlc_dir, seconds=4.0
+                                )
+                                if record["windows_audio_output"].get("verified"):
+                                    audio_output_verified.append({
+                                        "provider": name,
+                                        "track_id": track.track_id,
+                                        "title": track.title,
+                                        "artist": track.artist,
+                                        "source_url": track.source_url,
+                                        "audio_device": record["windows_audio_output"].get("audio_device", ""),
+                                    })
                         emit(stream, **record)
                 except Exception as exc:
                     emit(
@@ -357,7 +480,65 @@ def main() -> int:
                         elapsed_ms=round((time.monotonic() - started) * 1000),
                         error=f"{type(exc).__name__}: {exc}",
                     )
-        emit(stream, type="summary", libvlc_providers_tested=sorted(tested_libvlc))
+        # Live tests of native genre/mood API filtering. These use the
+        # exact adapters used by the desktop UI; no fixture/mock tracks.
+        for name in ("Audius", "Jamendo"):
+            provider = providers.get(name)
+            if provider is None:
+                continue
+            for filters in (
+                {"genre": "Rock"},
+                {"genre": "Electronic"},
+                {"mood": "Спокойная"},
+                {"mood": "Энергичная"},
+            ):
+                query_context["query"] = ""
+                query_context["filters"] = dict(filters)
+                started = time.monotonic()
+                try:
+                    tracks = provider.search("", limit=10, filters=filters, offset=0)
+                    emit(
+                        stream,
+                        type="filtered_search",
+                        provider=name,
+                        query="",
+                        filters=filters,
+                        result_count=len(tracks),
+                        elapsed_ms=round((time.monotonic() - started) * 1000),
+                    )
+                    for track in tracks[:10]:
+                        emit(
+                            stream,
+                            type="filtered_track",
+                            provider=name,
+                            filters=filters,
+                            track_id=track.track_id,
+                            title=track.title,
+                            artist=track.artist,
+                            duration_ms=track.duration_ms,
+                            source_url=track.source_url,
+                            license_url=track.license_url,
+                            stream_url_resolved=bool(track.stream_url),
+                        )
+                except Exception as exc:
+                    emit(
+                        stream,
+                        type="filtered_search_error",
+                        provider=name,
+                        filters=filters,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+        query_context["filters"] = {}
+        emit(
+            stream,
+            type="summary",
+            libvlc_dummy_providers_tested=sorted(tested_libvlc),
+            windows_audio_output_verified_count=len(audio_output_verified),
+            windows_audio_output_verified_providers=sorted({
+                item["provider"] for item in audio_output_verified
+            }),
+            windows_audio_output_verified_tracks=audio_output_verified,
+        )
     print(f"Live Online Music audit written to {output}")
     return 0
 
