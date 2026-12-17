@@ -27,6 +27,7 @@ from krai_player.core.iptv import (
     load_m3u_url,
     load_russian_catalog,
     load_xmltv_url,
+    match_xmltv_channel_id,
 )
 
 
@@ -315,11 +316,15 @@ def main():
     if args.epg_url:
         try:
             epg_channels, programmes = load_xmltv_url(args.epg_url)
-            ids = {str(item.get("tvg_id") or "").split("@", 1)[0] for item in authorized_channels}
+            matched_ids = {
+                match_xmltv_channel_id(item, epg_channels)
+                for item in authorized_channels
+            } - {""}
             epg_result.update({
                 "channels": len(epg_channels),
                 "programmes": len(programmes),
-                "matched_channels": len(ids.intersection(epg_channels)),
+                "matched_channels": len(matched_ids),
+                "matched_xmltv_ids": sorted(matched_ids),
             })
         except Exception as exc:
             epg_result["error"] = f"{type(exc).__name__}: {exc}"
