@@ -5192,6 +5192,22 @@ class KraiMainWindow(QMainWindow):
                 background: transparent;
                 border: none;
             }
+            QFrame#VisualizerFullscreenControls QSlider::groove:horizontal {
+                height: 5px;
+                background: rgba(160, 174, 186, 0.34);
+                border-radius: 2px;
+            }
+            QFrame#VisualizerFullscreenControls QSlider::sub-page:horizontal {
+                background: #D7E0E7;
+                border-radius: 2px;
+            }
+            QFrame#VisualizerFullscreenControls QSlider::handle:horizontal {
+                width: 13px;
+                margin: -5px 0;
+                border-radius: 6px;
+                background: #F4F7F9;
+                border: 1px solid #9EABB5;
+            }
         """)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(26, 9, 26, 10)
@@ -5226,6 +5242,45 @@ class KraiMainWindow(QMainWindow):
         modes.addWidget(self._visualizer_fullscreen_style_selector)
         modes.addStretch()
         layout.addLayout(modes)
+
+        seek_row = QHBoxLayout()
+        seek_row.setSpacing(8)
+        self.visualizer_fullscreen_cur_time_lbl = ClickableLabel("00:00")
+        self.visualizer_fullscreen_cur_time_lbl.setCursor(Qt.PointingHandCursor)
+        self.visualizer_fullscreen_cur_time_lbl.setMinimumWidth(68)
+        self.visualizer_fullscreen_cur_time_lbl.setAlignment(
+            Qt.AlignRight | Qt.AlignVCenter
+        )
+        self.visualizer_fullscreen_cur_time_lbl.setToolTip(
+            "Нажмите, чтобы переключить прошедшее/оставшееся время"
+        )
+        self.visualizer_fullscreen_cur_time_lbl.clicked.connect(
+            self.toggle_time_display_mode
+        )
+        self.visualizer_fullscreen_seek_slider = QSlider(Qt.Horizontal)
+        self.visualizer_fullscreen_seek_slider.setRange(0, 1000)
+        self.visualizer_fullscreen_seek_slider.setMinimumWidth(160)
+        self.visualizer_fullscreen_seek_slider.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed
+        )
+        self.visualizer_fullscreen_seek_slider.sliderPressed.connect(
+            lambda: setattr(self, "_is_seeking", True)
+        )
+        self.visualizer_fullscreen_seek_slider.sliderMoved.connect(
+            self.on_visualizer_fullscreen_seek_moved
+        )
+        self.visualizer_fullscreen_seek_slider.sliderReleased.connect(
+            self.on_visualizer_fullscreen_seek_released
+        )
+        self.visualizer_fullscreen_tot_time_lbl = QLabel("—:—")
+        self.visualizer_fullscreen_tot_time_lbl.setMinimumWidth(68)
+        self.visualizer_fullscreen_tot_time_lbl.setAlignment(
+            Qt.AlignLeft | Qt.AlignVCenter
+        )
+        seek_row.addWidget(self.visualizer_fullscreen_cur_time_lbl)
+        seek_row.addWidget(self.visualizer_fullscreen_seek_slider, 1)
+        seek_row.addWidget(self.visualizer_fullscreen_tot_time_lbl)
+        layout.addLayout(seek_row)
 
         transport = QHBoxLayout()
         transport.setSpacing(10)
@@ -5285,6 +5340,19 @@ class KraiMainWindow(QMainWindow):
         self.visualizer_fullscreen_vol_slider.blockSignals(True)
         self.visualizer_fullscreen_vol_slider.setValue(self.vol_slider.value())
         self.visualizer_fullscreen_vol_slider.blockSignals(False)
+        position_ms = self.engine.get_position_ms()
+        duration_ms = self.engine.get_duration_ms()
+        self.visualizer_fullscreen_cur_time_lbl.setText(
+            format_track_position(position_ms, duration_ms, self._show_remaining_time)
+        )
+        self.visualizer_fullscreen_tot_time_lbl.setText(
+            format_ms(duration_ms) if duration_ms > 0 else "—:—"
+        )
+        self.visualizer_fullscreen_seek_slider.setEnabled(duration_ms > 0)
+        if duration_ms > 0:
+            self.visualizer_fullscreen_seek_slider.setValue(
+                max(0, min(1000, int(position_ms * 1000 / duration_ms)))
+            )
         self._sync_visualizer_style_buttons()
         return panel
 
