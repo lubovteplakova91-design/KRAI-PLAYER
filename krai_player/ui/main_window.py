@@ -300,11 +300,11 @@ def _online_provider_status_label(provider_name: str, provider) -> str:
     name = str(provider_name or "").strip()
     if name in {"Internet Archive", "MusicBrainz", "Apple iTunes"}:
         return f"{name} · ключ не требуется"
+    if name == "Audius":
+        return f"{name} · публичный API (ключ опционален)"
     if name == "Last.fm":
         configured = bool(getattr(provider, "api_key", ""))
-    elif name == "Audius":
-        return f"{name} · публичный API (ключ опционален)"
-    if name == "Jamendo":
+    elif name == "Jamendo":
         configured = bool(getattr(provider, "client_id", ""))
     elif name == "SoundCloud":
         if not getattr(provider, "aggregation_approved", False):

@@ -31,3 +31,20 @@ def test_soundcloud_requires_both_application_credentials():
             client_id="client", client_secret="secret", aggregation_approved=True
         )
     ) == "SoundCloud · credentials настроены"
+
+
+def test_lastfm_requires_api_key_and_public_catalogs_do_not():
+    from krai_player.core.online_music import LastFmProvider, MusicBrainzProvider, AppleItunesProvider
+
+    assert _online_provider_status_label("Last.fm", LastFmProvider(api_key="")) == (
+        "Last.fm · нужны credentials"
+    )
+    assert _online_provider_status_label("Last.fm", LastFmProvider(api_key="configured")) == (
+        "Last.fm · credentials настроены"
+    )
+    assert _online_provider_status_label("MusicBrainz", MusicBrainzProvider()) == (
+        "MusicBrainz · ключ не требуется"
+    )
+    assert _online_provider_status_label("Apple iTunes", AppleItunesProvider()) == (
+        "Apple iTunes · ключ не требуется"
+    )
