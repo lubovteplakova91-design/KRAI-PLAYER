@@ -2690,8 +2690,10 @@ class KraiMainWindow(QMainWindow):
         priority_down_button.clicked.connect(lambda: self.move_selected_iptv_source(1))
         remove_source_button = QPushButton("Удалить")
         remove_source_button.clicked.connect(self.remove_iptv_source)
+        export_playlist_button = QPushButton("Экспорт M3U")
+        export_playlist_button.clicked.connect(self.export_iptv_playlist)
         for button in (add_source_button, rename_source_button, load_source_button, toggle_source_button,
-                       priority_up_button, priority_down_button, remove_source_button):
+                       priority_up_button, priority_down_button, remove_source_button, export_playlist_button):
             source_actions.addWidget(button)
         settings_layout.addLayout(source_actions)
         settings_note = QLabel(
@@ -2942,6 +2944,37 @@ class KraiMainWindow(QMainWindow):
             return
         kind = "local_playlist" if source.get("kind") == "local" else "playlist"
         self._start_iptv_import(kind, str(source.get("url") or ""), source_id=str(source.get("id") or ""))
+
+
+    def export_iptv_playlist(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Экспорт IPTV-плейлиста", "krai_iptv_backup.m3u",
+            "M3U (*.m3u);;Все файлы (*.*)"
+        )
+        if not path:
+            return
+        try:
+            lines = ["#EXTM3U"]
+            for channel in self.iptv_channels:
+                def safe(value):
+                    return str(value or "").replace('"', "").replace("\\r", " ").replace("\\n", " ").strip()
+                attrs = []
+                for key, value in (
+                    ("tvg-id", channel.get("tvg_id")),
+                    ("tvg-logo", channel.get("logo")),
+                    ("group-title", channel.get("group")),
+                    ("tvg-country", channel.get("country")),
+                    ("tvg-language", channel.get("language")),
+                ):
+                    if value:
+                        attrs.append(f'{key}="{safe(value)}"')
+                lines.append("#EXTINF:-1 " + " ".join(attrs) + "," + safe(channel.get("name")))
+                lines.append(safe(channel.get("url")))
+            with open(path, "w", encoding="utf-8", newline="\\n") as handle:
+                handle.write("\\n".join(lines) + "\\n")
+            self.iptv_status_lbl.setText(f"Резервная копия плейлиста сохранена: {path}")
+        except OSError as exc:
+            self.iptv_status_lbl.setText("Ошибка экспорта: " + str(exc))
 
     def _on_iptv_auto_start_changed(self, enabled):
         self.db.set_setting("iptv_auto_start_last", "1" if enabled else "0")
