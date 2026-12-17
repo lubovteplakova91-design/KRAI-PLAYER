@@ -1,0 +1,186 @@
+"""Opt-in live diagnostics for the four Online Music providers.
+
+Performs real API searches and tiny HTTP Range probes (at most 2 audio bytes).
+It never downloads a track. Optional LibVLC checks use dummy audio output and
+report decoder state, not audible playback.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+from krai_player.core.online_music import create_online_providers
+
+
+QUERIES = (
+    "Bohemian Rhapsody",  # song title
+    "Queen",              # artist
+    "Bohemian",           # partial title
+    "Кино",               # Russian query
+    "Nirvana",            # English artist
+)
+
+
+def emit(stream, **record):
+    stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    stream.flush()
+
+
+def probe_stream(url: str) -> dict:
+    """Check that an HTTPS media URL responds without downloading the track."""
+    if not url.startswith("https://"):
+        return {"status": "rejected_non_https"}
+    request = Request(
+        url,
+        headers={
+            "User-Agent": "KRAI-PLAYER-live-audit/1.0",
+            "Range": "bytes=0-1",
+        },
+    )
+    started = time.monotonic()
+    try:
+        with urlopen(request, timeout=15) as response:
+            sample = response.read(2)
+            return {
+                "http_status": int(response.status),
+                "content_type": response.headers.get("Content-Type", ""),
+                "range_supported": response.status == 206,
+                "sample_bytes": len(sample),
+                "final_host": urlsplit(response.geturl()).hostname or "",
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+            }
+    except HTTPError as exc:
+        return {"http_status": exc.code, "error": f"HTTP {exc.code}"}
+    except (URLError, TimeoutError, OSError) as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def probe_libvlc(url: str, vlc_dir: str | None) -> dict:
+    """Try opening/decoding a stream with LibVLC's dummy audio output."""
+    dll_cookie = None
+    if vlc_dir and os.name == "nt":
+        vlc_dir = str(Path(vlc_dir).resolve())
+        if not Path(vlc_dir, "libvlc.dll").is_file():
+            return {"state": "not_run", "reason": "libvlc.dll not found"}
+        dll_cookie = os.add_dll_directory(vlc_dir)
+        os.environ["PATH"] = vlc_dir + os.pathsep + os.environ.get("PATH", "")
+        os.environ["VLC_PLUGIN_PATH"] = str(Path(vlc_dir, "plugins"))
+    try:
+        try:
+            import vlc
+        except Exception as exc:
+            return {"state": "not_run", "reason": f"python-vlc unavailable: {exc}"}
+        instance = vlc.Instance("--aout=dummy", "--no-video", "--quiet")
+        if instance is None:
+            return {"state": "error", "reason": "LibVLC instance creation failed"}
+        player = instance.media_player_new()
+        media = instance.media_new_location(url)
+        player.set_media(media)
+        started = time.monotonic()
+        if player.play() == -1:
+            player.release()
+            instance.release()
+            return {"state": "error", "reason": "LibVLC play() returned -1"}
+        state = player.get_state()
+        while time.monotonic() - started < 12:
+            if state in (vlc.State.Playing, vlc.State.Error, vlc.State.Ended):
+                break
+            time.sleep(0.2)
+            state = player.get_state()
+        result = {
+            "state": str(state),
+            "reached_playing": state == vlc.State.Playing,
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
+            "note": "dummy audio output; this does not prove audible sound",
+        }
+        player.stop()
+        player.release()
+        instance.release()
+        return result
+    except Exception as exc:
+        return {"state": "error", "reason": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if dll_cookie is not None:
+            dll_cookie.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", default="online-music-live-audit.jsonl")
+    parser.add_argument("--vlc-dir", default="")
+    args = parser.parse_args()
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    providers = create_online_providers()
+    tested_libvlc = set()
+    with output.open("w", encoding="utf-8") as stream:
+        emit(
+            stream,
+            type="environment",
+            platform=sys.platform,
+            python=sys.version.split()[0],
+            configured_credentials={
+                "Jamendo": bool(os.environ.get("KRAI_JAMENDO_CLIENT_ID")),
+                "SoundCloud": bool(
+                    os.environ.get("KRAI_SOUNDCLOUD_CLIENT_ID")
+                    and os.environ.get("KRAI_SOUNDCLOUD_CLIENT_SECRET")
+                ),
+                "Audius": bool(os.environ.get("KRAI_AUDIUS_API_KEY")),
+            },
+            queries=list(QUERIES),
+        )
+        for query in QUERIES:
+            for name, provider in providers.items():
+                started = time.monotonic()
+                try:
+                    tracks = provider.search(query, limit=5)
+                    emit(
+                        stream,
+                        type="search",
+                        provider=name,
+                        query=query,
+                        result_count=len(tracks),
+                        elapsed_ms=round((time.monotonic() - started) * 1000),
+                    )
+                    for track in tracks:
+                        record = {
+                            "type": "track",
+                            "provider": name,
+                            "query": query,
+                            "track_id": track.track_id,
+                            "title": track.title,
+                            "artist": track.artist,
+                            "duration_ms": track.duration_ms,
+                            "artwork_available": bool(track.artwork_url),
+                            "source_url": track.source_url,
+                            "license_url": track.license_url,
+                            "stream_host": urlsplit(track.stream_url).hostname or "",
+                            "stream_probe": probe_stream(track.stream_url),
+                        }
+                        if name not in tested_libvlc and args.vlc_dir:
+                            record["libvlc"] = probe_libvlc(track.stream_url, args.vlc_dir)
+                            tested_libvlc.add(name)
+                        emit(stream, **record)
+                except Exception as exc:
+                    emit(
+                        stream,
+                        type="search_error",
+                        provider=name,
+                        query=query,
+                        elapsed_ms=round((time.monotonic() - started) * 1000),
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+        emit(stream, type="summary", libvlc_providers_tested=sorted(tested_libvlc))
+    print(f"Live Online Music audit written to {output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
