@@ -4996,7 +4996,7 @@ class KraiMainWindow(QMainWindow):
         return bool(item.get("file_path"))
 
     def _find_queue_index_for_current_media(self) -> int:
-        if self._is_radio_playback():
+        if KraiMainWindow._is_radio_playback(self):
             return -1
         current_path = getattr(self.engine, "current_path", "") or ""
         if not current_path:
@@ -5014,7 +5014,7 @@ class KraiMainWindow(QMainWindow):
     def play_next(self):
         # Radio is not a song in the music queue. Its stream ending is handled
         # by the reconnect path below, never by advancing a local/online track.
-        if self._is_radio_playback() or not self.play_queue:
+        if KraiMainWindow._is_radio_playback(self) or not self.play_queue:
             return
         active_index = self._find_queue_index_for_current_media()
         if active_index >= 0:
@@ -5052,7 +5052,7 @@ class KraiMainWindow(QMainWindow):
             self.play_media_item(next_item, queue=self.play_queue, prompt_resume=False)
 
     def play_previous(self):
-        if self._is_radio_playback() or not self.play_queue:
+        if KraiMainWindow._is_radio_playback(self) or not self.play_queue:
             return
         active_index = self._find_queue_index_for_current_media()
         if active_index >= 0:
@@ -5096,7 +5096,7 @@ class KraiMainWindow(QMainWindow):
             return
         self._last_auto_advanced_path = ended_path
 
-        if self._is_radio_playback():
+        if KraiMainWindow._is_radio_playback(self):
             self._schedule_radio_reconnect("поток завершился")
             return
 
@@ -5368,7 +5368,7 @@ class KraiMainWindow(QMainWindow):
 
     def _on_engine_error(self, message: str):
         NeonToast(self, message, is_error=True)
-        if self._is_radio_playback():
+        if KraiMainWindow._is_radio_playback(self):
             self._schedule_radio_reconnect(message)
 
     def _schedule_radio_reconnect(self, reason: str = ""):
@@ -5376,7 +5376,7 @@ class KraiMainWindow(QMainWindow):
             self._shutdown_requested
             or not getattr(self, "_radio_reconnect_enabled", False)
             or getattr(self, "_radio_reconnect_pending", False)
-            or not self._is_radio_playback()
+            or not KraiMainWindow._is_radio_playback(self)
         ):
             return
         station = dict(self.current_radio_station or self.engine.current_media_info or {})
@@ -5404,7 +5404,7 @@ class KraiMainWindow(QMainWindow):
         QTimer.singleShot(
             delay_ms,
             lambda current=station, token=generation, retry=attempt:
-                self._retry_radio_reconnect(current, token, retry),
+                KraiMainWindow._retry_radio_reconnect(self, current, token, retry),
         )
 
     def _retry_radio_reconnect(self, station: dict, generation: int, attempt: int):
@@ -5500,7 +5500,7 @@ class KraiMainWindow(QMainWindow):
             self.play_previous()
             return None
         if command == "stop":
-            if self._is_radio_playback():
+            if KraiMainWindow._is_radio_playback(self):
                 self._radio_reconnect_enabled = False
                 self._radio_reconnect_pending = False
                 self._radio_play_generation += 1
