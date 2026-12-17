@@ -171,3 +171,61 @@ def test_iptv_source_overview_reports_channel_counts_and_rights(qtbot):
     assert "каналов: 2" in playlist_list.item(0).text()
     assert "права подтверждены пользователем" in overview_list.item(0).text()
     assert "Источников: 2" in summary.text()
+
+
+
+def test_iptv_audio_and_subtitle_selectors_target_shared_libvlc_tracks(qtbot):
+    audio_combo = QComboBox()
+    subtitle_combo = QComboBox()
+    qtbot.addWidget(audio_combo)
+    qtbot.addWidget(subtitle_combo)
+    selected = {"audio": [], "subtitle": []}
+    engine = SimpleNamespace(
+        get_current_audio_track=lambda: 2,
+        get_current_subtitle_track=lambda: -1,
+        set_audio_track=lambda value: selected["audio"].append(value),
+        set_subtitle_track=lambda value: selected["subtitle"].append(value),
+    )
+    owner = SimpleNamespace(
+        iptv_audio_track_combo=audio_combo,
+        iptv_subtitle_track_combo=subtitle_combo,
+        engine=engine,
+    )
+
+    KraiMainWindow._populate_iptv_track_choices(
+        owner,
+        [(1, "Русская AAC"), (2, "English AAC")],
+        [(3, "Русские субтитры")],
+    )
+
+    assert audio_combo.currentData() == 2
+    assert subtitle_combo.currentData() == -1
+    audio_combo.setCurrentIndex(0)
+    KraiMainWindow._on_iptv_audio_track_changed(owner, 0)
+    subtitle_combo.setCurrentIndex(1)
+    KraiMainWindow._on_iptv_subtitle_track_changed(owner, 1)
+    assert selected == {"audio": [1], "subtitle": [3]}
+
+
+def test_iptv_audio_selector_handles_no_audio_tracks_without_selecting_invalid_track(qtbot):
+    audio_combo = QComboBox()
+    subtitle_combo = QComboBox()
+    qtbot.addWidget(audio_combo)
+    qtbot.addWidget(subtitle_combo)
+    selected = []
+    owner = SimpleNamespace(
+        iptv_audio_track_combo=audio_combo,
+        iptv_subtitle_track_combo=subtitle_combo,
+        engine=SimpleNamespace(
+            get_current_audio_track=lambda: -1,
+            get_current_subtitle_track=lambda: -1,
+            set_audio_track=lambda value: selected.append(value),
+            set_subtitle_track=lambda value: None,
+        ),
+    )
+    KraiMainWindow._populate_iptv_track_choices(owner, [], [])
+
+    assert audio_combo.currentData() is None
+    KraiMainWindow._on_iptv_audio_track_changed(owner, 0)
+    assert selected == []
+    assert subtitle_combo.currentData() == -1
