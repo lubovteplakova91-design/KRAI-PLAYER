@@ -1248,7 +1248,8 @@ class KraiPlaybackEngine(QObject):
         except Exception:
             current = -1
         if current > 0:
-            return current
+            duration = self.get_duration_ms()
+            return min(current, duration) if duration > 0 else current
         if self._last_state == "playing":
             return self._fallback_playback_position_ms(self.get_duration_ms())
         return max(0, int(self._last_media_position_ms))
@@ -1385,6 +1386,11 @@ class KraiPlaybackEngine(QObject):
                 cur = seek_to
                 self._reset_position_fallback_clock(seek_to)
                 used_clock_fallback = False
+
+            if dur > 0:
+                cur = max(0, min(int(cur), int(dur)))
+            else:
+                cur = max(0, int(cur))
 
             if self._pending_start_paused:
                 self._pending_start_paused = False
