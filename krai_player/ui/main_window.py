@@ -1426,6 +1426,7 @@ class KraiMainWindow(QMainWindow):
         self.iptv_programmes = []
         self.iptv_current_channel = None
         self.iptv_import_worker = None
+        self.iptv_refresh_queue = []
         self.iptv_audio_monitor = None
         self.iptv_audio_probe_samples = 0
         self.iptv_audio_probe_peak = 0.0
@@ -2659,6 +2660,17 @@ class KraiMainWindow(QMainWindow):
             lambda _index: (self.db.set_setting("iptv_epg_timezone", str(self.iptv_timezone_combo.currentData() or "local")), self._refresh_iptv_epg_display())
         )
         settings_layout.addWidget(self.iptv_timezone_combo)
+        settings_layout.addWidget(QLabel("Автообновление плейлистов"))
+        self.iptv_playlist_refresh_combo = QComboBox()
+        self.iptv_playlist_refresh_combo.addItem("Вручную", 0)
+        self.iptv_playlist_refresh_combo.addItem("Каждый час", 60)
+        self.iptv_playlist_refresh_combo.addItem("Каждые 6 часов", 360)
+        self.iptv_playlist_refresh_combo.addItem("Раз в сутки", 1440)
+        saved_playlist_interval = int(self.db.get_setting("iptv_playlist_refresh_minutes", "0") or 0)
+        playlist_index = self.iptv_playlist_refresh_combo.findData(saved_playlist_interval)
+        self.iptv_playlist_refresh_combo.setCurrentIndex(playlist_index if playlist_index >= 0 else 0)
+        self.iptv_playlist_refresh_combo.currentIndexChanged.connect(self._on_iptv_playlist_interval_changed)
+        settings_layout.addWidget(self.iptv_playlist_refresh_combo)
         settings_layout.addWidget(QLabel("Источники M3U/M3U8"))
         self.iptv_sources_list = QListWidget()
         self.iptv_sources_list.setObjectName("IPTVSourcesList")
@@ -2712,6 +2724,9 @@ class KraiMainWindow(QMainWindow):
         self.iptv_epg_refresh_timer = QTimer(self)
         self.iptv_epg_refresh_timer.timeout.connect(self._refresh_iptv_epg_from_saved_url)
         self._on_iptv_epg_interval_changed(self.iptv_epg_refresh_combo.currentIndex())
+        self.iptv_playlist_refresh_timer = QTimer(self)
+        self.iptv_playlist_refresh_timer.timeout.connect(self._refresh_iptv_sources_auto)
+        self._on_iptv_playlist_interval_changed(self.iptv_playlist_refresh_combo.currentIndex())
         actions = QHBoxLayout()
         self.iptv_play_button = QPushButton("▶ Смотреть канал")
         self.iptv_play_button.clicked.connect(self.play_selected_iptv_channel)
