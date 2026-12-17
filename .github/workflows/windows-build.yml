@@ -75,6 +75,13 @@ jobs:
             if ($null -eq $previousQt) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
             else { $env:QT_QPA_PLATFORM = $previousQt }
           }
+          # Live Radio Browser API and real LibVLC stream-decode check.
+          New-Item -ItemType File -Force -Path release/radio-browser-live-audit.jsonl | Out-Null
+          python tools/radio_browser_live_audit.py --output release/radio-browser-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
+          $radioAudit = Get-Content release/radio-browser-live-audit.jsonl -Raw | ConvertFrom-Json
+          if ($radioAudit.api_status -ne "ok") { Write-Warning "Radio Browser API was not reachable; see live audit artifact." }
+          elseif ($radioAudit.libvlc_stream_decode -ne "confirmed") { Write-Warning "No Radio Browser stream reached LibVLC Playing state; see live audit artifact." }
+          else { Write-Host "Radio Browser API and LibVLC stream decode confirmed for $($radioAudit.decoded_station.station_name)." }
           # Live provider/API diagnostics run inside the Windows build environment.
           # The script reads at most two bytes from each stream URL and never downloads tracks.
           $env:KRAI_JAMENDO_CLIENT_ID = "${{ secrets.KRAI_JAMENDO_CLIENT_ID }}"
@@ -103,4 +110,5 @@ jobs:
           path: |
             release/KRAI_Setup.exe
             release/online-music-live-audit.jsonl
+            release/radio-browser-live-audit.jsonl
           if-no-files-found: error
