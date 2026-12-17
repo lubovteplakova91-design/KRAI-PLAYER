@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
+import ssl
 import sys
 import time
 from pathlib import Path
@@ -16,6 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from krai_player.core import online_music
 from krai_player.core.online_music import create_online_providers
 
 
@@ -31,6 +34,57 @@ QUERIES = (
 def emit(stream, **record):
     stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
     stream.flush()
+
+
+def install_request_trace(stream):
+    """Trace API/redirect status without logging query strings or auth headers."""
+    original = online_music.urlopen
+
+    def traced(request, timeout=12):
+        raw_url = request.full_url if hasattr(request, "full_url") else str(request)
+        parts = urlsplit(raw_url)
+        started = time.monotonic()
+        base = {
+            "type": "provider_http",
+            "host": parts.hostname or "",
+            "path": parts.path,
+        }
+        try:
+            response = original(request, timeout=timeout)
+            final = urlsplit(response.geturl())
+            emit(
+                stream,
+                **base,
+                http_status=int(response.status),
+                final_host=final.hostname or "",
+                elapsed_ms=round((time.monotonic() - started) * 1000),
+            )
+            return response
+        except HTTPError as exc:
+            emit(stream, **base, http_status=exc.code,
+                 elapsed_ms=round((time.monotonic() - started) * 1000))
+            raise
+        except (URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, socket.gaierror):
+                category = "dns"
+            elif isinstance(reason, ssl.SSLError) or isinstance(exc, ssl.SSLError):
+                category = "tls"
+            elif isinstance(exc, TimeoutError):
+                category = "timeout"
+            else:
+                category = "network"
+            emit(
+                stream,
+                **base,
+                error_category=category,
+                error_type=type(exc).__name__,
+                error=str(reason),
+                elapsed_ms=round((time.monotonic() - started) * 1000),
+            )
+            raise
+
+    online_music.urlopen = traced
 
 
 def probe_stream(url: str) -> dict:
@@ -121,6 +175,7 @@ def main() -> int:
     providers = create_online_providers()
     tested_libvlc = set()
     with output.open("w", encoding="utf-8") as stream:
+        install_request_trace(stream)
         emit(
             stream,
             type="environment",
