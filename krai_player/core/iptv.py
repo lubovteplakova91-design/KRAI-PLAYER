@@ -414,14 +414,16 @@ class IPTVLibrary:
 
     def replace_source_channels(self, source: dict, channels: Iterable[IPTVChannel | dict]) -> int:
         source_id = str(source.get("id") or "")
+        # Playlist updates invalidate prior user attestation; new URLs require review.
+        self.update_source(source_id, rights_confirmed_by_user=False)
         existing = [item for item in self.channels() if str(item.get("source_id") or "") != source_id]
         incoming = []
         for value in channels:
             item = value.as_dict() if isinstance(value, IPTVChannel) else dict(value)
             item["source_id"] = source_id
             item["source"] = str(source.get("url") or item.get("source") or "")
-            item["rights_confirmed_by_user"] = bool(source.get("rights_confirmed_by_user", False))
-            item["rights_status"] = "Пользователь подтвердил права" if item["rights_confirmed_by_user"] else "Права не подтверждены"
+            item["rights_confirmed_by_user"] = False
+            item["rights_status"] = "Права не подтверждены"
             incoming.append(item)
         self.replace_channels(existing + incoming)
         return len(incoming)
