@@ -274,7 +274,15 @@ class AudiusProvider:
                 "public-domain": "https://creativecommons.org/publicdomain/mark/1.0/",
                 "public-domain-mark": "https://creativecommons.org/publicdomain/mark/1.0/",
             }
-            license_url = license_map.get(license_code)
+            # Audius' Open Music License explicitly grants Music Players
+            # the right to stream default-licensed tracks through the API.
+            # Creator opt-outs and gated/private tracks are still rejected below.
+            if license_code == "all-rights-reserved":
+                license_url = "https://openaudiofoundation.org/open-music-license.pdf"
+                license_name = "Audius Open Music License"
+            else:
+                license_url = license_map.get(license_code)
+                license_name = ""
             if not license_url or not item.get("is_streamable", False):
                 continue
             if item.get("is_stream_gated") or item.get("is_private") or not item.get("is_available", True):
@@ -298,7 +306,11 @@ class AudiusProvider:
                 stream_url=stream_url,
                 source_url=str(item.get("permalink") or f"https://audius.co/{track_id}"),
                 license_url=license_url,
-                attribution=f"{artist} — {item.get('title', 'Untitled')} · Audius · {license_url}",
+                attribution=(
+                    f"{artist} — {item.get('title', 'Untitled')} · Audius"
+                    + (f" · {license_name}" if license_name else "")
+                    + f" · {license_url}"
+                ),
             ))
         return results
 

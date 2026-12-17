@@ -72,9 +72,12 @@ def test_audius_search_filters_gated_and_unlicensed_tracks(monkeypatch):
 
     monkeypatch.setattr(online, "_json_request", fake_request)
     results = provider.search("test")
-    assert [track.track_id for track in results] == ["a1"]
+    assert [track.track_id for track in results] == ["a1", "a3"]
     assert results[0].license_url == "https://creativecommons.org/licenses/by/4.0/"
     assert results[0].stream_url.endswith("/tracks/a1/stream")
+    assert results[1].license_url == "https://openaudiofoundation.org/open-music-license.pdf"
+    assert "Audius Open Music License" in results[1].attribution
+    assert results[1].stream_url.endswith("/tracks/a3/stream")
     assert seen_headers == [{"x-api-key": "test-key"}]
 
 
