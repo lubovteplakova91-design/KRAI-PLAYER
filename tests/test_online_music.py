@@ -254,8 +254,16 @@ def test_online_queue_next_and_previous_select_online_tracks():
     from types import SimpleNamespace
     from krai_player.ui.main_window import KraiMainWindow
 
-    first = {"is_online": True, "provider": "Audius", "track_id": "one"}
-    second = {"is_online": True, "provider": "Internet Archive", "track_id": "two"}
+    first = {
+        "is_online": True, "provider": "Audius", "track_id": "one",
+        "stream_url": "https://stream.example/one",
+        "file_path": "https://stream.example/one",
+    }
+    second = {
+        "is_online": True, "provider": "Internet Archive", "track_id": "two",
+        "stream_url": "https://stream.example/two",
+        "file_path": "https://stream.example/two",
+    }
     queue = [first, second]
     active_index = [0]
     played = []
@@ -489,3 +497,136 @@ def test_lastfm_genre_tag_recommendations_do_not_invent_streams(monkeypatch):
     assert len(tracks) == 1
     assert tracks[0].stream_url == ""
     assert "Last.fm" in tracks[0].attribution
+
+
+
+def test_ccmixter_search_uses_public_api_and_only_https_cc_by_streams(monkeypatch):
+    provider = online.CCMixterProvider()
+    seen = []
+
+    xml = """<?xml version="1.0"?>
+    <rss version="2.0"
+         xmlns:dc="http://purl.org/dc/elements/1.1/"
+         xmlns:cc="http://creativecommons.org/ns#"
+         xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+      <channel>
+        <item>
+          <title>Allowed Track</title>
+          <link>https://ccmixter.org/files/artist/123</link>
+          <guid>track-123</guid>
+          <dc:creator>Test Artist</dc:creator>
+          <cc:license>https://creativecommons.org/licenses/by/4.0/</cc:license>
+          <itunes:duration>2:05</itunes:duration>
+          <enclosure url="https://ccmixter.org/content/artist/123.mp3" type="audio/mpeg"/>
+        </item>
+        <item>
+          <title>Non-commercial Track</title>
+          <link>https://ccmixter.org/files/artist/456</link>
+          <guid>track-456</guid>
+          <dc:creator>Test Artist</dc:creator>
+          <cc:license>https://creativecommons.org/licenses/by-nc/4.0/</cc:license>
+          <enclosure url="https://ccmixter.org/content/artist/456.mp3" type="audio/mpeg"/>
+        </item>
+        <item>
+          <title>Insecure Stream</title>
+          <link>https://ccmixter.org/files/artist/789</link>
+          <guid>track-789</guid>
+          <dc:creator>Test Artist</dc:creator>
+          <cc:license>https://creativecommons.org/licenses/by/4.0/</cc:license>
+          <enclosure url="http://ccmixter.org/content/artist/789.mp3" type="audio/mpeg"/>
+        </item>
+      </channel>
+    </rss>"""
+
+    def fake_xml_request(url, timeout=12):
+        seen.append(url)
+        return online.ET.fromstring(xml)
+
+    monkeypatch.setattr(online, "_xml_request", fake_xml_request)
+    tracks = provider.search("ambient", limit=10)
+
+    assert len(tracks) == 1
+    assert tracks[0].track_id == "track-123"
+    assert tracks[0].artist == "Test Artist"
+    assert tracks[0].duration_ms == 125_000
+    assert tracks[0].stream_url.endswith("123.mp3")
+    assert tracks[0].license_url.endswith("/by/4.0/")
+    assert "CC BY" in tracks[0].attribution
+    from urllib.parse import parse_qs, urlparse
+    params = parse_qs(urlparse(seen[0]).query)
+    assert params["f"] == ["rss"]
+    assert params["search"] == ["ambient"]
+    assert params["lic"] == ["by"]
+
+
+def test_ccmixter_rejects_missing_per_item_license(monkeypatch):
+    provider = online.CCMixterProvider()
+    xml = """<rss><channel><item>
+      <title>No license</title>
+      <link>https://ccmixter.org/files/artist/1</link>
+      <guid>1</guid>
+      <enclosure url="https://ccmixter.org/content/artist/1.mp3" type="audio/mpeg"/>
+    </item></channel></rss>"""
+    monkeypatch.setattr(
+        online, "_xml_request", lambda *args, **kwargs: online.ET.fromstring(xml)
+    )
+    assert provider.search("test") == []
+
+
+def test_ccmixter_is_registered_as_an_independent_provider():
+    providers = online.create_online_providers({})
+    assert "ccMixter" in providers
+    assert isinstance(providers["ccMixter"], online.CCMixterProvider)
+
+
+
+def test_audius_normalizes_relative_permalink_to_official_https_page(monkeypatch):
+    provider = online.AudiusProvider()
+
+    monkeypatch.setattr(online, "_json_request", lambda *args, **kwargs: {
+        "data": [{
+            "id": "relative-1", "title": "Relative", "duration": 30,
+            "license": "CC-BY", "is_streamable": True,
+            "is_stream_gated": False, "is_available": True,
+            "user": {"name": "Artist"}, "permalink": "/artist/relative-track",
+        }]
+    })
+
+    track = provider.search("relative")[0]
+    assert track.source_url == "https://audius.co/artist/relative-track"
+
+
+def test_internet_archive_limits_metadata_work_and_uses_bounded_parallel_requests(monkeypatch):
+    provider = online.InternetArchiveProvider()
+    calls = []
+
+    docs = [
+        {"identifier": f"licensed-{index}", "title": f"Song {index}",
+         "creator": "Artist", "licenseurl": "https://creativecommons.org/licenses/by/4.0/"}
+        for index in range(12)
+    ]
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        calls.append((url, timeout))
+        if "advancedsearch.php" in url:
+            return {"response": {"docs": docs}}
+        identifier = url.rsplit("/", 1)[-1]
+        return {
+            "metadata": {
+                "title": identifier, "creator": "Artist",
+                "licenseurl": "https://creativecommons.org/licenses/by/4.0/",
+            },
+            "files": [{"name": "song.mp3", "format": "MP3", "length": "10"}],
+        }
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    results = provider.search("song", limit=50)
+
+    assert len(results) == 8
+    search_call = next(call for call in calls if "advancedsearch.php" in call[0])
+    metadata_calls = [call for call in calls if "/metadata/" in call[0]]
+    from urllib.parse import parse_qs, urlparse
+    assert parse_qs(urlparse(search_call[0]).query)["rows"] == ["8"]
+    assert search_call[1] == 8
+    assert len(metadata_calls) == 8
+    assert {timeout for _, timeout in metadata_calls} == {6}

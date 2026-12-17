@@ -76,6 +76,10 @@ jobs:
             if ($null -eq $previousQt) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
             else { $env:QT_QPA_PLATFORM = $previousQt }
           }
+          # Ensure the diagnostic interpreter can import python-vlc before
+          # probing the installed LibVLC runtime. The app itself bundles VLC.
+          python -m pip install --disable-pip-version-check "python-vlc>=3.0.20123,<4"
+          python -c "import vlc; print('python-vlc diagnostic module:', vlc.__file__)"
           # Live Radio Browser API and real LibVLC stream-decode check.
           New-Item -ItemType File -Force -Path release/radio-browser-live-audit.jsonl | Out-Null
           python tools/radio_browser_live_audit.py --output release/radio-browser-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
