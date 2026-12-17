@@ -49,11 +49,17 @@ def _provider_search_cached(name, provider, query, limit, filters=None, offset=0
                 f"Источник не поддерживает выбранные фильтры: "
                 f"{', '.join(sorted(requested - supported))}"
             )
+    if int(offset) > 0 and not getattr(provider, "supports_pagination", False):
+        raise RuntimeError("Источник не поддерживает постраничный поиск.")
+    if normalized_filters or int(offset) > 0:
         results = list(provider.search(
-            query, limit=limit, filters=dict(normalized_filters), offset=offset
+            query, limit=limit,
+            filters=dict(normalized_filters),
+            offset=offset,
         ) or [])
     else:
-        results = list(provider.search(query, limit=limit, offset=offset) or [])
+        # Legacy metadata providers retain their original search contract.
+        results = list(provider.search(query, limit=limit) or [])
     with _SEARCH_CACHE_LOCK:
         _SEARCH_CACHE[key] = (
             monotonic() + _CACHE_TTL_SECONDS,
@@ -131,6 +137,16 @@ class OnlineSearchWorker(QThread):
                     )
             selected = compatible
             errors.extend(filter_errors)
+        if self.page > 0:
+            pageable = []
+            for name, provider in selected:
+                if getattr(provider, "supports_pagination", False):
+                    pageable.append((name, provider))
+                else:
+                    errors.append(
+                        f"{name}: пропущен — источник не поддерживает страницы поиска"
+                    )
+            selected = pageable
         if not selected or self.isInterruptionRequested():
             if self.isInterruptionRequested():
                 errors.extend(
@@ -153,7 +169,7 @@ class OnlineSearchWorker(QThread):
                         name, provider, self.query, self.limit,
                         filters=self.filters, offset=self.page * self.limit,
                     )
-                elif self.filters:
+                elif self.filters or self.page > 0:
                     provider_results = list(provider.search(
                         self.query,
                         limit=self.limit,
@@ -162,11 +178,9 @@ class OnlineSearchWorker(QThread):
                     ) or [])
                     cache_hit = False
                 else:
-                    provider_results = list(provider.search(
-                        self.query,
-                        limit=self.limit,
-                        offset=self.page * self.limit,
-                    ) or [])
+                    provider_results = list(
+                        provider.search(self.query, limit=self.limit) or []
+                    )
                     cache_hit = False
 
                 # Audius/Jamendo search across both artist and title. Let the
