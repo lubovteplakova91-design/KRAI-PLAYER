@@ -115,3 +115,117 @@ def test_online_worker_can_use_a_small_limit_for_connection_checks():
     worker.run()
 
     assert emitted == [([("KRAI PLAYER", 1)], [])]
+
+
+
+def test_online_worker_caches_successful_results_for_same_provider_and_query():
+    from krai_player.ui import online_worker
+
+    online_worker.clear_online_search_cache()
+
+    class CountingProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def search(self, query, limit=50):
+            self.calls += 1
+            return [(query, limit)]
+
+    provider = CountingProvider()
+    first = OnlineSearchWorker({"one": provider}, "all", "Cache Me")
+    first.run()
+    second = OnlineSearchWorker({"one": provider}, "all", "Cache Me")
+    second.run()
+
+    assert provider.calls == 1
+    assert first.cache_misses == 1
+    assert first.cache_hits == 0
+    assert second.cache_hits == 1
+    assert second.cache_misses == 0
+
+    online_worker.clear_online_search_cache()
+
+
+def test_online_worker_cache_expires_after_ttl(monkeypatch):
+    from krai_player.ui import online_worker
+
+    online_worker.clear_online_search_cache()
+    clock = [100.0]
+    monkeypatch.setattr(online_worker, "monotonic", lambda: clock[0])
+
+    class CountingProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def search(self, query, limit=50):
+            self.calls += 1
+            return ["cached"]
+
+    provider = CountingProvider()
+    OnlineSearchWorker({"one": provider}, "all", "expire").run()
+    clock[0] += online_worker._CACHE_TTL_SECONDS + 1
+    second = OnlineSearchWorker({"one": provider}, "all", "expire")
+    second.run()
+
+    assert provider.calls == 2
+    assert second.cache_misses == 1
+    assert second.cache_hits == 0
+    online_worker.clear_online_search_cache()
+
+
+def test_online_worker_cancellation_returns_completed_provider_results():
+    from threading import Timer
+    from time import sleep
+
+    class FastProvider:
+        def search(self, query, limit=50):
+            return ["fast"]
+
+    class SlowProvider:
+        def search(self, query, limit=50):
+            sleep(0.5)
+            return ["slow"]
+
+    worker = OnlineSearchWorker(
+        {"fast": FastProvider(), "slow": SlowProvider()},
+        "all",
+        "cancel",
+        timeout_seconds=2,
+    )
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+    cancel = Timer(0.08, worker.requestInterruption)
+    cancel.start()
+    worker.run()
+    cancel.join()
+
+    assert emitted
+    results, errors = emitted[0]
+    assert results == ["fast"]
+    assert any("slow: поиск прерван" == error for error in errors)
+
+
+def test_online_search_cancel_action_requests_interruption():
+    from types import SimpleNamespace
+    from krai_player.ui.main_window import KraiMainWindow
+
+    calls = []
+    worker = SimpleNamespace(
+        isRunning=lambda: True,
+        requestInterruption=lambda: calls.append("cancel"),
+    )
+    label = SimpleNamespace(setText=lambda value: calls.append(value))
+    button = SimpleNamespace(setEnabled=lambda value: calls.append(value))
+    owner = SimpleNamespace(
+        online_worker=worker,
+        online_cancel_button=button,
+        online_status_lbl=label,
+    )
+
+    KraiMainWindow.cancel_online_search(owner)
+
+    assert calls == [
+        "cancel",
+        False,
+        "Отменяем поиск; уже завершившиеся источники сохранят результаты…",
+    ]

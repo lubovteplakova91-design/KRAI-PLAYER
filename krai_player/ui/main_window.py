@@ -35,7 +35,7 @@ from ..core.radio_library import RadioLibrary
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
-from .online_worker import OnlineSearchWorker
+from .online_worker import OnlineSearchWorker, clear_online_search_cache
 from .radio_worker import RadioSearchWorker, RadioClickWorker
 from .discovery_worker import DiscoveryWorker
 
@@ -2276,6 +2276,11 @@ class KraiMainWindow(QMainWindow):
         self.online_search_button.setProperty("class", "NeonPrimary")
         self.online_search_button.clicked.connect(self.start_online_search)
         search_row.addWidget(self.online_search_button)
+        self.online_cancel_button = QPushButton("Отмена")
+        self.online_cancel_button.setProperty("class", "GlassButton")
+        self.online_cancel_button.setEnabled(False)
+        self.online_cancel_button.clicked.connect(self.cancel_online_search)
+        search_row.addWidget(self.online_cancel_button)
         layout.addLayout(search_row)
 
         self.online_status_lbl = QLabel(
@@ -6406,6 +6411,7 @@ class KraiMainWindow(QMainWindow):
             )
             return False
 
+        clear_online_search_cache()
         self._reload_online_providers()
         for edit in self.online_credential_edits.values():
             edit.clear()
@@ -6434,6 +6440,7 @@ class KraiMainWindow(QMainWindow):
                 "color: #FF9B9B; font-size: 10px;"
             )
             return False
+        clear_online_search_cache()
         self._reload_online_providers()
         for edit in self.online_credential_edits.values():
             edit.clear()
@@ -6483,6 +6490,7 @@ class KraiMainWindow(QMainWindow):
             self.online_status_lbl.setText("Нет включённых онлайн-источников.")
             return
         self.online_search_button.setEnabled(False)
+        self.online_cancel_button.setEnabled(True)
         self.online_status_lbl.setText("Ищем музыку в выбранных источниках…")
         self.online_results_list.clear()
         worker = OnlineSearchWorker(enabled_providers, provider_key, query, self)
@@ -6515,6 +6523,8 @@ class KraiMainWindow(QMainWindow):
             messages.append("Источники с ошибкой: " + "; ".join(errors))
         if not self.online_tracks and not errors:
             messages.append("Подходящих лицензированных потоков не найдено.")
+        if any("поиск прерван" in str(error).lower() for error in errors):
+            messages.append("Поиск отменён; показаны результаты источников, успевших ответить.")
         self.online_status_lbl.setText("\n".join(messages))
 
     def _load_online_artwork(self, item: QListWidgetItem, artwork_url: str):
@@ -6567,8 +6577,24 @@ class KraiMainWindow(QMainWindow):
         finally:
             reply.deleteLater()
 
+    def cancel_online_search(self):
+        worker = self.online_worker
+        if worker is None or not worker.isRunning():
+            return
+        worker.requestInterruption()
+        self.online_cancel_button.setEnabled(False)
+        self.online_status_lbl.setText("Отменяем поиск; уже завершившиеся источники сохранят результаты…")
+
     def _on_online_search_finished(self):
+        worker = self.online_worker
+        cache_hits = int(getattr(worker, "cache_hits", 0) or 0) if worker else 0
         self.online_search_button.setEnabled(True)
+        self.online_cancel_button.setEnabled(False)
+        if cache_hits:
+            current = self.online_status_lbl.text()
+            self.online_status_lbl.setText(
+                current + f"\nИз кэша получены результаты: {cache_hits} источников."
+            )
         self.online_worker = None
 
     def _on_online_selection_changed(self):

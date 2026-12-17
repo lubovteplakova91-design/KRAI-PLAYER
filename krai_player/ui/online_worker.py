@@ -1,9 +1,46 @@
-"""Background online search worker; provider adapters stay off the Qt UI thread."""
+"""Background online search worker with bounded deadlines, cancellation and TTL cache."""
 from queue import Empty, Queue
-from threading import Thread
+from threading import Lock, Thread
 from time import monotonic
 
 from PySide6.QtCore import QThread, Signal
+
+
+_CACHE_TTL_SECONDS = 180.0
+_CACHE_MAX_ENTRIES = 256
+_SEARCH_CACHE = {}
+_SEARCH_CACHE_LOCK = Lock()
+
+
+def clear_online_search_cache():
+    """Drop all in-memory provider results, e.g. after credentials change."""
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE.clear()
+
+
+def _provider_search_cached(name, provider, query, limit):
+    key = (id(provider), str(name).casefold(), str(query).casefold(), int(limit))
+    now = monotonic()
+    with _SEARCH_CACHE_LOCK:
+        cached = _SEARCH_CACHE.get(key)
+        if cached is not None:
+            expires_at, cached_provider, cached_results = cached
+            if expires_at > now and cached_provider is provider:
+                return list(cached_results), True
+            _SEARCH_CACHE.pop(key, None)
+
+    # Cache only successful provider calls. Exceptions are reported to the
+    # caller and never turn into a sticky outage for the whole TTL.
+    results = list(provider.search(query, limit=limit) or [])
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE[key] = (
+            monotonic() + _CACHE_TTL_SECONDS,
+            provider, list(results),
+        )
+        while len(_SEARCH_CACHE) > _CACHE_MAX_ENTRIES:
+            oldest = min(_SEARCH_CACHE, key=lambda cache_key: _SEARCH_CACHE[cache_key][0])
+            _SEARCH_CACHE.pop(oldest, None)
+    return results, False
 
 
 class OnlineSearchWorker(QThread):
@@ -20,10 +57,14 @@ class OnlineSearchWorker(QThread):
         self.query = str(query or "").strip()
         self.timeout_seconds = max(0.1, float(timeout_seconds))
         self.limit = max(1, min(200, int(limit)))
+        self.cache_hits = 0
+        self.cache_misses = 0
 
     def run(self):
         results = []
         errors = []
+        self.cache_hits = 0
+        self.cache_misses = 0
         selected = (
             list(self.providers.items())
             if self.provider_key == "all"
@@ -35,16 +76,19 @@ class OnlineSearchWorker(QThread):
             self.results_ready.emit(results, errors)
             return
 
-        # Use daemon workers: a provider may issue several sequential HTTP calls,
-        # so even socket-level timeouts can outlive the UI's total search deadline.
-        # Daemon threads keep such abandoned requests from holding app shutdown.
+        # Use daemon workers: provider socket timeouts may outlive the UI
+        # deadline. Cancellation abandons outstanding requests without
+        # blocking the Qt thread or preventing application shutdown.
         completed = Queue()
 
         def search_provider(index, name, provider):
             try:
-                completed.put((index, provider.search(self.query, limit=self.limit), None))
+                provider_results, cache_hit = _provider_search_cached(
+                    name, provider, self.query, self.limit
+                )
+                completed.put((index, provider_results, None, cache_hit))
             except Exception as exc:
-                completed.put((index, [], f"{name}: {exc}"))
+                completed.put((index, [], f"{name}: {exc}", False))
 
         for index, (name, provider) in enumerate(selected):
             Thread(
@@ -61,17 +105,21 @@ class OnlineSearchWorker(QThread):
             if remaining <= 0:
                 break
             try:
-                index, provider_results, error = completed.get(
+                index, provider_results, error, cache_hit = completed.get(
                     timeout=min(0.1, remaining)
                 )
-                received[index] = (provider_results, error)
+                received[index] = (provider_results, error, cache_hit)
             except Empty:
                 continue
 
         for index, (name, _provider) in enumerate(selected):
             if index in received:
-                provider_results, error = received[index]
+                provider_results, error, cache_hit = received[index]
                 results.extend(provider_results)
+                if cache_hit:
+                    self.cache_hits += 1
+                else:
+                    self.cache_misses += 1
                 if error:
                     errors.append(error)
             elif self.isInterruptionRequested():
