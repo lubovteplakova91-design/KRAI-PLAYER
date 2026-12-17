@@ -628,3 +628,13 @@ Baseline status columns above are intentionally preserved. The new implementatio
 - Relevant IDs: VID-049–VID-061 (HWND, layout, DPI, rebind and runtime evidence); VID-063 (overlay separation); UI-011, UI-014, UI-015, UI-016; PRJ-006, PRJ-009.
 - Commit 0e5a93d introduced the production layout/rebind synchronization and initial regression tests. Commit 448cdcd repaired the tests' SimpleNamespace fixtures to model the new page-sync method. CI result for 0e5a93d was 150 passed / 3 failed due incomplete fixtures; the corrected commit's run is pending.
 - No L4 physical Windows 11 acceptance has been performed. All affected requirements remain PARTIAL/UNVERIFIED as appropriate until runtime proof exists.
+
+---
+
+## Canonical full 286-item register — 2026-12-17
+
+- Полный текущий реестр со всеми 286 исходными ID и дословными формулировками: `KRAI_286_REQUIREMENTS_REGISTER.md`.
+- Кандидатный снимок: `7007e189aaffae184efb921b8f83be3dd3e85e77`. Предыдущая matrix выше сохраняется как historical snapshot; актуальные статусы текущей ветки находятся в новом реестре.
+- Current status: [x] 7; [~] 278; [ ] 0; [!] 1; [N/A] 0; total 286. Confirmed readiness 2.45%.
+- Evidence: PR checks run 50054817138 passed 166 tests; Windows build run 50054817144 passed compileall and 166 tests but installer build/install/upload were still in progress at snapshot. Physical Windows 11 audio/video/endpoint acceptance is not claimed.
+- Radio Browser, Discovery, genre/mood taxonomy, global-result dedupe and keyring storage are recorded separately as features outside the original 286; they do not create or replace source IDs.
