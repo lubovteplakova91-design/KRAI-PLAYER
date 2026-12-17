@@ -42,6 +42,7 @@ class IPTVChannel:
     country: str = ""
     language: str = ""
     source: str = ""
+    availability_status: str = "Не проверен"
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -151,6 +152,7 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
             country=str(attrs.get("tvg-country") or inferred_country)[:80],
             language=str(attrs.get("tvg-language") or inferred_language)[:80],
             source=source,
+            availability_status="Не проверен",
         ))
         pending = None
         if len(channels) >= MAX_CHANNELS:
