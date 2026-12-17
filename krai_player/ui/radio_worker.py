@@ -5,19 +5,20 @@ from PySide6.QtCore import QThread, Signal
 class RadioSearchWorker(QThread):
     results_ready = Signal(list, str)
 
-    def __init__(self, provider, name="", country="", language="", tag="", parent=None):
+    def __init__(self, provider, name="", country="", language="", tag="", parent=None, state=""):
         super().__init__(parent)
         self.provider = provider
         self.name = str(name or "")
         self.country = str(country or "")
         self.language = str(language or "")
         self.tag = str(tag or "")
+        self.state = str(state or "")
 
     def run(self):
         try:
             results = self.provider.search_stations(
                 name=self.name, country=self.country, language=self.language,
-                tag=self.tag, limit=100,
+                tag=self.tag, limit=100, state=self.state,
             )
             self.results_ready.emit([station.as_dict() for station in results], "")
         except Exception as exc:

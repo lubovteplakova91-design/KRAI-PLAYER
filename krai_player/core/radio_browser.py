@@ -31,6 +31,7 @@ class RadioStation:
     homepage: str = ""
     favicon: str = ""
     country: str = ""
+    state: str = ""
     country_code: str = ""
     language: str = ""
     tags: str = ""
@@ -50,6 +51,7 @@ class RadioStation:
             "source_url": self.homepage or self.stream_url,
             "artwork_url": self.favicon,
             "country": self.country,
+            "state": self.state,
             "country_code": self.country_code,
             "language": self.language,
             "tags": self.tags,
@@ -131,6 +133,7 @@ class RadioBrowserProvider:
             homepage=str(item.get("homepage") or "").strip(),
             favicon=str(item.get("favicon") or "").strip(),
             country=str(item.get("country") or "").strip(),
+            state=str(item.get("state") or "").strip(),
             country_code=str(item.get("countrycode") or "").strip(),
             language=str(item.get("language") or "").strip(),
             tags=str(item.get("tags") or "").strip(),
@@ -150,7 +153,7 @@ class RadioBrowserProvider:
 
     def search_stations(
         self, name: str = "", country: str = "", language: str = "",
-        tag: str = "", limit: int = 50,
+        tag: str = "", limit: int = 50, state: str = "",
     ) -> list[RadioStation]:
         limit = max(1, min(100, int(limit)))
         params = {
@@ -158,6 +161,7 @@ class RadioBrowserProvider:
             "country": str(country or "").strip(),
             "language": str(language or "").strip(),
             "tag": str(tag or "").strip(),
+            "state": str(state or "").strip(),
             "hidebroken": "true",
             "order": "clickcount",
             "reverse": "true",

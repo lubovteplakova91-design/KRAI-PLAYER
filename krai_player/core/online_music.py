@@ -6,8 +6,11 @@ as playable. The module resolves stream URLs but never downloads audio files.
 from __future__ import annotations
 
 import base64
+import html
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
+from email.utils import parsedate_to_datetime
 import os
 import time
 import xml.etree.ElementTree as ET
@@ -62,26 +65,57 @@ class OnlineTrack:
         }
 
 
-def _json_request(url: str, headers: dict[str, str] | None = None,
-                  data: bytes | None = None, timeout: int = 12) -> Any:
+def _json_request(
+    url: str,
+    headers: dict[str, str] | None = None,
+    data: bytes | None = None,
+    timeout: int = 12,
+    retries: int = 0,
+) -> Any:
     request_headers = {
         "User-Agent": "KRAI-PLAYER/1.0 (+https://github.com/lubovteplakova91-design/KRAI-PLAYER)"
     }
     if headers:
         request_headers.update(headers)
     request = Request(url, headers=request_headers, data=data)
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            payload = response.read(8 * 1024 * 1024 + 1)
-        if len(payload) > 8 * 1024 * 1024:
-            raise OnlineProviderError("Provider response exceeded 8 MiB.")
-        return json.loads(payload.decode("utf-8"))
-    except HTTPError as exc:
-        raise OnlineProviderError(f"HTTP {exc.code} from music provider.") from exc
-    except (URLError, TimeoutError, OSError) as exc:
-        raise OnlineProviderError(f"Music provider request failed: {exc}") from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise OnlineProviderError("Music provider returned invalid JSON.") from exc
+    for attempt in range(max(0, int(retries)) + 1):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                payload = response.read(8 * 1024 * 1024 + 1)
+            if len(payload) > 8 * 1024 * 1024:
+                raise OnlineProviderError("Provider response exceeded 8 MiB.")
+            return json.loads(payload.decode("utf-8"))
+        except HTTPError as exc:
+            if exc.code in (429, 503) and attempt < retries:
+                retry_after = None
+                retry_headers = getattr(exc, "headers", None) or {}
+                retry_header = retry_headers.get("Retry-After")
+                try:
+                    retry_after = float(retry_header)
+                except (TypeError, ValueError):
+                    try:
+                        retry_date = parsedate_to_datetime(retry_header)
+                        retry_after = (
+                            retry_date.timestamp() - time.time()
+                            if retry_date is not None else 2.0
+                        )
+                    except (TypeError, ValueError, OverflowError):
+                        retry_after = 2.0
+                retry_after = max(0.0, float(retry_after or 0.0))
+                # Do not keep a provider thread asleep for a long server
+                # backoff. Report the required delay and let a later search retry.
+                if retry_after > 15:
+                    raise OnlineProviderError(
+                        f"HTTP {exc.code}; provider asks to retry after {retry_after:.0f}s."
+                    ) from exc
+                time.sleep(retry_after)
+                continue
+            raise OnlineProviderError(f"HTTP {exc.code} from music provider.") from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise OnlineProviderError(f"Music provider request failed: {exc}") from exc
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OnlineProviderError("Music provider returned invalid JSON.") from exc
+    raise OnlineProviderError("Music provider request failed after retry.")
 
 
 def _allowed_cc_license(value: str) -> bool:
@@ -147,7 +181,7 @@ def _xml_request(url: str, timeout: int = 12) -> ET.Element:
 
 
 class CCMixterProvider:
-    """Public ccMixter Query API; only explicitly identified CC-BY uploads are playable."""
+    """Public ccMixter search metadata; direct enclosures are not assumed playable."""
 
     name = "ccMixter"
     API_BASE = "https://ccmixter.org/api/query"
@@ -199,9 +233,13 @@ class CCMixterProvider:
             guid = str(item.findtext("guid") or source_url).strip()
             creator = str(item.findtext(self.DC_NS + "creator") or "").strip()
             enclosure = item.find("enclosure")
-            stream_url = str(
+            enclosure_url = str(
                 enclosure.get("url") if enclosure is not None else ""
             ).strip()
+            # Live audit returned HTTP 403 for ccMixter enclosure URLs. Do not
+            # attempt to bypass hotlink restrictions; keep this provider
+            # metadata-only until ccMixter authorizes a supported stream path.
+            stream_url = ""
             license_node = item.find(self.CC_NS + "license")
             license_url = ""
             if license_node is not None:
@@ -213,7 +251,6 @@ class CCMixterProvider:
             if (
                 not title
                 or not source_url.startswith("https://")
-                or not stream_url.startswith("https://")
                 or not _allowed_cc_license(license_url)
             ):
                 continue
@@ -242,6 +279,125 @@ class CCMixterProvider:
         return results
 
 
+class WikimediaCommonsProvider:
+    """Search openly licensed audio files on Wikimedia Commons."""
+
+    name = "Wikimedia Commons"
+    API_BASE = "https://commons.wikimedia.org/w/api.php"
+    AUDIO_EXTENSIONS = {
+        ".aac", ".flac", ".m4a", ".mp3", ".oga", ".ogg", ".opus", ".wav"
+    }
+
+    @staticmethod
+    def _plain_text(value: Any) -> str:
+        value = str(value or "")
+        value = html.unescape(re.sub(r"<[^>]*>", " ", value))
+        return re.sub(r"\s+", " ", value).strip()
+
+    @staticmethod
+    def _meta_value(metadata: dict, key: str) -> str:
+        value = metadata.get(key, {})
+        if isinstance(value, dict):
+            return str(value.get("value") or "")
+        return str(value or "")
+
+    def search(self, query: str, limit: int = 20) -> list[OnlineTrack]:
+        query = str(query or "").strip()
+        if not query:
+            return []
+        limit = max(1, min(8, int(limit)))
+        params = [
+            ("action", "query"),
+            ("format", "json"),
+            ("formatversion", "2"),
+            ("maxlag", "5"),
+            ("generator", "search"),
+            ("gsrnamespace", "6"),
+            ("gsrlimit", str(limit)),
+            ("gsrsearch", f"{query} filetype:audio"),
+            ("prop", "imageinfo"),
+            ("iiprop", "url|mime|mediatype|extmetadata"),
+        ]
+        data = _json_request(
+            self.API_BASE + "?" + urlencode(params),
+            timeout=8,
+            retries=1,
+        )
+        pages = (data.get("query") or {}).get("pages", [])
+        if isinstance(pages, dict):
+            pages = list(pages.values())
+        if not isinstance(pages, list):
+            return []
+
+        results = []
+        seen = set()
+        for page in pages:
+            if not isinstance(page, dict):
+                continue
+            page_title = str(page.get("title") or "").strip()
+            page_id = str(page.get("pageid") or page_title)
+            imageinfo = page.get("imageinfo") or []
+            if not page_title or not imageinfo or not isinstance(imageinfo[0], dict):
+                continue
+            info = imageinfo[0]
+            stream_url = str(info.get("url") or "").strip()
+            mime = str(info.get("mime") or "").lower()
+            filename = page_title.rsplit("/", 1)[-1]
+            extension = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+            if (
+                not stream_url.startswith("https://")
+                or not mime.startswith("audio/")
+                or extension not in self.AUDIO_EXTENSIONS
+                or page_id in seen
+            ):
+                continue
+            metadata = info.get("extmetadata") or {}
+            if not isinstance(metadata, dict):
+                continue
+            if self._meta_value(metadata, "NonFree").strip().lower() in {"true", "1", "yes"}:
+                continue
+            license_url = self._meta_value(metadata, "LicenseUrl").strip()
+            license_url = license_url.replace(
+                "http://creativecommons.org/", "https://creativecommons.org/"
+            )
+            if not _allowed_cc_license(license_url):
+                continue
+
+            raw_title = self._meta_value(metadata, "ObjectName")
+            title = self._plain_text(raw_title) or self._plain_text(filename.rsplit(".", 1)[0])
+            artist = self._plain_text(
+                self._meta_value(metadata, "Artist")
+                or self._meta_value(metadata, "Credit")
+            ) or "Wikimedia Commons contributor"
+            attribution = self._plain_text(self._meta_value(metadata, "Attribution"))
+            if not attribution:
+                attribution = f"{artist} — {title} · Wikimedia Commons · {license_url}"
+            try:
+                duration_ms = max(0, int(float(info.get("duration") or 0) * 1000))
+            except (TypeError, ValueError):
+                duration_ms = 0
+            source_url = (
+                "https://commons.wikimedia.org/wiki/"
+                + quote(page_title.replace(" ", "_"), safe=":_()")
+            )
+            results.append(OnlineTrack(
+                provider=self.name,
+                track_id=page_id,
+                title=title,
+                artist=artist,
+                duration_ms=duration_ms,
+                artwork_url="",
+                stream_url=stream_url,
+                source_url=source_url,
+                license_url=license_url,
+                attribution=attribution,
+            ))
+            seen.add(page_id)
+            if len(results) >= limit:
+                break
+        return results
+
+
 class InternetArchiveProvider:
     name = "Internet Archive"
 
@@ -250,9 +406,10 @@ class InternetArchiveProvider:
         if not query:
             return []
         # IA requires one metadata request per item to verify the license and
-        # exact file. Keep this provider bounded and parallel so it cannot
-        # exceed OnlineSearchWorker's 25-second deadline.
+        # exact file. Search a bounded candidate window, then resolve metadata
+        # concurrently; this preserves recall without serially probing 50 files.
         limit = max(1, min(8, int(limit)))
+        candidate_limit = min(24, max(12, limit * 3))
         escaped = "".join(
             ("\\" + char) if char in '+-&|!(){}[]^"~*?:\\/' else char
             for char in query
@@ -274,7 +431,7 @@ class InternetArchiveProvider:
             ("fl[]", "creator"),
             ("fl[]", "album"),
             ("fl[]", "licenseurl"),
-            ("rows", str(limit)),
+            ("rows", str(candidate_limit)),
             ("page", "1"),
             ("output", "json"),
         ]
@@ -284,7 +441,7 @@ class InternetArchiveProvider:
         )
         docs = data.get("response", {}).get("docs", []) if isinstance(data, dict) else []
         candidates = [
-            doc for doc in docs[:limit]
+            doc for doc in docs[:candidate_limit]
             if isinstance(doc, dict) and str(doc.get("identifier") or "").strip()
         ]
         if not candidates:
@@ -295,15 +452,15 @@ class InternetArchiveProvider:
             try:
                 metadata = _json_request(
                     "https://archive.org/metadata/" + quote(identifier, safe=""),
-                    timeout=6,
+                    timeout=5,
                 )
                 return doc, metadata
             except OnlineProviderError:
                 return doc, None
 
-        # Four concurrent metadata calls preserve the provider's ranking while
-        # avoiding the 25-40 second serial lookup observed in the live audit.
-        with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as executor:
+        # Eight concurrent metadata calls keep the worst-case 24-item window
+        # within the online search deadline (8s search + 3x5s metadata waves).
+        with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as executor:
             metadata_pairs = list(executor.map(fetch_metadata, candidates))
 
         results = []
@@ -379,7 +536,9 @@ class JamendoProvider:
             "search": str(query or "").strip(),
             "audioformat": "mp32",
             "type": "single albumtrack",
-            "include": "musicinfo",
+            "ccnc": "false",
+            "ccnd": "false",
+            "include": "licenses musicinfo",
         }
         data = _json_request("https://api.jamendo.com/v3.0/tracks/?" + urlencode(params))
         results = []
@@ -877,7 +1036,12 @@ def _musicbrainz_request(url: str) -> Any:
         if delay > 0:
             time.sleep(delay)
         try:
-            return _json_request(url, headers={"Accept": "application/json"})
+            return _json_request(
+                url,
+                headers={"Accept": "application/json"},
+                timeout=8,
+                retries=1,
+            )
         finally:
             _musicbrainz_last_request = time.monotonic()
 
@@ -1013,6 +1177,7 @@ def create_online_providers(credentials: dict[str, str] | None = None) -> dict[s
         ),
         "Audius": AudiusProvider(api_key=credentials.get("audius_api_key")),
         "ccMixter": CCMixterProvider(),
+        "Wikimedia Commons": WikimediaCommonsProvider(),
         "MusicBrainz": MusicBrainzProvider(),
         "Last.fm": LastFmProvider(api_key=credentials.get("lastfm_api_key")),
         "Apple iTunes": AppleItunesProvider(),

@@ -35,7 +35,7 @@ from ..core.radio_library import RadioLibrary
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
-from .online_worker import OnlineSearchWorker
+from .online_worker import OnlineSearchWorker, clear_online_search_cache
 from .radio_worker import RadioSearchWorker, RadioClickWorker
 from .discovery_worker import DiscoveryWorker
 
@@ -305,7 +305,7 @@ def _music_splitter_orientation(available_width: int):
 def _online_provider_status_label(provider_name: str, provider) -> str:
     """Describe whether a provider needs user credentials without implying live availability."""
     name = str(provider_name or "").strip()
-    if name in {"Internet Archive", "MusicBrainz", "Apple iTunes", "ccMixter"}:
+    if name in {"Internet Archive", "MusicBrainz", "Apple iTunes", "ccMixter", "Wikimedia Commons"}:
         return f"{name} · ключ не требуется"
     if name == "Audius":
         return f"{name} · публичный API (ключ опционален)"
@@ -2276,6 +2276,11 @@ class KraiMainWindow(QMainWindow):
         self.online_search_button.setProperty("class", "NeonPrimary")
         self.online_search_button.clicked.connect(self.start_online_search)
         search_row.addWidget(self.online_search_button)
+        self.online_cancel_button = QPushButton("Отмена")
+        self.online_cancel_button.setProperty("class", "GlassButton")
+        self.online_cancel_button.setEnabled(False)
+        self.online_cancel_button.clicked.connect(self.cancel_online_search)
+        search_row.addWidget(self.online_cancel_button)
         layout.addLayout(search_row)
 
         self.online_status_lbl = QLabel(
@@ -2342,16 +2347,19 @@ class KraiMainWindow(QMainWindow):
         self.radio_country_input.setPlaceholderText("Страна (например, Norway)")
         self.radio_language_input = QLineEdit()
         self.radio_language_input.setPlaceholderText("Язык")
+        self.radio_city_input = QLineEdit()
+        self.radio_city_input.setPlaceholderText("Город / регион (если указан каталогом)")
         self.radio_tag_input = QLineEdit()
         self.radio_tag_input.setPlaceholderText("Жанр / тег (jazz, rock, chanson)")
         filters.addWidget(self.radio_search_input, 0, 0, 1, 2)
         filters.addWidget(self.radio_country_input, 1, 0)
         filters.addWidget(self.radio_language_input, 1, 1)
-        filters.addWidget(self.radio_tag_input, 2, 0)
+        filters.addWidget(self.radio_city_input, 2, 0)
+        filters.addWidget(self.radio_tag_input, 2, 1)
         self.radio_search_button = QPushButton("Найти станции")
         self.radio_search_button.setProperty("class", "NeonPrimary")
         self.radio_search_button.clicked.connect(self.start_radio_search)
-        filters.addWidget(self.radio_search_button, 2, 1)
+        filters.addWidget(self.radio_search_button, 3, 1)
         search_layout.addLayout(filters)
 
         self.radio_results_list = QListWidget()
@@ -2406,6 +2414,10 @@ class KraiMainWindow(QMainWindow):
         self.radio_status_lbl.setWordWrap(True)
         self.radio_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 11px;")
         layout.addWidget(self.radio_status_lbl)
+        self.radio_now_playing_lbl = QLabel("Сейчас играет: ожидание метаданных станции…")
+        self.radio_now_playing_lbl.setWordWrap(True)
+        self.radio_now_playing_lbl.setStyleSheet("color: #E8EEF4; font-size: 12px; font-weight: 600;")
+        layout.addWidget(self.radio_now_playing_lbl)
         self.radio_details_lbl = QLabel("Выберите радиостанцию")
         self.radio_details_lbl.setWordWrap(True)
         self.radio_details_lbl.setStyleSheet("color: #AEBBC6; font-size: 10px;")
@@ -2505,6 +2517,7 @@ class KraiMainWindow(QMainWindow):
             language=self.radio_language_input.text().strip(),
             tag=self.radio_tag_input.text().strip(),
             parent=self,
+            state=self.radio_city_input.text().strip(),
         )
         worker.results_ready.connect(self._on_radio_results_ready)
         worker.finished.connect(self._on_radio_search_finished)
@@ -2519,8 +2532,9 @@ class KraiMainWindow(QMainWindow):
         for station in self.radio_stations:
             name = str(station.get("title") or "Без названия")
             country = str(station.get("country") or "Страна не указана")
+            state = str(station.get("state") or "")
             tags = str(station.get("tags") or "")
-            label = f"{name}  ·  {country}" + (f"  ·  {tags}" if tags else "")
+            label = f"{name}  ·  {country}" + (f"  ·  {state}" if state else "") + (f"  ·  {tags}" if tags else "")
             item = QListWidgetItem(label)
             item.setToolTip(label)
             item.setData(Qt.UserRole, station)
@@ -2608,6 +2622,7 @@ class KraiMainWindow(QMainWindow):
         details = [
             str(station.get("title") or "Без названия"),
             "Страна: " + str(station.get("country") or "не указана"),
+            "Город / регион: " + str(station.get("state") or "не указан"),
             "Язык: " + str(station.get("language") or "не указан"),
             "Жанры: " + str(station.get("tags") or "не указаны"),
             "Формат: " + str(station.get("codec") or "неизвестен"),
@@ -3751,6 +3766,7 @@ class KraiMainWindow(QMainWindow):
         self.engine.state_changed.connect(self.on_engine_state_changed)
         self.engine.position_changed.connect(self.on_engine_position_changed)
         self.engine.media_loaded.connect(self.on_engine_media_loaded)
+        self.engine.metadata_changed.connect(self._on_engine_metadata_changed)
         self.engine.media_ended.connect(self._handle_track_finished)
         self.engine.tracks_updated.connect(self.on_tracks_updated)
         self.engine.error_occurred.connect(self._on_engine_error)
@@ -5274,6 +5290,11 @@ class KraiMainWindow(QMainWindow):
         self.music_title_lbl.setToolTip(info.get("title", ""))
         self.music_artist_lbl.setText(audio_details)
         self.music_artist_lbl.setToolTip(audio_details)
+        if getattr(self, "radio_now_playing_lbl", None):
+            if info.get("provider") == "Radio Browser":
+                self.radio_now_playing_lbl.setText("Сейчас играет: ожидание метаданных станции…")
+            else:
+                self.radio_now_playing_lbl.setText("Сейчас играет: —")
         # media_loaded fires for manual playback, automatic next-track changes,
         # and the crossfade handoff, so all paths update the same highlighted row.
         self._sync_music_list_current_track()
@@ -5305,6 +5326,47 @@ class KraiMainWindow(QMainWindow):
         visualizer_window = getattr(self, "_visualizer_fullscreen_window", None)
         if visualizer_window and visualizer_window.isVisible():
             visualizer_window.set_now_playing(info.get("title", "Без названия"))
+
+    def _on_engine_metadata_changed(self, metadata: dict):
+        if not KraiMainWindow._is_radio_playback(self):
+            return
+        metadata = dict(metadata or {})
+        now_playing = str(metadata.get("now_playing") or "").strip()
+        title = str(metadata.get("title") or now_playing).strip()
+        artist = str(metadata.get("artist") or "").strip()
+        album = str(metadata.get("album") or "").strip()
+        station_title = str((self.current_radio_station or {}).get("title") or "").strip()
+
+        title_is_station = bool(
+            title and station_title and title.casefold() == station_title.casefold()
+        )
+        if now_playing and (not metadata.get("title") or title_is_station):
+            if " - " in now_playing:
+                parsed_artist, parsed_title = now_playing.split(" - ", 1)
+                artist = artist or parsed_artist.strip()
+                title = parsed_title.strip()
+            else:
+                title = now_playing
+        if title and station_title and title.casefold() == station_title.casefold():
+            title = ""
+        if not title and not artist:
+            self.radio_now_playing_lbl.setText(
+                "Текущая композиция: метаданные не предоставлены станцией"
+            )
+            return
+        if title and artist:
+            display = f"Сейчас играет: {artist} — {title}"
+        else:
+            display = f"Сейчас играет: {title or artist}"
+        details = []
+        if album:
+            details.append(f"альбом: {album}")
+        genre = str(metadata.get("genre") or "").strip()
+        if genre:
+            details.append(f"жанр: {genre}")
+        if details:
+            display += " · " + " · ".join(details)
+        self.radio_now_playing_lbl.setText(display)
 
     def _confirm_radio_station_started(
         self, station: dict, generation: int, attempt: int = 0
@@ -6352,7 +6414,8 @@ class KraiMainWindow(QMainWindow):
             "color: #AEBBC6; font-size: 10px;"
         )
         worker = OnlineSearchWorker(
-            enabled, "all", "KRAI PLAYER", self, limit=1, timeout_seconds=35
+            enabled, "all", "KRAI PLAYER", self, limit=1,
+            timeout_seconds=35, use_cache=False
         )
         worker.results_ready.connect(self._on_online_connection_test_results)
         worker.finished.connect(self._on_online_connection_test_finished)
@@ -6406,6 +6469,7 @@ class KraiMainWindow(QMainWindow):
             )
             return False
 
+        clear_online_search_cache()
         self._reload_online_providers()
         for edit in self.online_credential_edits.values():
             edit.clear()
@@ -6434,6 +6498,7 @@ class KraiMainWindow(QMainWindow):
                 "color: #FF9B9B; font-size: 10px;"
             )
             return False
+        clear_online_search_cache()
         self._reload_online_providers()
         for edit in self.online_credential_edits.values():
             edit.clear()
@@ -6483,6 +6548,7 @@ class KraiMainWindow(QMainWindow):
             self.online_status_lbl.setText("Нет включённых онлайн-источников.")
             return
         self.online_search_button.setEnabled(False)
+        self.online_cancel_button.setEnabled(True)
         self.online_status_lbl.setText("Ищем музыку в выбранных источниках…")
         self.online_results_list.clear()
         worker = OnlineSearchWorker(enabled_providers, provider_key, query, self)
@@ -6515,6 +6581,8 @@ class KraiMainWindow(QMainWindow):
             messages.append("Источники с ошибкой: " + "; ".join(errors))
         if not self.online_tracks and not errors:
             messages.append("Подходящих лицензированных потоков не найдено.")
+        if any("поиск прерван" in str(error).lower() for error in errors):
+            messages.append("Поиск отменён; показаны результаты источников, успевших ответить.")
         self.online_status_lbl.setText("\n".join(messages))
 
     def _load_online_artwork(self, item: QListWidgetItem, artwork_url: str):
@@ -6567,8 +6635,24 @@ class KraiMainWindow(QMainWindow):
         finally:
             reply.deleteLater()
 
+    def cancel_online_search(self):
+        worker = self.online_worker
+        if worker is None or not worker.isRunning():
+            return
+        worker.requestInterruption()
+        self.online_cancel_button.setEnabled(False)
+        self.online_status_lbl.setText("Отменяем поиск; уже завершившиеся источники сохранят результаты…")
+
     def _on_online_search_finished(self):
+        worker = self.online_worker
+        cache_hits = int(getattr(worker, "cache_hits", 0) or 0) if worker else 0
         self.online_search_button.setEnabled(True)
+        self.online_cancel_button.setEnabled(False)
+        if cache_hits:
+            current = self.online_status_lbl.text()
+            self.online_status_lbl.setText(
+                current + f"\nИз кэша получены результаты: {cache_hits} источников."
+            )
         self.online_worker = None
 
     def _on_online_selection_changed(self):

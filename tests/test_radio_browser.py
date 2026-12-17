@@ -89,3 +89,35 @@ def test_radio_browser_click_counter_rejects_invalid_uuid():
         pass
     else:
         raise AssertionError("invalid station UUID must be rejected")
+
+
+
+def test_radio_browser_search_supports_state_city_region_filter():
+    provider = RadioBrowserProvider()
+    captured = {}
+
+    def fake_request(path, params=None):
+        captured.update(params or {})
+        return []
+
+    provider._request = fake_request
+    provider.search_stations(state="California", limit=7)
+
+    assert captured["state"] == "California"
+    assert captured["limit"] == 7
+
+
+def test_radio_station_state_is_preserved_in_result():
+    item = {
+        "stationuuid": "00000000-0000-4000-8000-000000000123",
+        "name": "City Jazz",
+        "url_resolved": "https://radio.example/live",
+        "lastcheckok": 1,
+        "state": "San Francisco",
+        "country": "United States",
+    }
+
+    station = RadioBrowserProvider._station(item)
+    assert station is not None
+    assert station.state == "San Francisco"
+    assert station.as_dict()["state"] == "San Francisco"

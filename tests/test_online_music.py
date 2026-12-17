@@ -40,7 +40,11 @@ def test_jamendo_search_returns_only_allowed_streams(monkeypatch):
     assert results[0].duration_ms == 120_000
     assert results[0].as_dict()["is_online"] is True
     from urllib.parse import parse_qs, urlparse
-    assert parse_qs(urlparse(request_urls[0]).query)["type"] == ["single albumtrack"]
+    params = parse_qs(urlparse(request_urls[0]).query)
+    assert params["type"] == ["single albumtrack"]
+    assert params["include"] == ["licenses musicinfo"]
+    assert params["ccnc"] == ["false"]
+    assert params["ccnd"] == ["false"]
 
 
 def test_jamendo_requires_registered_client_id():
@@ -500,7 +504,7 @@ def test_lastfm_genre_tag_recommendations_do_not_invent_streams(monkeypatch):
 
 
 
-def test_ccmixter_search_uses_public_api_and_only_https_cc_by_streams(monkeypatch):
+def test_ccmixter_search_is_metadata_only_when_direct_enclosure_is_blocked(monkeypatch):
     provider = online.CCMixterProvider()
     seen = []
 
@@ -549,7 +553,8 @@ def test_ccmixter_search_uses_public_api_and_only_https_cc_by_streams(monkeypatc
     assert tracks[0].track_id == "track-123"
     assert tracks[0].artist == "Test Artist"
     assert tracks[0].duration_ms == 125_000
-    assert tracks[0].stream_url.endswith("123.mp3")
+    assert tracks[0].stream_url == ""
+    assert tracks[0].as_dict()["playback_status"] == "metadata_only"
     assert tracks[0].license_url.endswith("/by/4.0/")
     assert "CC BY" in tracks[0].attribution
     from urllib.parse import parse_qs, urlparse
@@ -626,7 +631,160 @@ def test_internet_archive_limits_metadata_work_and_uses_bounded_parallel_request
     search_call = next(call for call in calls if "advancedsearch.php" in call[0])
     metadata_calls = [call for call in calls if "/metadata/" in call[0]]
     from urllib.parse import parse_qs, urlparse
-    assert parse_qs(urlparse(search_call[0]).query)["rows"] == ["8"]
+    assert parse_qs(urlparse(search_call[0]).query)["rows"] == ["24"]
     assert search_call[1] == 8
-    assert len(metadata_calls) == 8
-    assert {timeout for _, timeout in metadata_calls} == {6}
+    assert len(metadata_calls) == 12
+    assert {timeout for _, timeout in metadata_calls} == {5}
+
+
+
+def test_wikimedia_commons_returns_only_https_audio_with_allowlisted_license(monkeypatch):
+    provider = online.WikimediaCommonsProvider()
+    seen = []
+
+    def info(url, mime, license_url, page_id, title):
+        return {
+            "pageid": page_id,
+            "title": f"File:{title}",
+            "imageinfo": [{
+                "url": url,
+                "mime": mime,
+                "mediatype": "AUDIO",
+                "duration": 12.5,
+                "extmetadata": {
+                    "ObjectName": {"value": title},
+                    "Artist": {"value": "<a href='/wiki/Artist'>Test Artist</a>"},
+                    "LicenseUrl": {"value": license_url},
+                    "Attribution": {"value": "Test Artist — " + title},
+                    "NonFree": {"value": "false"},
+                },
+            }],
+        }
+
+    payload = {
+        "query": {
+            "pages": [
+                info(
+                    "https://upload.wikimedia.org/audio/free.ogg",
+                    "audio/ogg",
+                    "https://creativecommons.org/licenses/by/4.0/",
+                    1,
+                    "Free Song.ogg",
+                ),
+                info(
+                    "https://upload.wikimedia.org/audio/nc.ogg",
+                    "audio/ogg",
+                    "https://creativecommons.org/licenses/by-nc/4.0/",
+                    2,
+                    "Non Commercial.ogg",
+                ),
+                info(
+                    "https://upload.wikimedia.org/audio/not-audio.jpg",
+                    "image/jpeg",
+                    "https://creativecommons.org/licenses/by/4.0/",
+                    3,
+                    "Image.jpg",
+                ),
+                info(
+                    "http://upload.wikimedia.org/audio/insecure.ogg",
+                    "audio/ogg",
+                    "https://creativecommons.org/licenses/by/4.0/",
+                    4,
+                    "Insecure.ogg",
+                ),
+            ]
+        }
+    }
+
+    def fake_request(url, timeout=12, retries=0):
+        seen.append((url, timeout, retries))
+        return payload
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    tracks = provider.search("ambient", limit=20)
+
+    assert len(tracks) == 1
+    track = tracks[0]
+    assert track.provider == "Wikimedia Commons"
+    assert track.title == "Free Song.ogg"
+    assert track.artist == "Test Artist"
+    assert track.duration_ms == 12_500
+    assert track.stream_url.startswith("https://upload.wikimedia.org/")
+    assert track.source_url.startswith("https://commons.wikimedia.org/wiki/File:")
+    assert track.license_url.endswith("/by/4.0/")
+    assert track.attribution == "Test Artist — Free Song.ogg"
+    from urllib.parse import parse_qs, urlparse
+    params = parse_qs(urlparse(seen[0][0]).query)
+    assert params["gsrsearch"] == ["ambient filetype:audio"]
+    assert params["gsrlimit"] == ["8"]
+    assert seen[0][1:] == (8, 1)
+
+
+def test_wikimedia_commons_is_registered_without_credentials():
+    providers = online.create_online_providers({})
+    assert isinstance(providers["Wikimedia Commons"], online.WikimediaCommonsProvider)
+
+
+def test_json_request_retries_rate_limited_responses_once(monkeypatch):
+    from urllib.error import HTTPError
+    import io
+
+    responses = [
+        HTTPError("https://api.example/test", 503, "busy", {"Retry-After": "0"}, io.BytesIO(b"")),
+        io.BytesIO(b'{"ok": true}'),
+    ]
+    calls = []
+
+    def fake_urlopen(request, timeout=12):
+        calls.append((request.full_url, timeout))
+        response = responses.pop(0)
+        if isinstance(response, HTTPError):
+            raise response
+        return response
+
+    monkeypatch.setattr(online, "urlopen", fake_urlopen)
+    monkeypatch.setattr(online.time, "sleep", lambda _seconds: None)
+
+    assert online._json_request("https://api.example/test", timeout=4, retries=1) == {"ok": True}
+    assert len(calls) == 2
+
+
+def test_json_request_does_not_retry_rate_limit_when_server_backoff_is_long(monkeypatch):
+    from urllib.error import HTTPError
+    import io
+
+    calls = []
+
+    def fake_urlopen(request, timeout=12):
+        calls.append(request.full_url)
+        raise HTTPError(
+            request.full_url, 429, "slow down", {"Retry-After": "60"},
+            io.BytesIO(b""),
+        )
+
+    monkeypatch.setattr(online, "urlopen", fake_urlopen)
+    with pytest.raises(online.OnlineProviderError, match="retry after 60s"):
+        online._json_request("https://api.example/test", retries=1)
+    assert len(calls) == 1
+
+
+
+def test_musicbrainz_request_uses_timeout_and_retry_after_policy(monkeypatch):
+    calls = []
+
+    def fake_request(url, headers=None, timeout=12, retries=0):
+        calls.append((url, headers, timeout, retries))
+        return {"ok": True}
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    monkeypatch.setattr(online, "_musicbrainz_last_request", 0.0)
+    monkeypatch.setattr(online.time, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(online.time, "sleep", lambda _seconds: None)
+
+    assert online._musicbrainz_request("https://musicbrainz.org/ws/2/recording/") == {"ok": True}
+    assert calls == [(
+        "https://musicbrainz.org/ws/2/recording/",
+        {"Accept": "application/json"},
+        8,
+        1,
+    )]

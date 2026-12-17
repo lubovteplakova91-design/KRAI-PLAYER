@@ -98,6 +98,7 @@ class KraiPlaybackEngine(QObject):
     error_occurred = Signal(str)
     crossfade_cancelled = Signal()
     spectrum_updated = Signal(list)      # 32 visualizer bars [0.0..1.0]
+    metadata_changed = Signal(dict)      # ICY/LibVLC stream metadata (radio now-playing)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -136,6 +137,8 @@ class KraiPlaybackEngine(QObject):
         self._crossfade_last_new_volume = None
         self._crossfade_completion_started_at = 0.0
         self._event_manager = None
+        self._last_stream_metadata: dict = {}
+        self._last_metadata_poll_at = 0.0
         self._last_media_position_ms = 0
         self._last_media_duration_ms = 0
         self._position_clock_base_ms = 0
@@ -705,6 +708,8 @@ class KraiPlaybackEngine(QObject):
 
         self.current_path = str(file_path) if is_remote else os.path.normpath(file_path)
         self.current_media_info = media_info or {"file_path": self.current_path, "title": Path(file_path).stem}
+        self._last_stream_metadata = {}
+        self._last_metadata_poll_at = 0.0
         self._last_media_position_ms = max(0, int(resume_ms))
         self._last_media_duration_ms = 0
         self._reset_position_fallback_clock(self._last_media_position_ms)
@@ -1214,12 +1219,59 @@ class KraiPlaybackEngine(QObject):
             return int(self._last_media_duration_ms)
         return self._get_media_duration_fallback()
 
+    def _poll_stream_metadata(self):
+        """Read current ICY/LibVLC metadata for a live radio stream at most once per second."""
+        if (getattr(self, "current_media_info", {}) or {}).get("provider") != "Radio Browser":
+            return
+        now = time.monotonic()
+        if now - float(getattr(self, "_last_metadata_poll_at", 0.0)) < 1.0:
+            return
+        self._last_metadata_poll_at = now
+        try:
+            media = self.player.get_media()
+            meta_api = getattr(self.vlc, "Meta", None)
+        except Exception:
+            return
+        if media is None or meta_api is None:
+            return
+
+        values = {}
+        for field, enum_name in (
+            ("now_playing", "NowPlaying"),
+            ("title", "Title"),
+            ("artist", "Artist"),
+            ("album", "Album"),
+            ("genre", "Genre"),
+        ):
+            meta_key = getattr(meta_api, enum_name, None)
+            if meta_key is None:
+                continue
+            try:
+                value = media.get_meta(meta_key)
+            except Exception:
+                continue
+            value = str(value or "").strip()
+            if value:
+                values[field] = value
+
+        if not values:
+            return
+        if not values.get("title") and values.get("now_playing"):
+            values["title"] = values["now_playing"]
+        if not values.get("now_playing") and values.get("title"):
+            values["now_playing"] = values["title"]
+        if values != getattr(self, "_last_stream_metadata", {}):
+            self._last_stream_metadata = dict(values)
+            self.metadata_changed.emit(dict(values))
+
     def _on_poll(self):
         if not self.player or not self.vlc:
             return
 
         state = self.player.get_state()
         if state == self.vlc.State.Playing:
+            if (getattr(self, "current_media_info", {}) or {}).get("provider") == "Radio Browser":
+                self._poll_stream_metadata()
             try:
                 dur = int(self.player.get_length())
             except Exception:
