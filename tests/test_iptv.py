@@ -137,12 +137,11 @@ https://stream.example/open.m3u8
 
 def test_channel_metadata_enriches_categories_without_claiming_stream_rights():
     from krai_player.core.iptv import parse_channel_metadata, enrich_channel_metadata
-    csv_text = (
-        "id,name,owners,country,categories,is_nsfw,website\\n"
-        "NewsRU.ru,News RU,Owner,RU,news;general,FALSE,https://news.example/\\n"
-        "AdultRU.ru,Adult RU,Owner,RU,adult,TRUE,https://adult.example/\\n"
-        "NewsUS.us,News US,Owner,US,news,FALSE,https://us.example/\\n"
-    )
+    csv_text = """id,name,owners,country,categories,is_nsfw,website
+NewsRU.ru,News RU,Owner,RU,news;general,FALSE,https://news.example/
+AdultRU.ru,Adult RU,Owner,RU,adult,TRUE,https://adult.example/
+NewsUS.us,News US,Owner,US,news,FALSE,https://us.example/
+"""
     metadata = parse_channel_metadata(csv_text, country="RU")
     assert "NewsRU.ru" in metadata
     assert "AdultRU.ru" not in metadata
@@ -160,7 +159,8 @@ def test_local_playlist_source_is_persisted_and_can_be_removed(tmp_path):
     db = FakeDB()
     library = IPTVLibrary(db)
     playlist = tmp_path / "local.m3u"
-    playlist.write_text("#EXTM3U\\n", encoding="utf-8")
+    playlist.write_text("""#EXTM3U
+""", encoding="utf-8")
     source = library.add_source("Local playlist", str(playlist), kind="local")
     assert source["kind"] == "local"
     assert library.remove_source(source["id"]) is True
