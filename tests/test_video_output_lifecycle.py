@@ -1026,8 +1026,8 @@ def test_fullscreen_remains_open_when_playing_the_next_video_episode():
 
 
 
-def test_fullscreen_control_overlay_survives_20_controller_hide_show_cycles():
-    """Stress the Qt owner/overlay lifecycle; this is not a DWM/Z-order acceptance test."""
+def test_fullscreen_control_overlay_survives_20_main_owner_hide_show_cycles():
+    """Stress parent minimize/restore; this is not a DWM/Z-order acceptance test."""
     from PySide6.QtWidgets import QWidget
     from PySide6.QtTest import QTest
 
@@ -1049,24 +1049,28 @@ def test_fullscreen_control_overlay_survives_20_controller_hide_show_cycles():
     assert overlay.isVisible()
 
     for cycle in range(20):
-        window.hide()
+        # The real user action is minimizing/restoring the main app owner,
+        # which owns both the transparent controller and the tool overlay.
+        owner.hide()
         app.processEvents()
-        assert not overlay.isVisible(), f"overlay remained visible after hide {cycle + 1}"
+        assert not window.isVisible(), f"controller remained visible after owner hide {cycle + 1}"
+        assert not overlay.isVisible(), f"overlay remained visible after owner hide {cycle + 1}"
         assert not window._cursor_poll_timer.isActive(), (
-            f"cursor polling remained active after hide {cycle + 1}"
+            f"cursor polling remained active after owner hide {cycle + 1}"
         )
         assert not window._hide_controls_timer.isActive(), (
-            f"hide timer remained active after hide {cycle + 1}"
+            f"hide timer remained active after owner hide {cycle + 1}"
         )
 
-        window.show()
+        owner.show()
         app.processEvents()
-        assert overlay.isVisible(), f"overlay was not restored after show {cycle + 1}"
+        assert window.isVisible(), f"controller was not restored after owner show {cycle + 1}"
+        assert overlay.isVisible(), f"overlay was not restored after owner show {cycle + 1}"
         assert window._cursor_poll_timer.isActive(), (
-            f"cursor polling was not restored after show {cycle + 1}"
+            f"cursor polling was not restored after owner show {cycle + 1}"
         )
         assert window._hide_controls_timer.isActive(), (
-            f"hide timer was not restored after show {cycle + 1}"
+            f"hide timer was not restored after owner show {cycle + 1}"
         )
         assert overlay.parentWidget() is owner
         assert overlay.isWindow()
