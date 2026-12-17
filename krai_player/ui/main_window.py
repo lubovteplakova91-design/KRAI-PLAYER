@@ -31,11 +31,12 @@ from ..core.constants import DEFAULT_VOLUME, KEYBOARD_VOLUME_STEP
 from ..core.online_music import create_online_providers
 from ..core.online_credentials import OnlineCredentialStore
 from ..core.radio_browser import RadioBrowserProvider
+from ..core.radio_library import RadioLibrary
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
 from .online_worker import OnlineSearchWorker
-from .radio_worker import RadioSearchWorker
+from .radio_worker import RadioSearchWorker, RadioClickWorker
 from .discovery_worker import DiscoveryWorker
 
 logger = logging.getLogger(__name__)
@@ -1394,7 +1395,9 @@ class KraiMainWindow(QMainWindow):
             self.online_credential_store.load()
         )
         self.radio_provider = RadioBrowserProvider()
+        self.radio_library = RadioLibrary(self.db)
         self.radio_worker: RadioSearchWorker | None = None
+        self.radio_click_workers: set[RadioClickWorker] = set()
         self.discovery_worker: DiscoveryWorker | None = None
         try:
             self.custom_music_genres = json.loads(self.db.get_setting("custom_music_genres", "[]"))
@@ -2320,6 +2323,12 @@ class KraiMainWindow(QMainWindow):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(10)
 
+        self.radio_tabs = QTabWidget()
+        self.radio_tabs.setObjectName("RadioLibraryTabs")
+
+        search_page = QWidget()
+        search_layout = QVBoxLayout(search_page)
+        search_layout.setContentsMargins(0, 0, 0, 0)
         filters = QGridLayout()
         self.radio_search_input = QLineEdit()
         self.radio_search_input.setPlaceholderText("Название радиостанции…")
@@ -2338,15 +2347,7 @@ class KraiMainWindow(QMainWindow):
         self.radio_search_button.setProperty("class", "NeonPrimary")
         self.radio_search_button.clicked.connect(self.start_radio_search)
         filters.addWidget(self.radio_search_button, 2, 1)
-        layout.addLayout(filters)
-
-        self.radio_status_lbl = QLabel(
-            "Каталог Radio Browser. Отображаются станции, помеченные каталогом как доступные; "
-            "проверка каталога не гарантирует непрерывность вещания."
-        )
-        self.radio_status_lbl.setWordWrap(True)
-        self.radio_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 11px;")
-        layout.addWidget(self.radio_status_lbl)
+        search_layout.addLayout(filters)
 
         self.radio_results_list = QListWidget()
         self.radio_results_list.setObjectName("RadioStationResults")
@@ -2357,8 +2358,49 @@ class KraiMainWindow(QMainWindow):
         self.radio_results_list.currentItemChanged.connect(
             lambda _current, _previous: self._on_radio_selection_changed()
         )
-        layout.addWidget(self.radio_results_list, 1)
+        search_layout.addWidget(self.radio_results_list, 1)
+        self.radio_tabs.addTab(search_page, "Поиск")
 
+        favorites_page = QWidget()
+        favorites_layout = QVBoxLayout(favorites_page)
+        favorites_layout.setContentsMargins(0, 0, 0, 0)
+        self.radio_favorites_list = QListWidget()
+        self.radio_favorites_list.setObjectName("RadioFavoritesList")
+        self.radio_favorites_list.setIconSize(QSize(48, 48))
+        self.radio_favorites_list.currentItemChanged.connect(
+            lambda _current, _previous: self._on_radio_selection_changed()
+        )
+        self.radio_favorites_list.itemDoubleClicked.connect(
+            self._play_radio_library_item
+        )
+        favorites_layout.addWidget(self.radio_favorites_list, 1)
+        self.radio_tabs.addTab(favorites_page, "Избранное")
+
+        history_page = QWidget()
+        history_layout = QVBoxLayout(history_page)
+        history_layout.setContentsMargins(0, 0, 0, 0)
+        self.radio_history_list = QListWidget()
+        self.radio_history_list.setObjectName("RadioHistoryList")
+        self.radio_history_list.setIconSize(QSize(48, 48))
+        self.radio_history_list.currentItemChanged.connect(
+            lambda _current, _previous: self._on_radio_selection_changed()
+        )
+        self.radio_history_list.itemDoubleClicked.connect(
+            self._play_radio_library_item
+        )
+        history_layout.addWidget(self.radio_history_list, 1)
+        self.radio_tabs.addTab(history_page, "История")
+        self.radio_tabs.currentChanged.connect(
+            lambda _index: self._on_radio_selection_changed()
+        )
+        layout.addWidget(self.radio_tabs, 1)
+
+        self.radio_status_lbl = QLabel(
+            "Каталог Radio Browser. Доступность по каталогу не гарантирует непрерывность вещания."
+        )
+        self.radio_status_lbl.setWordWrap(True)
+        self.radio_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 11px;")
+        layout.addWidget(self.radio_status_lbl)
         self.radio_details_lbl = QLabel("Выберите радиостанцию")
         self.radio_details_lbl.setWordWrap(True)
         self.radio_details_lbl.setStyleSheet("color: #AEBBC6; font-size: 10px;")
@@ -2368,17 +2410,80 @@ class KraiMainWindow(QMainWindow):
         self.radio_play_button = QPushButton("▶ Слушать")
         self.radio_play_button.setEnabled(False)
         self.radio_play_button.clicked.connect(self.play_selected_radio_station)
+        self.radio_favorite_button = QPushButton("☆ В избранное")
+        self.radio_favorite_button.setEnabled(False)
+        self.radio_favorite_button.clicked.connect(self.toggle_radio_favorite)
+        self.radio_remove_favorite_button = QPushButton("Убрать из избранного")
+        self.radio_remove_favorite_button.setEnabled(False)
+        self.radio_remove_favorite_button.clicked.connect(
+            self.remove_selected_radio_favorite
+        )
         self.radio_open_button = QPushButton("Открыть сайт станции")
         self.radio_open_button.setEnabled(False)
         self.radio_open_button.clicked.connect(self.open_selected_radio_homepage)
         self.radio_check_button = QPushButton("Проверить каталог")
         self.radio_check_button.clicked.connect(self.check_radio_connection)
         actions.addWidget(self.radio_play_button)
+        actions.addWidget(self.radio_favorite_button)
+        actions.addWidget(self.radio_remove_favorite_button)
         actions.addWidget(self.radio_open_button)
         actions.addWidget(self.radio_check_button)
         actions.addStretch()
         layout.addLayout(actions)
+        self._refresh_radio_library_lists()
         return page
+
+    def _radio_current_list(self):
+        index = self.radio_tabs.currentIndex()
+        if index == 1:
+            return self.radio_favorites_list
+        if index == 2:
+            return self.radio_history_list
+        return self.radio_results_list
+
+    def _refresh_radio_library_lists(self):
+        if not hasattr(self, "radio_favorites_list"):
+            return
+        for widget, stations in (
+            (self.radio_favorites_list, self.radio_library.favorites()),
+            (self.radio_history_list, self.radio_library.history()),
+        ):
+            widget.clear()
+            for station in stations:
+                title = str(station.get("title") or "Без названия")
+                country = str(station.get("country") or "Страна не указана")
+                tags = str(station.get("tags") or "")
+                label = f"{title}  ·  {country}" + (f"  ·  {tags}" if tags else "")
+                item = QListWidgetItem(label)
+                item.setToolTip(label)
+                item.setData(Qt.UserRole, station)
+                widget.addItem(item)
+
+    def _play_radio_library_item(self, item):
+        station = item.data(Qt.UserRole) if item is not None else None
+        if station:
+            self._play_radio_station(station)
+
+    def toggle_radio_favorite(self):
+        station = self._selected_radio_station()
+        if not station:
+            return
+        is_favorite = self.radio_library.toggle_favorite(station)
+        self._refresh_radio_library_lists()
+        self._on_radio_selection_changed()
+        self.radio_status_lbl.setText(
+            "Станция добавлена в избранное." if is_favorite
+            else "Станция удалена из избранного."
+        )
+
+    def remove_selected_radio_favorite(self):
+        station = self.radio_favorites_list.currentItem()
+        station = station.data(Qt.UserRole) if station is not None else None
+        station_uuid = str((station or {}).get("station_uuid") or "")
+        if station_uuid and self.radio_library.remove_favorite(station_uuid):
+            self._refresh_radio_library_lists()
+            self._on_radio_selection_changed()
+            self.radio_status_lbl.setText("Станция удалена из избранного.")
 
     def start_radio_search(self):
         if self._shutdown_requested:
@@ -2471,16 +2576,27 @@ class KraiMainWindow(QMainWindow):
         self.radio_worker = None
 
     def _selected_radio_station(self) -> dict | None:
-        item = self.radio_results_list.currentItem()
+        widget = self._radio_current_list()
+        item = widget.currentItem() if widget is not None else None
         return item.data(Qt.UserRole) if item is not None else None
 
     def _on_radio_selection_changed(self):
         station = self._selected_radio_station()
-        self.radio_play_button.setEnabled(bool(
+        playable = bool(
             station and str(station.get("stream_url") or "").startswith(("http://", "https://"))
-        ))
+        )
+        self.radio_play_button.setEnabled(playable)
         homepage = str((station or {}).get("source_url") or "")
         self.radio_open_button.setEnabled(homepage.startswith(("http://", "https://")))
+        station_uuid = str((station or {}).get("station_uuid") or "")
+        is_favorite = bool(station_uuid and self.radio_library.is_favorite(station_uuid))
+        self.radio_favorite_button.setEnabled(bool(station))
+        self.radio_favorite_button.setText(
+            "★ Убрать из избранного" if is_favorite else "☆ В избранное"
+        )
+        self.radio_remove_favorite_button.setEnabled(
+            self.radio_tabs.currentIndex() == 1 and is_favorite
+        )
         if not station:
             self.radio_details_lbl.setText("Выберите радиостанцию")
             return
@@ -2495,7 +2611,9 @@ class KraiMainWindow(QMainWindow):
         self.radio_details_lbl.setText(" · ".join(details))
 
     def play_selected_radio_station(self):
-        station = self._selected_radio_station()
+        self._play_radio_station(self._selected_radio_station())
+
+    def _play_radio_station(self, station: dict | None):
         if not station:
             return
         stream_url = str(station.get("stream_url") or "").strip()
@@ -2516,6 +2634,7 @@ class KraiMainWindow(QMainWindow):
             "is_online": True,
             "provider": "Radio Browser",
             "track_id": str(station.get("station_uuid") or ""),
+            "station_uuid": str(station.get("station_uuid") or ""),
             "source_url": str(station.get("source_url") or ""),
             "stream_url": stream_url,
             "duration_ms": 0,
@@ -5107,12 +5226,39 @@ class KraiMainWindow(QMainWindow):
                 self.db.mark_online_played(info)
             except Exception:
                 logger.exception("Could not persist online playback history")
+        if info.get("provider") == "Radio Browser":
+            station = dict(self.current_radio_station or info)
+            try:
+                self.radio_library.record_playback(station)
+                self._refresh_radio_library_lists()
+            except Exception:
+                logger.exception("Could not persist Radio Browser history")
+            station_uuid = str(station.get("station_uuid") or info.get("station_uuid") or "")
+            if station_uuid:
+                worker = RadioClickWorker(self.radio_provider, station_uuid, parent=self)
+                worker.completed.connect(self._on_radio_click_completed)
+                worker.finished.connect(
+                    lambda current=worker: self._cleanup_radio_click_worker(current)
+                )
+                self.radio_click_workers.add(worker)
+                worker.start()
         self._crossfade_starting = False
         if getattr(self, "fullscreen_title_lbl", None):
             self.fullscreen_title_lbl.setText(info.get("title", "KRAI PLAYER"))
         visualizer_window = getattr(self, "_visualizer_fullscreen_window", None)
         if visualizer_window and visualizer_window.isVisible():
             visualizer_window.set_now_playing(info.get("title", "Без названия"))
+
+    def _on_radio_click_completed(self, station_uuid: str, success: bool, error: str):
+        if not success:
+            logger.warning(
+                "Radio Browser click counter failed for station %s: %s",
+                station_uuid, error,
+            )
+
+    def _cleanup_radio_click_worker(self, worker: RadioClickWorker):
+        self.radio_click_workers.discard(worker)
+        worker.deleteLater()
 
     def on_seek_released(self):
         self._is_seeking = False
@@ -6601,6 +6747,7 @@ class KraiMainWindow(QMainWindow):
                 getattr(self, "online_test_worker", None),
                 getattr(self, "radio_worker", None),
                 getattr(self, "_radio_check_worker", None),
+                *tuple(getattr(self, "radio_click_workers", ())),
                 getattr(self, "discovery_worker", None),
                 getattr(self, "scanner", None),
             )
