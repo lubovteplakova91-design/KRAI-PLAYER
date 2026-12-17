@@ -357,7 +357,13 @@ class IPTVLibrary:
             return []
 
     def add_source(self, name: str, url: str, kind: str = "m3u") -> dict:
-        safe_url = _safe_http_url(url)
+        if kind == "local":
+            local_path = Path(str(url)).expanduser().resolve()
+            if not local_path.is_file():
+                raise IPTVError("Локальный IPTV-плейлист не найден.")
+            safe_url = str(local_path)
+        else:
+            safe_url = _safe_http_url(url)
         values = self.sources()
         if any(str(item.get("url") or "").casefold() == safe_url.casefold() for item in values):
             raise IPTVError("Этот IPTV-источник уже добавлен.")
@@ -365,7 +371,7 @@ class IPTVLibrary:
             "id": hashlib.sha256(safe_url.encode("utf-8")).hexdigest()[:16],
             "name": str(name or safe_url)[:160],
             "url": safe_url,
-            "kind": "xmltv" if kind == "xmltv" else "m3u",
+            "kind": "local" if kind == "local" else ("xmltv" if kind == "xmltv" else "m3u"),
             "enabled": True,
             "priority": len(values),
         }
