@@ -19,6 +19,7 @@ import hashlib
 import gzip
 import io
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 
 
@@ -321,6 +322,38 @@ def load_xmltv_file(path: str) -> tuple[dict[str, dict], list[EPGProgramme]]:
 
 def load_xmltv_url(url: str, timeout: float = 12.0) -> tuple[dict[str, dict], list[EPGProgramme]]:
     return parse_xmltv(fetch_text(url, max_bytes=MAX_XMLTV_BYTES, timeout=timeout))
+
+
+def _normalize_epg_channel_name(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", str(value or "")).casefold().strip()
+    return re.sub(r"[^\\w]+", "", normalized, flags=re.UNICODE)
+
+
+def match_xmltv_channel_id(channel: IPTVChannel | dict, epg_channels: dict[str, dict]) -> str:
+    """Match by exact tvg-id first, then by a unique exact display-name identity."""
+    if not isinstance(epg_channels, dict) or not epg_channels:
+        return ""
+    if isinstance(channel, IPTVChannel):
+        values = channel.as_dict()
+    else:
+        values = dict(channel or {})
+    raw_id = str(values.get("tvg_id") or "").strip()
+    candidates = [raw_id]
+    if "@" in raw_id:
+        candidates.append(raw_id.split("@", 1)[0])
+    for candidate in candidates:
+        if candidate and candidate in epg_channels:
+            return candidate
+
+    name = _normalize_epg_channel_name(values.get("name") or "")
+    if not name:
+        return ""
+    matches = set()
+    for channel_id, record in epg_channels.items():
+        names = record.get("names") or [record.get("name") or ""]
+        if any(_normalize_epg_channel_name(value) == name for value in names):
+            matches.add(str(channel_id))
+    return next(iter(matches)) if len(matches) == 1 else ""
 
 
 def current_programme(programmes: Iterable[EPGProgramme], channel_id: str, now: datetime | None = None) -> EPGProgramme | None:
