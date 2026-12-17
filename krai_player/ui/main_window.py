@@ -2683,6 +2683,8 @@ class KraiMainWindow(QMainWindow):
         self.iptv_epg_timer.setInterval(60000)
         self.iptv_epg_timer.timeout.connect(self._refresh_iptv_epg_display)
         self.iptv_epg_timer.start()
+        self.iptv_epg_refresh_timer = QTimer(self)
+        self.iptv_epg_refresh_timer.timeout.connect(self._refresh_iptv_epg_from_saved_url)
         actions = QHBoxLayout()
         self.iptv_play_button = QPushButton("▶ Смотреть канал")
         self.iptv_play_button.clicked.connect(self.play_selected_iptv_channel)
@@ -2700,6 +2702,82 @@ class KraiMainWindow(QMainWindow):
         self._refresh_iptv_sources()
         return page
 
+
+
+    def _refresh_iptv_epg_display(self):
+        channel = self._selected_iptv_channel() or self.iptv_current_channel or {}
+        channel_id = str(channel.get("tvg_id") or "")
+        if not channel_id or not self.iptv_programmes:
+            self.iptv_programme_lbl.setText("EPG: программа передач недоступна для выбранного канала.")
+            self.iptv_next_programme_lbl.setText("Далее: —")
+            self.iptv_programme_progress.setValue(0)
+            self._refresh_iptv_epg_list()
+            return
+        now = datetime.now(timezone.utc)
+        current = current_programme(self.iptv_programmes, channel_id, now)
+        future = sorted(
+            (item for item in self.iptv_programmes
+             if item.channel_id == channel_id and item.start > now),
+            key=lambda item: item.start,
+        )
+        mode = str(self.db.get_setting("iptv_epg_timezone", "local"))
+        def display_time(value):
+            if mode == "utc":
+                value = value.astimezone(timezone.utc)
+                return value.strftime("%H:%M UTC")
+            return value.astimezone().strftime("%H:%M")
+        if current:
+            start_label = display_time(current.start)
+            stop_label = display_time(current.stop) if current.stop else "?"
+            self.iptv_programme_lbl.setText(f"Сейчас: {current.title} · {start_label}–{stop_label}")
+            if current.stop:
+                total = max(1.0, (current.stop - current.start).total_seconds())
+                elapsed = max(0.0, min(total, (now - current.start).total_seconds()))
+                self.iptv_programme_progress.setValue(int(elapsed * 100 / total))
+            else:
+                self.iptv_programme_progress.setValue(0)
+        else:
+            self.iptv_programme_lbl.setText("EPG: текущая передача не найдена.")
+            self.iptv_programme_progress.setValue(0)
+        if future:
+            next_item = future[0]
+            self.iptv_next_programme_lbl.setText(f"Далее: {display_time(next_item.start)} · {next_item.title}")
+        else:
+            self.iptv_next_programme_lbl.setText("Далее: программа не предоставлена источником.")
+        self._refresh_iptv_epg_list()
+
+    def _refresh_iptv_epg_list(self, *_args):
+        if not hasattr(self, "iptv_epg_list"):
+            return
+        self.iptv_epg_list.clear()
+        channel = self._selected_iptv_channel() or self.iptv_current_channel or {}
+        channel_id = str(channel.get("tvg_id") or "")
+        query = self.iptv_epg_search.text().strip().casefold()
+        mode = str(self.db.get_setting("iptv_epg_timezone", "local"))
+        items = [item for item in self.iptv_programmes if not channel_id or item.channel_id == channel_id]
+        for programme in sorted(items, key=lambda item: item.start):
+            haystack = (programme.title + " " + programme.description + " " + programme.category).casefold()
+            if query and query not in haystack:
+                continue
+            start = programme.start.astimezone(timezone.utc) if mode == "utc" else programme.start.astimezone()
+            label = start.strftime("%Y-%m-%d %H:%M") + " · " + programme.title
+            if programme.category:
+                label += " · " + programme.category
+            row = QListWidgetItem(label)
+            row.setToolTip(programme.description)
+            self.iptv_epg_list.addItem(row)
+
+    def _on_iptv_epg_interval_changed(self, _index):
+        minutes = int(self.iptv_epg_refresh_combo.currentData() or 0)
+        self.db.set_setting("iptv_epg_refresh_minutes", str(minutes))
+        self.iptv_epg_refresh_timer.stop()
+        if minutes > 0 and self.db.get_setting("iptv_epg_url", ""):
+            self.iptv_epg_refresh_timer.start(minutes * 60 * 1000)
+
+    def _refresh_iptv_epg_from_saved_url(self):
+        url = self.db.get_setting("iptv_epg_url", "")
+        if url and (self.iptv_import_worker is None or not self.iptv_import_worker.isRunning()):
+            self._start_iptv_import("epg", url)
 
     def _refresh_iptv_sources(self):
         if not hasattr(self, "iptv_sources_list"):
@@ -2934,6 +3012,8 @@ class KraiMainWindow(QMainWindow):
     def load_iptv_epg_url(self):
         url = self.iptv_epg_url.text().strip()
         if url:
+            self.db.set_setting("iptv_epg_url", url)
+            self._on_iptv_epg_interval_changed(self.iptv_epg_refresh_combo.currentIndex())
             self._start_iptv_import("epg", url)
         else:
             self.iptv_status_lbl.setText("Укажите URL XMLTV.")
@@ -2982,6 +3062,7 @@ class KraiMainWindow(QMainWindow):
             self.iptv_epg_channels, self.iptv_programmes = result
             self.iptv_status_lbl.setText(f"EPG: {len(self.iptv_epg_channels)} каналов, {len(self.iptv_programmes)} передач.")
             self._on_iptv_selection_changed()
+            self._refresh_iptv_epg_display()
 
     def load_iptv_playlist_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "Открыть IPTV-плейлист", "", "M3U (*.m3u *.m3u8);;Все файлы (*.*)")
@@ -3012,6 +3093,7 @@ class KraiMainWindow(QMainWindow):
             self.iptv_epg_channels, self.iptv_programmes = parse_xmltv(content)
             self.iptv_status_lbl.setText(f"EPG: {len(self.iptv_epg_channels)} каналов, {len(self.iptv_programmes)} передач.")
             self._on_iptv_selection_changed()
+            self._refresh_iptv_epg_display()
         except Exception as exc:
             self.iptv_status_lbl.setText("Ошибка EPG: " + str(exc))
 
