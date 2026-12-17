@@ -261,3 +261,33 @@ def test_iptv_user_data_survives_real_sqlite_close_and_reopen(tmp_path):
         assert reopened_database.get_setting("iptv_network_caching_ms") == "2500"
     finally:
         reopened_database.conn.close()
+
+
+
+def test_xmltv_channel_matching_uses_exact_id_then_unique_display_name():
+    from krai_player.core.iptv import match_xmltv_channel_id
+
+    epg_channels = {
+        "first.id": {"id": "first.id", "name": "Первый канал", "names": ["Первый канал", "Первый"]},
+        "news.id": {"id": "news.id", "name": "Новости 24", "names": ["Новости 24"]},
+    }
+    assert match_xmltv_channel_id(
+        {"name": "Different display name", "tvg_id": "first.id@HD"}, epg_channels
+    ) == "first.id"
+    assert match_xmltv_channel_id(
+        {"name": "ПЕРВЫЙ   КАНАЛ", "tvg_id": ""}, epg_channels
+    ) == "first.id"
+    assert match_xmltv_channel_id(
+        {"name": "Новости 24", "tvg_id": ""}, epg_channels
+    ) == "news.id"
+
+
+def test_xmltv_channel_matching_does_not_guess_ambiguous_names():
+    from krai_player.core.iptv import match_xmltv_channel_id
+
+    epg_channels = {
+        "one": {"id": "one", "name": "Новости", "names": ["Новости"]},
+        "two": {"id": "two", "name": "Новости", "names": ["Новости"]},
+    }
+    assert match_xmltv_channel_id({"name": "Новости"}, epg_channels) == ""
+    assert match_xmltv_channel_id({"name": "Новости"}, {}) == ""
