@@ -35,12 +35,14 @@ class FakeWorker:
 def test_window_waits_for_online_and_scan_workers_before_close():
     online = FakeWorker()
     scanner = FakeWorker()
+    spectrum = FakeWorker()
     close_calls = []
     enabled = []
 
     owner = SimpleNamespace(
         online_worker=online,
         scanner=scanner,
+        engine=SimpleNamespace(_spectrum_worker=spectrum),
         _pending_folder_scans=[(["C:/Music"], None)],
         _shutdown_requested=False,
         setEnabled=lambda value: enabled.append(bool(value)),
@@ -59,6 +61,7 @@ def test_window_waits_for_online_and_scan_workers_before_close():
     assert enabled == [False]
     assert online.interruption_requested is True
     assert scanner.cancelled is True
+    assert spectrum.interruption_requested is True
     assert close_calls == []
 
     online.running = False
@@ -67,6 +70,10 @@ def test_window_waits_for_online_and_scan_workers_before_close():
 
     scanner.running = False
     scanner.finished.emit()
+    assert close_calls == []
+
+    spectrum.running = False
+    spectrum.finished.emit()
     assert close_calls == [True]
 
 
