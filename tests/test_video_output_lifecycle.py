@@ -869,11 +869,14 @@ def test_switching_tabs_safely_exits_fullscreen_and_allows_video_return():
             pass
 
     exits = []
+    scheduled_layout_syncs = []
     owner = SimpleNamespace(
         _is_fullscreen=True,
         _current_page_key="video",
         _visualizer_fullscreen=False,
         _music_view_dirty=False,
+        _video_page_layout_sync_generation=0,
+        _schedule_video_page_layout_sync=lambda: scheduled_layout_syncs.append("sync"),
         _invalidate_video_output_rebind=lambda: 1,
         _capture_tab_playback_state=lambda _tab: None,
         engine=SimpleNamespace(
@@ -905,6 +908,7 @@ def test_switching_tabs_safely_exits_fullscreen_and_allows_video_return():
     assert owner.pages.index == 0
     assert owner._current_page_key == "video"
     assert exits == ["exit"]
+    assert scheduled_layout_syncs == ["sync"]
 
 
 def test_fullscreen_stays_full_size_during_twenty_video_episode_changes(
@@ -1003,6 +1007,8 @@ def test_fullscreen_remains_open_when_playing_the_next_video_episode():
         _current_page_key="video",
         _visualizer_fullscreen=False,
         _music_view_dirty=False,
+        _video_page_layout_sync_generation=0,
+        _schedule_video_page_layout_sync=lambda: None,
         _invalidate_video_output_rebind=lambda: 1,
         engine=SimpleNamespace(
             current_media_info={"media_type": "video"},
@@ -1203,6 +1209,11 @@ def test_video_page_and_music_equalizer_have_disjoint_widget_ownership():
     owner.db = Settings()
     owner._visualizer_fullscreen = False
 
+    class BuildEngine:
+        def __getattr__(self, _name):
+            return lambda *_args, **_kwargs: None
+
+    owner.engine = BuildEngine()
     video_page = owner._build_video_page()
     music_page = owner._build_music_page()
     stack = QStackedWidget(owner)
