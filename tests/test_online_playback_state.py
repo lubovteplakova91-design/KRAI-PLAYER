@@ -148,6 +148,7 @@ def test_opening_timeout_reports_error_instead_of_staying_playing(monkeypatch):
     states = []
     engine.error_occurred.connect(errors.append)
     engine.state_changed.connect(states.append)
+    engine.player.state = FakeState.Opening
     engine._last_state = "opening"
     engine._opening_started_at = 10.0
     engine._opening_timeout_seconds = 1.0
