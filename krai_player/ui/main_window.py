@@ -2411,6 +2411,10 @@ class KraiMainWindow(QMainWindow):
         self.radio_status_lbl.setWordWrap(True)
         self.radio_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 11px;")
         layout.addWidget(self.radio_status_lbl)
+        self.radio_now_playing_lbl = QLabel("Сейчас играет: ожидание метаданных станции…")
+        self.radio_now_playing_lbl.setWordWrap(True)
+        self.radio_now_playing_lbl.setStyleSheet("color: #E8EEF4; font-size: 12px; font-weight: 600;")
+        layout.addWidget(self.radio_now_playing_lbl)
         self.radio_details_lbl = QLabel("Выберите радиостанцию")
         self.radio_details_lbl.setWordWrap(True)
         self.radio_details_lbl.setStyleSheet("color: #AEBBC6; font-size: 10px;")
@@ -3756,6 +3760,7 @@ class KraiMainWindow(QMainWindow):
         self.engine.state_changed.connect(self.on_engine_state_changed)
         self.engine.position_changed.connect(self.on_engine_position_changed)
         self.engine.media_loaded.connect(self.on_engine_media_loaded)
+        self.engine.metadata_changed.connect(self._on_engine_metadata_changed)
         self.engine.media_ended.connect(self._handle_track_finished)
         self.engine.tracks_updated.connect(self.on_tracks_updated)
         self.engine.error_occurred.connect(self._on_engine_error)
@@ -5279,6 +5284,11 @@ class KraiMainWindow(QMainWindow):
         self.music_title_lbl.setToolTip(info.get("title", ""))
         self.music_artist_lbl.setText(audio_details)
         self.music_artist_lbl.setToolTip(audio_details)
+        if getattr(self, "radio_now_playing_lbl", None):
+            if info.get("provider") == "Radio Browser":
+                self.radio_now_playing_lbl.setText("Сейчас играет: ожидание метаданных станции…")
+            else:
+                self.radio_now_playing_lbl.setText("Сейчас играет: —")
         # media_loaded fires for manual playback, automatic next-track changes,
         # and the crossfade handoff, so all paths update the same highlighted row.
         self._sync_music_list_current_track()
@@ -5310,6 +5320,41 @@ class KraiMainWindow(QMainWindow):
         visualizer_window = getattr(self, "_visualizer_fullscreen_window", None)
         if visualizer_window and visualizer_window.isVisible():
             visualizer_window.set_now_playing(info.get("title", "Без названия"))
+
+    def _on_engine_metadata_changed(self, metadata: dict):
+        if not KraiMainWindow._is_radio_playback(self):
+            return
+        metadata = dict(metadata or {})
+        now_playing = str(metadata.get("now_playing") or "").strip()
+        title = str(metadata.get("title") or now_playing).strip()
+        artist = str(metadata.get("artist") or "").strip()
+        album = str(metadata.get("album") or "").strip()
+        station_title = str((self.current_radio_station or {}).get("title") or "").strip()
+
+        if now_playing and not metadata.get("title") and " - " in now_playing:
+            parsed_artist, parsed_title = now_playing.split(" - ", 1)
+            artist = artist or parsed_artist.strip()
+            title = parsed_title.strip()
+        if title and station_title and title.casefold() == station_title.casefold():
+            title = ""
+        if not title and not artist:
+            self.radio_now_playing_lbl.setText(
+                "Текущая композиция: метаданные не предоставлены станцией"
+            )
+            return
+        if title and artist:
+            display = f"Сейчас играет: {artist} — {title}"
+        else:
+            display = f"Сейчас играет: {title or artist}"
+        details = []
+        if album:
+            details.append(f"альбом: {album}")
+        genre = str(metadata.get("genre") or "").strip()
+        if genre:
+            details.append(f"жанр: {genre}")
+        if details:
+            display += " · " + " · ".join(details)
+        self.radio_now_playing_lbl.setText(display)
 
     def _confirm_radio_station_started(
         self, station: dict, generation: int, attempt: int = 0
