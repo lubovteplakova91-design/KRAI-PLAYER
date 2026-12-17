@@ -3295,8 +3295,9 @@ class KraiMainWindow(QMainWindow):
             channel["rights_confirmed_by_user"] = True
             channel["rights_status"] = "Пользователь подтвердил права"
         self.iptv_current_channel = dict(channel)
+        self.iptv_current_channel.pop("last_error", None)
         self.iptv_current_channel["availability_status"] = "Проверяется"
-        self._refresh_iptv_lists()
+        self._persist_iptv_channel_status(self.iptv_current_channel)
         if self.pages.currentIndex() == 4:
             try:
                 self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
@@ -3566,6 +3567,8 @@ class KraiMainWindow(QMainWindow):
             channel["availability_status"] = status
             channel["last_error"] = detail[:500]
             self._persist_iptv_channel_status(channel)
+        if status in ("Требует авторизации", "Доступ запрещён · проверьте права/регион", "Ошибка формата"):
+            self.iptv_reconnect_generation += 1
         self.iptv_status_lbl.setText("IPTV: " + status + ". " + detail[:300])
         self._refresh_iptv_lists()
 
@@ -3591,7 +3594,8 @@ class KraiMainWindow(QMainWindow):
             self._stop_iptv_audio_probe()
             channel = self.iptv_current_channel
             if channel:
-                channel["availability_status"] = "Не работает"
+                if not channel.get("last_error"):
+                    channel["availability_status"] = "Не работает"
                 self._persist_iptv_channel_status(channel)
             self.iptv_status_lbl.setText("IPTV: LibVLC сообщил ошибку запуска.")
             self._refresh_iptv_lists()
