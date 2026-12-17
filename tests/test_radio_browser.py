@@ -65,3 +65,27 @@ def test_radio_browser_surfaces_api_failures(monkeypatch):
         assert "offline" in str(exc)
     else:
         raise AssertionError("expected RadioBrowserError")
+
+
+def test_radio_browser_click_counter_uses_station_uuid_endpoint(monkeypatch):
+    provider = RadioBrowserProvider()
+    seen = {}
+    expected = "00000000-0000-4000-8000-000000000001"
+
+    def fake_request(path, params=None):
+        seen["path"] = path
+        return {"ok": True}
+
+    monkeypatch.setattr(provider, "_request", fake_request)
+    assert provider.record_station_click(expected) == {"ok": True}
+    assert seen["path"] == f"url/{expected}"
+
+
+def test_radio_browser_click_counter_rejects_invalid_uuid():
+    provider = RadioBrowserProvider()
+    try:
+        provider.record_station_click("../../stations/search")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid station UUID must be rejected")
