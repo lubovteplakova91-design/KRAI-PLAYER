@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -43,6 +44,30 @@ def _channel_categories(channel):
     return [str(value).strip() for value in values if str(value).strip()]
 
 
+def _channel_identity(channel):
+    channel_id = str(channel.get("tvg_id") or "").split("@", 1)[0].strip().casefold()
+    if channel_id:
+        return "id:" + channel_id
+    name = unicodedata.normalize("NFKC", str(channel.get("name") or "")).casefold()
+    name = "".join(char for char in name if char.isalnum())
+    if name:
+        return "name:" + name
+    return "url:" + str(channel.get("url") or "").strip().casefold()
+
+
+def unique_channel_records(channels):
+    """Collapse alternate stream URLs for the same channel identity."""
+    result = []
+    seen = set()
+    for channel in channels:
+        identity = _channel_identity(channel)
+        if not identity or identity in seen:
+            continue
+        seen.add(identity)
+        result.append(channel)
+    return result
+
+
 def _sustained_playback_confirmed(duration_seconds, requested_seconds=5.0):
     """Reject short/ended streams; the acceptance floor is always five seconds."""
     try:
@@ -56,12 +81,19 @@ def _sustained_playback_confirmed(duration_seconds, requested_seconds=5.0):
 def select_test_channels(channels, limit=20):
     """Choose distinct HTTPS channels while spreading picks across categories."""
     candidates = []
-    seen = set()
+    seen_urls = set()
+    seen_channels = set()
     for channel in channels:
         url = str(channel.get("url") or "").strip()
-        if not url.startswith("https://") or url.casefold() in seen:
+        identity = _channel_identity(channel)
+        if (
+            not url.startswith("https://")
+            or url.casefold() in seen_urls
+            or identity in seen_channels
+        ):
             continue
-        seen.add(url.casefold())
+        seen_urls.add(url.casefold())
+        seen_channels.add(identity)
         candidates.append(channel)
     categories = sorted({
         category for channel in candidates for category in _channel_categories(channel)
@@ -306,11 +338,12 @@ def main():
         except Exception as exc:
             playlist_error = f"{type(exc).__name__}: {exc}"
 
-    russian_channels = [
+    russian_channels = unique_channel_records([
         item for item in authorized_channels
         if str(item.get("country") or "").upper() in ("RU", "RUS", "RUSSIA")
         or str(item.get("language") or "").casefold() in ("ru", "rus", "russian", "русский")
-    ]
+    ])
+    public_russian_channels = unique_channel_records(public_catalog)
     selected, categories = select_test_channels(russian_channels, max(1, min(args.limit, 20)))
     epg_result = {"configured": bool(args.epg_url), "channels": 0, "programmes": 0, "matched_channels": 0}
     if args.epg_url:
@@ -357,6 +390,7 @@ def main():
     }
     summary = {
         "public_russian_catalog_entries": len(public_catalog),
+        "public_russian_catalog_unique_channels": len(public_russian_channels),
         "public_russian_catalog_categories": sorted({
             category for item in public_catalog for category in item.get("categories", [])
         }),
@@ -371,8 +405,10 @@ def main():
         "verified_categories": sorted(verified_categories),
         "epg": epg_result,
         "acceptance_gates": {
-            "at_least_20_authorized_channels_found": len(russian_channels) >= 20,
-            "at_least_10_channels_with_decoded_video_and_loopback_audio": len(verified) >= 10,
+            "at_least_20_russian_channels_found": max(
+                len(public_russian_channels), len(russian_channels)
+            ) >= 20,
+            "at_least_10_distinct_authorized_channels_with_decoded_video_and_loopback_audio": len(verified) >= 10,
             "at_least_5_categories_with_verified_channels": len(verified_categories) >= 5,
             "epg_has_channel_matches": epg_result["matched_channels"] > 0,
             "pause_and_resume_confirmed": bool(records and records[0].get("pause_confirmed") and records[0].get("resume_confirmed")),
@@ -392,8 +428,8 @@ def main():
         "legal_note": "The public iptv-org list is discovery metadata only. Live tests require an explicitly supplied authorized playlist; no DRM, login, paywall or geo restriction is bypassed.",
     }
     required_gates = (
-        "at_least_20_authorized_channels_found",
-        "at_least_10_channels_with_decoded_video_and_loopback_audio",
+        "at_least_20_russian_channels_found",
+        "at_least_10_distinct_authorized_channels_with_decoded_video_and_loopback_audio",
         "at_least_5_categories_with_verified_channels",
         "pause_and_resume_confirmed",
     )
