@@ -2660,9 +2660,16 @@ class KraiMainWindow(QMainWindow):
         rename_source_button.clicked.connect(self.rename_iptv_source)
         load_source_button = QPushButton("Обновить / загрузить")
         load_source_button.clicked.connect(self.load_selected_iptv_source)
+        toggle_source_button = QPushButton("Вкл / выкл")
+        toggle_source_button.clicked.connect(self.toggle_selected_iptv_source)
+        priority_up_button = QPushButton("Приоритет ↑")
+        priority_up_button.clicked.connect(lambda: self.move_selected_iptv_source(-1))
+        priority_down_button = QPushButton("Приоритет ↓")
+        priority_down_button.clicked.connect(lambda: self.move_selected_iptv_source(1))
         remove_source_button = QPushButton("Удалить")
         remove_source_button.clicked.connect(self.remove_iptv_source)
-        for button in (add_source_button, rename_source_button, load_source_button, remove_source_button):
+        for button in (add_source_button, rename_source_button, load_source_button, toggle_source_button,
+                       priority_up_button, priority_down_button, remove_source_button):
             source_actions.addWidget(button)
         settings_layout.addLayout(source_actions)
         settings_note = QLabel(
@@ -2845,6 +2852,33 @@ class KraiMainWindow(QMainWindow):
             self._refresh_iptv_lists()
             self.iptv_status_lbl.setText("Источник и его каналы удалены; файлы и другие источники не затронуты.")
 
+
+    def toggle_selected_iptv_source(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        enabled = not bool(source.get("enabled", True))
+        self.iptv_library.update_source(str(source.get("id")), enabled=enabled)
+        self._refresh_iptv_sources()
+        self._refresh_iptv_lists()
+
+    def move_selected_iptv_source(self, direction):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        sources = sorted(self.iptv_library.sources(), key=lambda value: int(value.get("priority", 0)))
+        index = next((i for i, value in enumerate(sources) if str(value.get("id")) == str(source.get("id"))), -1)
+        target = index + int(direction)
+        if index < 0 or target < 0 or target >= len(sources):
+            return
+        sources[index], sources[target] = sources[target], sources[index]
+        for position, value in enumerate(sources):
+            self.iptv_library.update_source(str(value.get("id")), priority=position)
+        self._refresh_iptv_sources()
+        self.iptv_sources_list.setCurrentRow(target)
+
     def load_selected_iptv_source(self):
         item = self.iptv_sources_list.currentItem()
         source = item.data(Qt.UserRole) if item is not None else None
@@ -2906,7 +2940,14 @@ class KraiMainWindow(QMainWindow):
         query = self.iptv_search_input.text().strip().casefold()
         old_group = self.iptv_group_combo.currentData()
         old_country = self.iptv_country_combo.currentData()
-        channels = list(self.iptv_channels)
+        enabled_source_ids = {
+            str(source.get("id")) for source in self.iptv_library.sources()
+            if source.get("enabled", True)
+        }
+        channels = [
+            item for item in self.iptv_channels
+            if not item.get("source_id") or str(item.get("source_id")) in enabled_source_ids
+        ]
         channels.sort(key=lambda c: (
             0 if str(c.get("country", "")).casefold() in ("ru", "russia", "россия")
                  or str(c.get("language", "")).casefold() in ("ru", "rus", "russian", "русский") else 1,
