@@ -4,7 +4,7 @@ name: Windows build
 # block current validation. The stable release branch remains serialized.
 concurrency:
   group: krai-windows-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' }}
 
 on:
   push:
