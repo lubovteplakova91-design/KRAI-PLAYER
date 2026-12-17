@@ -1023,3 +1023,57 @@ def test_fullscreen_remains_open_when_playing_the_next_video_episode():
     assert owner.pages.index == 0
     assert owner._current_page_key == "video"
     assert exits == []
+
+
+
+def test_fullscreen_control_overlay_survives_20_controller_hide_show_cycles():
+    """Stress the Qt owner/overlay lifecycle; this is not a DWM/Z-order acceptance test."""
+    from PySide6.QtWidgets import QWidget
+    from PySide6.QtTest import QTest
+
+    app = _ensure_qt_application()
+    owner = QWidget()
+    owner.resize(1280, 720)
+    window = FullscreenWindow(
+        lambda: None, parent=owner, transparent_overlay=True
+    )
+    window.setGeometry(0, 0, 1280, 720)
+    overlay = QWidget()
+    window.set_controls_overlay(overlay)
+
+    owner.show()
+    window.show()
+    app.processEvents()
+    window.start_mouse_tracking()
+    QTest.qWait(260)
+    assert overlay.isVisible()
+
+    for cycle in range(20):
+        window.hide()
+        app.processEvents()
+        assert not overlay.isVisible(), f"overlay remained visible after hide {cycle + 1}"
+        assert not window._cursor_poll_timer.isActive(), (
+            f"cursor polling remained active after hide {cycle + 1}"
+        )
+        assert not window._hide_controls_timer.isActive(), (
+            f"hide timer remained active after hide {cycle + 1}"
+        )
+
+        window.show()
+        app.processEvents()
+        assert overlay.isVisible(), f"overlay was not restored after show {cycle + 1}"
+        assert window._cursor_poll_timer.isActive(), (
+            f"cursor polling was not restored after show {cycle + 1}"
+        )
+        assert window._hide_controls_timer.isActive(), (
+            f"hide timer was not restored after show {cycle + 1}"
+        )
+        assert overlay.parentWidget() is owner
+        assert overlay.isWindow()
+
+    window.stop_mouse_tracking()
+    owner.hide()
+    overlay.deleteLater()
+    window.deleteLater()
+    owner.deleteLater()
+    app.processEvents()
