@@ -1,10 +1,10 @@
 from types import SimpleNamespace
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem
+from PySide6.QtCore import Qt, QRect
+from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QStyleOptionViewItem
 
-from krai_player.ui.main_window import KraiMainWindow
+from krai_player.ui.main_window import KraiMainWindow, PlayingTrackIndicatorDelegate
 
 
 def _app():
@@ -33,6 +33,7 @@ def test_playing_marker_does_not_replace_manual_music_selection(tmp_path):
 
     assert playlist.currentItem() is second
     assert first.background().color() == QColor("#344B5C")
+    assert first.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is True
     assert second.background().color() == QColor(0, 0, 0, 0)
     playlist.deleteLater()
 
@@ -98,3 +99,33 @@ def test_online_search_refresh_restores_marker_for_already_playing_stream():
     assert results.count() == 1
     assert results.item(0).background().color() == QColor("#344B5C")
     results.deleteLater()
+
+
+
+def test_playing_marker_delegate_paints_white_bar_without_affecting_inactive_rows():
+    _app()
+    delegate = PlayingTrackIndicatorDelegate()
+    option = QStyleOptionViewItem()
+    option.rect = QRect(0, 0, 180, 44)
+
+    class Index:
+        def __init__(self, active):
+            self.active = active
+
+        def data(self, role):
+            return self.active if role == delegate.PLAYING_ROLE else None
+
+    image = QImage(180, 44, QImage.Format_ARGB32)
+    image.fill(QColor("#344B5C"))
+    painter = QPainter(image)
+    delegate.paint(painter, option, Index(True))
+    painter.end()
+    assert image.pixelColor(3, 22) == QColor("#FFFFFF")
+    assert image.pixelColor(12, 22) != QColor("#FFFFFF")
+
+    inactive = QImage(180, 44, QImage.Format_ARGB32)
+    inactive.fill(QColor("#344B5C"))
+    painter = QPainter(inactive)
+    delegate.paint(painter, option, Index(False))
+    painter.end()
+    assert inactive.pixelColor(3, 22) != QColor("#FFFFFF")
