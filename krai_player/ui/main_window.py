@@ -4323,6 +4323,13 @@ class KraiMainWindow(QMainWindow):
         # and the crossfade handoff, so all paths update the same highlighted row.
         self._sync_music_list_current_track()
         self._sync_online_list_current_track()
+        # The engine emits media_loaded only after LibVLC accepts the media;
+        # this also covers the eventual crossfade handoff, not just the click.
+        if info.get("is_online"):
+            try:
+                self.db.mark_online_played(info)
+            except Exception:
+                logger.exception("Could not persist online playback history")
         self._crossfade_starting = False
         if getattr(self, "fullscreen_title_lbl", None):
             self.fullscreen_title_lbl.setText(info.get("title", "KRAI PLAYER"))

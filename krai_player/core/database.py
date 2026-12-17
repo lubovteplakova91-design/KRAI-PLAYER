@@ -85,6 +85,22 @@ class MediaDatabase:
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS online_play_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider TEXT NOT NULL,
+            track_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            artist TEXT DEFAULT '',
+            duration_ms INTEGER DEFAULT 0,
+            artwork_url TEXT DEFAULT '',
+            source_url TEXT DEFAULT '',
+            license_url TEXT DEFAULT '',
+            attribution TEXT DEFAULT '',
+            played_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_online_play_history_played_at
+            ON online_play_history(played_at DESC, id DESC);
         """)
         columns = {
             row["name"] for row in cur.execute("PRAGMA table_info(media_items)").fetchall()
@@ -328,6 +344,48 @@ class MediaDatabase:
             (max(0, int(position_ms)), int(duration_ms), int(duration_ms), norm_path),
         )
         self.conn.commit()
+
+    def mark_online_played(self, track: dict):
+        """Persist a successfully loaded online track without retaining expiring stream URLs."""
+        provider = str(track.get("provider") or "").strip()
+        track_id = str(track.get("track_id") or "").strip()
+        if not provider or not track_id:
+            return
+        self.conn.execute(
+            """
+            INSERT INTO online_play_history (
+                provider, track_id, title, artist, duration_ms,
+                artwork_url, source_url, license_url, attribution, played_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                provider,
+                track_id,
+                str(track.get("title") or "Untitled"),
+                str(track.get("artist") or "Unknown artist"),
+                max(0, int(track.get("duration_ms", 0) or 0)),
+                str(track.get("artwork_url") or ""),
+                str(track.get("source_url") or ""),
+                str(track.get("license_url") or ""),
+                str(track.get("attribution") or ""),
+                time.time(),
+            ),
+        )
+        self.conn.commit()
+
+    def get_online_play_history(self, limit: int = 100) -> list[dict]:
+        limit = max(1, min(1000, int(limit)))
+        rows = self.conn.execute(
+            """
+            SELECT provider, track_id, title, artist, duration_ms,
+                   artwork_url, source_url, license_url, attribution, played_at
+            FROM online_play_history
+            ORDER BY played_at DESC, id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def mark_played(self, file_path: str):
         norm_path = os.path.normpath(file_path)
