@@ -5550,8 +5550,34 @@ class KraiMainWindow(QMainWindow):
             self.playlist_tracks_list.addItem(li)
 
     def on_playlist_track_double_clicked(self, item: QListWidgetItem):
-        if item.data(Qt.UserRole):
-            self.play_media_item(item.data(Qt.UserRole))
+        track = item.data(Qt.UserRole)
+        if not isinstance(track, dict) or not track.get("file_path"):
+            return
+
+        # A saved playlist is its own playback queue. Keep the database order
+        # so Next/Previous and natural track completion stay inside this list.
+        selected_playlist = (
+            self.playlists_list.currentItem()
+            if hasattr(self, "playlists_list") else None
+        )
+        playlist_data = (
+            selected_playlist.data(Qt.UserRole)
+            if selected_playlist is not None else None
+        )
+        queue = []
+        if isinstance(playlist_data, dict) and playlist_data.get("id") is not None:
+            queue = [
+                entry for entry in self.db.get_playlist_items(playlist_data["id"])
+                if isinstance(entry, dict) and entry.get("file_path")
+            ]
+
+        target_key = os.path.normcase(os.path.abspath(track["file_path"]))
+        if not any(
+            os.path.normcase(os.path.abspath(entry["file_path"])) == target_key
+            for entry in queue
+        ):
+            queue.append(track)
+        self.play_media_item(track, queue=queue)
 
     def on_music_item_double_clicked(self, item: QListWidgetItem):
         # A single click only changes the visual selection. Playback is
