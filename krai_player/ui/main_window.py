@@ -6937,20 +6937,14 @@ class KraiMainWindow(QMainWindow):
             if fullscreen_seek is not None:
                 fullscreen_seek.setValue(value)
             video_seek = getattr(self, "video_seek_slider", None)
-            if video_seek is not None:
-                video_seek.setEnabled(is_video)
-                if is_video:
-                    video_seek.setValue(value)
+            if video_seek is not None and is_video:
+                video_seek.setValue(value)
         video_seek = getattr(self, "video_seek_slider", None)
         if video_seek is not None:
             video_seek.setEnabled(is_video and dur_ms > 0)
         if is_video:
             self._update_video_seek_labels(cur_ms, dur_ms)
 
-        remaining_text = (
-            f"−{format_ms(max(0, dur_ms - cur_ms))}"
-            if dur_ms > 0 else "—:—"
-        )
         self.cur_time_lbl.setText(
             format_track_position(cur_ms, dur_ms, self._show_remaining_time)
         )
