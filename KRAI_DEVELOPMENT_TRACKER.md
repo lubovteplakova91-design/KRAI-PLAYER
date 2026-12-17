@@ -646,3 +646,9 @@ Baseline status columns above are intentionally preserved. The new implementatio
 - Added `RadioClickWorker` so directory accounting never blocks the UI. The app only dispatches the counter once the shared LibVLC player's `get_state()` reports `vlc.State.Playing`; `media_loaded` alone is treated as insufficient. Failed/stalled streams are not counted. Generation checks cancel stale deferred confirmations after a media change.
 - Tests added: `tests/test_radio_library.py` (4 persistence/history/validation tests) and two click-counter tests in `tests/test_radio_browser.py`. Tests are pending CI at this snapshot; no live API or physical audio output claim.
 - These features are outside original master-specification v2.0 286 IDs; no original ID is added or renumbered.
+## Current Radio Browser verification evidence — 2026-12-17
+
+- PR checks run `50058001995`, candidate SHA `6d69f22cf3878586d47d8dcca19b653598957761`: **172 passed in 4.30 s**. Added coverage accounts for 6 tests (4 persistence/history + 2 station click endpoint validation).
+- Windows build run `50058001968` for the same SHA: compileall and pytest steps passed; standalone/offline installer build step is still running. Do not infer install/launch/uninstall or artifact success until those steps complete.
+- No live Radio Browser API click was issued by CI as a test side-effect. The application will record a click only after an actual LibVLC `Playing` state during user playback. CI live decoder audit uses `--aout=dummy` and cannot verify physical speakers.
+- No original 286 requirement status has been promoted based on this additional, out-of-register radio feature.
