@@ -2970,8 +2970,8 @@ class KraiMainWindow(QMainWindow):
                         attrs.append(f'{key}="{safe(value)}"')
                 lines.append("#EXTINF:-1 " + " ".join(attrs) + "," + safe(channel.get("name")))
                 lines.append(safe(channel.get("url")))
-            with open(path, "w", encoding="utf-8", newline="\\n") as handle:
-                handle.write("\\n".join(lines) + "\\n")
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write("\n".join(lines) + "\n")
             self.iptv_status_lbl.setText(f"Резервная копия плейлиста сохранена: {path}")
         except OSError as exc:
             self.iptv_status_lbl.setText("Ошибка экспорта: " + str(exc))
