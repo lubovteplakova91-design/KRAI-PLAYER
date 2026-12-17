@@ -820,12 +820,20 @@ class KraiPlaybackEngine(QObject):
                 self.state_changed.emit("opening")
 
         elif state in (
-            self.vlc.State.Opening,
+            getattr(self.vlc.State, "Opening", object()),
             getattr(self.vlc.State, "Buffering", object()),
-        ) and self._pending_start_paused:
+        ):
             # Keep the requested pause latched until decoding starts. LibVLC
             # cannot reliably enter Paused while a network stream is opening.
             self._last_state = "opening"
+        elif state in (
+            getattr(self.vlc.State, "Opening", object()),
+            getattr(self.vlc.State, "Buffering", object()),
+        ) or self._last_state in ("opening", "buffering"):
+            # A pause requested during network startup is applied as soon as
+            # LibVLC reaches Playing. A second press cancels that pending pause.
+            self._pending_start_paused = not self._pending_start_paused
+            self.state_changed.emit("opening")
         elif state == getattr(self.vlc.State, "NothingSpecial", object()):
             if (
                 self._last_state in ("opening", "buffering")
@@ -866,6 +874,9 @@ class KraiPlaybackEngine(QObject):
     def play(self):
         if not self.player:
             return
+        if self._last_state in ("opening", "buffering"):
+            self._pending_start_paused = False
+            return
         if self._crossfade_player is not None:
             self._pending_start_paused = False
             if self.player.get_state() not in (
@@ -881,10 +892,11 @@ class KraiPlaybackEngine(QObject):
         elif not self.player.is_playing():
             self._pending_start_paused = False
             self._reset_position_fallback_clock(self._last_media_position_ms)
+            self._opening_started_at = time.monotonic()
             self.player.play()
-            self._last_state = "playing"
-            self._set_audio_spectrum_active(True)
-            self.state_changed.emit("playing")
+            self._last_state = "opening"
+            self._set_audio_spectrum_active(False)
+            self.state_changed.emit("opening")
 
     def stop(self):
         self._cancel_crossfade()
