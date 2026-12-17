@@ -344,6 +344,8 @@ def enrich_channel_metadata(channels: Iterable[IPTVChannel | dict], metadata: di
             item["channel_owners"] = record["owners"]
         item["country"] = item.get("country") or record.get("country", "")
         item["availability_status"] = item.get("availability_status") or "Не проверен"
+        item["rights_confirmed_by_user"] = bool(item.get("rights_confirmed_by_user", False))
+        item["rights_status"] = "Пользователь подтвердил права" if item["rights_confirmed_by_user"] else "Права не подтверждены"
         output.append(item)
     return output
 
@@ -418,12 +420,14 @@ class IPTVLibrary:
             item = value.as_dict() if isinstance(value, IPTVChannel) else dict(value)
             item["source_id"] = source_id
             item["source"] = str(source.get("url") or item.get("source") or "")
+            item["rights_confirmed_by_user"] = bool(source.get("rights_confirmed_by_user", False))
+            item["rights_status"] = "Пользователь подтвердил права" if item["rights_confirmed_by_user"] else "Права не подтверждены"
             incoming.append(item)
         self.replace_channels(existing + incoming)
         return len(incoming)
 
     def update_source(self, source_id: str, **changes) -> bool:
-        allowed = {"name", "enabled", "priority"}
+        allowed = {"name", "enabled", "priority", "rights_confirmed_by_user"}
         values = self.sources()
         found = False
         for item in values:
