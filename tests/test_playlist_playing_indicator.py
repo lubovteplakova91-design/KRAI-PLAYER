@@ -103,29 +103,32 @@ def test_online_search_refresh_restores_marker_for_already_playing_stream():
 
 
 def test_playing_marker_delegate_paints_white_bar_without_affecting_inactive_rows():
-    _app()
-    delegate = PlayingTrackIndicatorDelegate()
+    app = _app()
+    playlist = QListWidget()
+    delegate = PlayingTrackIndicatorDelegate(playlist)
+    playlist.setItemDelegate(delegate)
+    item = QListWidgetItem("Playing track")
+    item.setData(delegate.PLAYING_ROLE, True)
+    playlist.addItem(item)
+
     option = QStyleOptionViewItem()
+    option.initFrom(playlist)
+    option.widget = playlist
     option.rect = QRect(0, 0, 180, 44)
-
-    class Index:
-        def __init__(self, active):
-            self.active = active
-
-        def data(self, role):
-            return self.active if role == delegate.PLAYING_ROLE else None
 
     image = QImage(180, 44, QImage.Format_ARGB32)
     image.fill(QColor("#344B5C"))
     painter = QPainter(image)
-    delegate.paint(painter, option, Index(True))
+    delegate.paint(painter, option, playlist.model().index(0, 0))
     painter.end()
     assert image.pixelColor(3, 22) == QColor("#FFFFFF")
     assert image.pixelColor(12, 22) != QColor("#FFFFFF")
 
+    item.setData(delegate.PLAYING_ROLE, False)
     inactive = QImage(180, 44, QImage.Format_ARGB32)
     inactive.fill(QColor("#344B5C"))
     painter = QPainter(inactive)
-    delegate.paint(painter, option, Index(False))
+    delegate.paint(painter, option, playlist.model().index(0, 0))
     painter.end()
     assert inactive.pixelColor(3, 22) != QColor("#FFFFFF")
+    playlist.deleteLater()
