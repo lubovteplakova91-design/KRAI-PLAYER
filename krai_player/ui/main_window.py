@@ -1341,12 +1341,13 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
                 self._owner.handle_media_key(volume_command)
                 return True, 0
         elif message_id in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
-            volume_command = _decode_native_media_command(
-                message_id, msg.wParam, msg.lParam
-            )
-            if volume_command in ("mute", KEYBOARD_VOLUME_STEP, -KEYBOARD_VOLUME_STEP):
-                # Ignore OS key-repeat so one physical press is one two-percent step.
-                if not (int(msg.lParam) & (1 << 30)):
+            # Consume both first presses and key-repeat messages for the three
+            # dedicated volume VKs so Windows never applies a parallel system gain.
+            if int(msg.wParam) in (0xAD, 0xAE, 0xAF):
+                volume_command = _decode_native_media_command(
+                    message_id, msg.wParam, msg.lParam
+                )
+                if volume_command is not None and not (int(msg.lParam) & (1 << 30)):
                     self._owner.handle_media_key(volume_command)
                 return True, 0
 
