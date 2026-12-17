@@ -299,7 +299,7 @@ def _normalize_opacity_percent(value) -> int:
     except (TypeError, ValueError):
         numeric = 100.0
     numeric = max(10.0, min(100.0, numeric))
-    return max(10, min(100, int(round(numeric / 2.0) * 2)))
+    return max(10, min(100, int(((numeric + 1.0) // 2.0) * 2)))
 
 
 def _format_audio_stats(info: dict) -> str:
