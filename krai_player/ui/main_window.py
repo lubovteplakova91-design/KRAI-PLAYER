@@ -3442,6 +3442,166 @@ class KraiMainWindow(QMainWindow):
             self.iptv_epg_url.setText(remote_url)
             self._start_iptv_import("epg", remote_url)
 
+
+    def _persist_iptv_channel_status(self, channel):
+        url = str(channel.get("url") or "")
+        if not url:
+            return
+        source_id = str(channel.get("source_id") or "")
+        updated = []
+        for item in self.iptv_channels:
+            current = dict(item)
+            same_url = str(current.get("url") or "") == url
+            same_source = not source_id or str(current.get("source_id") or "") == source_id
+            if same_url and same_source:
+                current.update(channel)
+            updated.append(current)
+        self.iptv_channels = updated
+        self.iptv_library.replace_channels(updated)
+
+    def _start_iptv_audio_probe(self):
+        self._stop_iptv_audio_probe()
+        self.iptv_audio_probe_generation += 1
+        generation = self.iptv_audio_probe_generation
+        self.iptv_audio_probe_error = False
+        self.iptv_audio_probe_samples = 0
+        self.iptv_audio_probe_peak = 0.0
+        if self.iptv_current_channel:
+            self.iptv_current_channel["audio_loopback_status"] = "pending"
+        worker = AudioSpectrumWorker(self)
+        worker.spectrum_ready.connect(self._on_iptv_audio_spectrum)
+        worker.capture_error.connect(self._on_iptv_audio_probe_error)
+        worker.finished.connect(lambda current=worker: current.deleteLater())
+        self.iptv_audio_monitor = worker
+        worker.start()
+        QTimer.singleShot(6000, lambda token=generation: self._finish_iptv_audio_probe(token))
+
+    def _on_iptv_audio_spectrum(self, values):
+        try:
+            peak = max(float(value) for value in values) if values else 0.0
+        except (TypeError, ValueError):
+            return
+        self.iptv_audio_probe_peak = max(self.iptv_audio_probe_peak, peak)
+        if peak > 0.025:
+            self.iptv_audio_probe_samples += 1
+
+    def _on_iptv_audio_probe_error(self, message):
+        logger.info("IPTV WASAPI loopback probe unavailable: %s", message)
+        self.iptv_audio_probe_error = True
+        if self.iptv_current_channel:
+            self.iptv_current_channel["audio_loopback_status"] = "unavailable"
+            self._update_iptv_acceptance_status(self.iptv_current_channel)
+
+    def _finish_iptv_audio_probe(self, generation=None):
+        if generation is not None and generation != self.iptv_audio_probe_generation:
+            return
+        worker = self.iptv_audio_monitor
+        self.iptv_audio_monitor = None
+        if worker is not None and worker.isRunning():
+            worker.stop_capture()
+            worker.wait(1500)
+        channel = self.iptv_current_channel
+        if not channel:
+            return
+        channel["audio_loopback_status"] = (
+            "unavailable" if self.iptv_audio_probe_error
+            else ("detected" if self.iptv_audio_probe_samples >= 3 else "not_detected")
+        )
+        self._update_iptv_acceptance_status(channel)
+
+    def _stop_iptv_audio_probe(self):
+        self.iptv_audio_probe_generation += 1
+        worker = self.iptv_audio_monitor
+        self.iptv_audio_monitor = None
+        if worker is not None and worker.isRunning():
+            worker.stop_capture()
+            worker.wait(1500)
+
+    def _update_iptv_acceptance_status(self, channel):
+        frame = bool(channel.get("video_frame_confirmed"))
+        audio = channel.get("audio_loopback_status") == "detected"
+        pending = channel.get("audio_loopback_status") == "pending"
+        unavailable = channel.get("audio_loopback_status") == "unavailable"
+        if frame and audio:
+            channel["availability_status"] = "Видеокадр + аудиовыход loopback подтверждены"
+            self.iptv_status_lbl.setText("LibVLC выдал видеокадр, а Windows WASAPI loopback зарегистрировал аудиосигнал. Это ещё не заменяет ручную проверку слышимого звука.")
+        elif frame and pending:
+            channel["availability_status"] = "Видеокадр подтверждён · проверяется звук"
+            self.iptv_status_lbl.setText("Видеокадр получен. Проверяем аудиовыход через WASAPI loopback.")
+        elif frame:
+            channel["availability_status"] = "Видеокадр подтверждён · звук не подтверждён"
+            self.iptv_status_lbl.setText("Видеокадр получен. Аудиовыход через WASAPI loopback не подтверждён.")
+        elif audio:
+            channel["availability_status"] = "Аудиовыход подтверждён · кадр не подтверждён"
+            self.iptv_status_lbl.setText("Аудиосигнал обнаружен на WASAPI loopback, но видеокадр не подтверждён.")
+        elif pending:
+            channel["availability_status"] = "LibVLC Playing · проверяется аудиовыход"
+            self.iptv_status_lbl.setText("LibVLC сообщает Playing. Проверяем аудиовыход; видеокадр ещё не подтверждён.")
+        elif unavailable:
+            channel["availability_status"] = "Проверка аудиовыхода недоступна · кадр не подтверждён"
+            self.iptv_status_lbl.setText("WASAPI loopback недоступен, видеокадр также не подтверждён.")
+        else:
+            channel["availability_status"] = "LibVLC Playing · кадр/звук не подтверждены"
+            self.iptv_status_lbl.setText("LibVLC сообщает Playing, но подтверждения видеокадра и аудиовыхода пока нет.")
+        self._persist_iptv_channel_status(channel)
+        self._refresh_iptv_lists()
+
+    def _probe_iptv_video_frame(self):
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        channel = self.iptv_current_channel
+        if info.get("provider") != "IPTV" or not channel or self.engine.player is None:
+            return
+        path = ""
+        try:
+            player = self.engine.player
+            if not player.has_vout():
+                raise RuntimeError("LibVLC has no video output")
+            width, height = player.video_get_size(0)
+            if int(width) <= 0 or int(height) <= 0:
+                raise RuntimeError("LibVLC has not reported decoded frame dimensions")
+            fd, path = tempfile.mkstemp(prefix="krai_iptv_frame_", suffix=".png")
+            os.close(fd)
+            os.unlink(path)
+            result = player.video_take_snapshot(0, path, 0, 0)
+            if result != 0:
+                raise RuntimeError(f"LibVLC snapshot returned {result}")
+            channel_url = str(channel.get("url") or "")
+            QTimer.singleShot(
+                700,
+                lambda p=path, u=channel_url, w=int(width), h=int(height):
+                    self._finish_iptv_video_snapshot(p, u, w, h),
+            )
+            return
+        except Exception:
+            logger.info("IPTV frame verification unavailable", exc_info=True)
+        if path and os.path.exists(path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        channel["video_frame_confirmed"] = False
+        self._update_iptv_acceptance_status(channel)
+
+    def _finish_iptv_video_snapshot(self, path, channel_url, width, height):
+        channel = self.iptv_current_channel
+        if not channel or str(channel.get("url") or "") != channel_url:
+            if os.path.exists(path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            return
+        confirmed = os.path.isfile(path) and os.path.getsize(path) > 0
+        if os.path.exists(path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        channel["video_frame_confirmed"] = bool(confirmed)
+        if confirmed:
+            channel["video_frame_size"] = [int(width), int(height)]
+        self._update_iptv_acceptance_status(channel)
+
     def _on_iptv_engine_error(self, message):
         info = getattr(self.engine, "current_media_info", {}) or {}
         if info.get("provider") != "IPTV":
