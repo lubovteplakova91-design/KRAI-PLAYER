@@ -113,6 +113,8 @@ class KraiPlaybackEngine(QObject):
         self._pending_seek_ms: int = 0
         self._pending_start_paused: bool = False
         self._last_state: str = "stopped"
+        self._opening_started_at: float = 0.0
+        self._opening_timeout_seconds: float = 30.0
         self._eq_preamp: float = 0.0
         self._eq_bands: list[float] = [0.0] * 10
         self._spectrum_worker: AudioSpectrumWorker | None = None
@@ -740,15 +742,19 @@ class KraiPlaybackEngine(QObject):
             # new episode before playback starts.
             self.set_video_output(target_video_hwnd, force=True)
         self._apply_equalizer()
+        # play() returning 0 only means that LibVLC accepted the command.
+        # The stream is not Playing until the poller observes State.Playing.
+        self._last_state = "opening"
+        self._opening_started_at = time.monotonic()
         res = self.player.play()
         if res == -1:
             self._pending_start_paused = False
+            self._last_state = "error"
             self.error_occurred.emit(f"Не удалось воспроизвести файл: {os.path.basename(file_path)}")
+            self.state_changed.emit("error")
             return
 
-        self._last_state = "starting_paused" if start_paused else "playing"
-        if not start_paused:
-            self.state_changed.emit("playing")
+        self.state_changed.emit("opening")
         self.media_loaded.emit(self.current_media_info)
 
         # Auto-load external subtitle with same base name if exists
@@ -806,16 +812,44 @@ class KraiPlaybackEngine(QObject):
                 self.load_and_play(self.current_path, self.current_media_info, 0)
             else:
                 self._reset_position_fallback_clock(self._last_media_position_ms)
+                self._pending_start_paused = False
+                self._opening_started_at = time.monotonic()
                 self.player.play()
-                self._last_state = "playing"
-                self._set_audio_spectrum_active(True)
-                self.state_changed.emit("playing")
+                self._last_state = "opening"
+                self._set_audio_spectrum_active(False)
+                self.state_changed.emit("opening")
+
+        elif state in (
+            self.vlc.State.Opening,
+            getattr(self.vlc.State, "Buffering", object()),
+        ) and self._pending_start_paused:
+            # Keep the requested pause latched until decoding starts. LibVLC
+            # cannot reliably enter Paused while a network stream is opening.
+            self._last_state = "opening"
+        elif state == getattr(self.vlc.State, "NothingSpecial", object()):
+            if (
+                self._last_state in ("opening", "buffering")
+                and self._opening_started_at
+                and time.monotonic() - self._opening_started_at
+                >= self._opening_timeout_seconds
+            ):
+                self._last_state = "error"
+                self._pending_start_paused = False
+                self._set_audio_spectrum_active(False)
+                self.error_occurred.emit(
+                    "Поток не перешёл к воспроизведению за "
+                    f"{self._opening_timeout_seconds:.0f} секунд."
+                )
+                self.state_changed.emit("error")
 
     def is_playing(self) -> bool:
-        """Return the engine's logical playback state, including VLC startup."""
+        """Return true only after LibVLC confirms the Playing state."""
         return bool(self.player and self._last_state == "playing")
 
     def pause(self):
+        if self.player and self._last_state in ("opening", "buffering"):
+            self._pending_start_paused = True
+            return
         if self.player and (self.player.is_playing() or self._last_state == "playing"):
             self._pending_start_paused = False
             self._last_media_position_ms = max(0, self.get_position_ms())
@@ -1269,6 +1303,33 @@ class KraiPlaybackEngine(QObject):
             return
 
         state = self.player.get_state()
+        if state in (
+            getattr(self.vlc.State, "Opening", object()),
+            getattr(self.vlc.State, "Buffering", object()),
+        ):
+            logical_state = (
+                "buffering"
+                if state == getattr(self.vlc.State, "Buffering", None)
+                else "opening"
+            )
+            if self._last_state != logical_state:
+                self._last_state = logical_state
+                self.state_changed.emit(logical_state)
+            if (
+                self._opening_started_at
+                and time.monotonic() - self._opening_started_at
+                >= self._opening_timeout_seconds
+            ):
+                self._last_state = "error"
+                self._pending_start_paused = False
+                self._set_audio_spectrum_active(False)
+                self.error_occurred.emit(
+                    "Поток не перешёл к воспроизведению за "
+                    f"{self._opening_timeout_seconds:.0f} секунд."
+                )
+                self.state_changed.emit("error")
+            return
+
         if state == self.vlc.State.Playing:
             if (getattr(self, "current_media_info", {}) or {}).get("provider") == "Radio Browser":
                 self._poll_stream_metadata()
