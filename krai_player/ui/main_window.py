@@ -6026,7 +6026,9 @@ class KraiMainWindow(QMainWindow):
         return [
             worker
             for worker in (
-                self.online_worker, self.online_test_worker, self.scanner
+                getattr(self, "online_worker", None),
+                getattr(self, "online_test_worker", None),
+                getattr(self, "scanner", None),
             )
             if worker is not None and worker.isRunning()
         ]
