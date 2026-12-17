@@ -399,6 +399,7 @@ def main() -> int:
         jamendo_test_client_id_used = True
     tested_libvlc = set()
     playback_attempts = {}
+    attempted_playback_tracks = set()
     audio_output_verified = {}
     catalogue_tracks = {}
     filtered_searches = []
@@ -489,9 +490,15 @@ def main() -> int:
                     stream_probe_done = False
                     for track_index, track in enumerate(tracks):
                         stream_url = str(track.stream_url or "")
+                        next_track = (
+                            tracks[track_index + 1]
+                            if track_index + 1 < len(tracks) else None
+                        )
                         next_stream_url = (
-                            str(tracks[track_index + 1].stream_url or "")
-                            if track_index + 1 < len(tracks) else ""
+                            str(next_track.stream_url or "")
+                            if next_track is not None
+                            and str(next_track.track_id) != str(track.track_id)
+                            else ""
                         )
                         stream_probe = (
                             probe_stream(stream_url)
@@ -532,8 +539,14 @@ def main() -> int:
                             if record["libvlc_dummy_diagnostic"].get("reached_playing"):
                                 tested_libvlc.add(name)
                         if stream_url.startswith("https://") and name in playback_sources:
+                            attempt_key = (name, str(track.track_id))
                             attempts = playback_attempts.get(name, 0)
-                            if attempts < 5 and len(audio_output_verified) < 10:
+                            if (
+                                attempt_key not in attempted_playback_tracks
+                                and attempts < 5
+                                and len(audio_output_verified) < 10
+                            ):
+                                attempted_playback_tracks.add(attempt_key)
                                 playback_attempts[name] = attempts + 1
                                 record["windows_audio_output"] = probe_libvlc_audio_output(
                                     stream_url, args.vlc_dir, seconds=4.0,
