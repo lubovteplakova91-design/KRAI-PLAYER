@@ -2528,7 +2528,7 @@ class KraiMainWindow(QMainWindow):
         if key == "music" and self._music_view_dirty:
             self._populate_music_list()
         # The global transport strip belongs to music playback, not the video library.
-        self.transport_bar.setVisible(key == "music")
+        self.transport_bar.setVisible(key not in ("video", "zaycev"))
         self.page_header_lbl.setText(titles[key])
         for k, btn in self.nav_buttons.items():
             btn.setProperty("active", "true" if k == key else "false")
