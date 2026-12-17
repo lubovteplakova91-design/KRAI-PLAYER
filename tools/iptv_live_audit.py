@@ -72,12 +72,12 @@ def select_test_channels(channels, limit=10):
             break
     # Second pass fills the sample without repeating stream URLs.
     for channel in candidates:
+        if len(selected) >= limit:
+            break
         url = str(channel.get("url") or "").casefold()
         if url not in selected_urls:
             selected.append(channel)
             selected_urls.add(url)
-        if len(selected) >= limit:
-            break
     return selected, categories
 
 
