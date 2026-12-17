@@ -201,7 +201,8 @@ def load_m3u_url(url: str, timeout: float = 12.0) -> list[IPTVChannel]:
 def load_m3u_file(path: str | Path) -> list[IPTVChannel]:
     file_path = Path(path)
     try:
-        payload = file_path.read_bytes()
+        with file_path.open("rb") as handle:
+            payload = handle.read(MAX_PLAYLIST_BYTES + 1)
     except OSError as exc:
         raise IPTVError(f"Не удалось прочитать файл плейлиста: {exc}") from exc
     if len(payload) > MAX_PLAYLIST_BYTES:
@@ -282,7 +283,8 @@ def load_xmltv_file(path: str) -> tuple[dict[str, dict], list[EPGProgramme]]:
         raise IPTVError("XMLTV-файл не найден.")
     max_bytes = 15 * 1024 * 1024
     try:
-        payload = file_path.read_bytes()
+        with file_path.open("rb") as handle:
+            payload = handle.read(max_bytes + 1)
         if len(payload) > max_bytes:
             raise IPTVError("XMLTV-файл превышает лимит 15 МБ.")
         if file_path.suffix.casefold() == ".gz":
