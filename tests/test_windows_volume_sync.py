@@ -149,3 +149,42 @@ def test_global_native_filter_suppresses_vk_volume_key_repeat(monkeypatch):
 
     assert result == (True, 0)
     assert calls == []
+
+
+
+def test_paired_wm_appcommand_and_vk_volume_messages_only_apply_once(monkeypatch):
+    calls = []
+    owner = SimpleNamespace(
+        handle_media_key=lambda command: calls.append(command),
+        _fullscreen_window=None,
+    )
+    message = SimpleNamespace(
+        message=0x0319,
+        wParam=0,
+        lParam=10 << 16,
+        hwnd=0,
+        time=5000,
+    )
+    monkeypatch.setattr("krai_player.ui.main_window.sys.platform", "win32")
+    monkeypatch.setattr(
+        "krai_player.ui.main_window._read_native_message",
+        lambda _message: message,
+    )
+    event_filter = FullscreenInputEventFilter(owner)
+
+    # Some keyboard/driver stacks report both the APPCOMMAND and VK forms
+    # for the same physical press. They must not make two volume changes.
+    assert event_filter.nativeEventFilter("windows_generic_MSG", 1) == (True, 0)
+    message.message = 0x0100
+    message.wParam = 0xAF
+    message.lParam = 0
+    assert event_filter.nativeEventFilter("windows_generic_MSG", 2) == (True, 0)
+    assert calls == [2]
+
+    # A distinct press with a later MSG timestamp remains actionable.
+    message.message = 0x0319
+    message.wParam = 0
+    message.lParam = 10 << 16
+    message.time = 5050
+    assert event_filter.nativeEventFilter("windows_generic_MSG", 3) == (True, 0)
+    assert calls == [2, 2]
