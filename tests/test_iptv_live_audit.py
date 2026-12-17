@@ -41,3 +41,39 @@ def test_sustained_playback_gate_rejects_transient_playing_state():
     assert _sustained_playback_confirmed(6.5)
     assert not _sustained_playback_confirmed(6.5, requested_seconds=7)
     assert not _sustained_playback_confirmed("not-a-duration")
+
+
+
+def test_select_test_channels_counts_unique_channel_ids_not_stream_variants():
+    channels = [
+        {
+            "name": "Channel HD",
+            "url": "https://a.example/1080.m3u8",
+            "tvg_id": "channel.example@HD",
+            "categories": ["Новости"],
+        },
+        {
+            "name": "Channel SD",
+            "url": "https://a.example/576.m3u8",
+            "tvg_id": "channel.example@SD",
+            "categories": ["Новости"],
+        },
+        {
+            "name": "Other channel",
+            "url": "https://b.example/live.m3u8",
+            "tvg_id": "other.example",
+            "categories": ["Кино"],
+        },
+    ]
+    selected, categories = select_test_channels(channels, limit=20)
+    assert [item["name"] for item in selected] == ["Channel HD", "Other channel"]
+    assert len({item["tvg_id"].split("@", 1)[0] for item in selected}) == 2
+
+
+def test_select_test_channels_deduplicates_names_with_quality_suffix_when_id_missing():
+    channels = [
+        {"name": "Первый канал (1080p)", "url": "https://a.example/1080.m3u8"},
+        {"name": "Первый канал (720p)", "url": "https://a.example/720.m3u8"},
+    ]
+    selected, _categories = select_test_channels(channels, limit=20)
+    assert len(selected) == 1
