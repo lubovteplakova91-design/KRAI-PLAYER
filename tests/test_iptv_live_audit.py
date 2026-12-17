@@ -77,3 +77,77 @@ def test_select_test_channels_deduplicates_names_with_quality_suffix_when_id_mis
     ]
     selected, _categories = select_test_channels(channels, limit=20)
     assert len(selected) == 1
+
+
+
+def test_authorized_stream_metadata_uses_exact_tvg_id_only_and_keeps_stream_url():
+    from tools.iptv_live_audit import enrich_authorized_russian_channels
+
+    authorized = [
+        {"name": "Custom name", "url": "https://licensed.example/live", "tvg_id": "ru.news@HD"},
+        {"name": "No ID match", "url": "https://licensed.example/other", "tvg_id": "unknown.id"},
+        {"name": "Explicit foreign country", "url": "https://licensed.example/foreign", "tvg_id": "ru.news", "country": "US"},
+    ]
+    catalogue = [
+        {"name": "RU News", "url": "https://public-catalog.example/not-for-playback", "tvg_id": "ru.news", "country": "RU", "categories": ["Новости"], "group": "Новости"},
+    ]
+
+    result = enrich_authorized_russian_channels(authorized, catalogue)
+    assert len(result) == 1
+    assert result[0]["name"] == "Custom name"
+    assert result[0]["url"] == "https://licensed.example/live"
+    assert result[0]["country"] == "RU"
+    assert result[0]["categories"] == ["Новости"]
+
+
+def test_authorized_russian_channels_can_be_selected_from_explicit_country_or_language():
+    from tools.iptv_live_audit import enrich_authorized_russian_channels
+
+    result = enrich_authorized_russian_channels(
+        [
+            {"name": "RU country", "url": "https://a.example/live", "country": "RU"},
+            {"name": "RU language", "url": "https://b.example/live", "language": "rus"},
+            {"name": "Unknown", "url": "https://c.example/live"},
+        ],
+        [],
+    )
+    assert [item["name"] for item in result] == ["RU country", "RU language"]
+
+
+def test_live_audit_pause_resume_gate_accepts_any_verified_stream():
+    from tools.iptv_live_audit import _pause_resume_confirmed
+
+    records = [
+        {"channel": "Offline", "pause_confirmed": False, "resume_confirmed": False},
+        {"channel": "Working", "pause_confirmed": True, "resume_confirmed": True},
+    ]
+    assert _pause_resume_confirmed(records)
+    assert not _pause_resume_confirmed(records[:1])
+
+
+def test_live_audit_rejects_non_png_and_accepts_png_with_dimensions(tmp_path):
+    import struct
+    from tools.iptv_live_audit import _valid_png_snapshot
+
+    invalid = tmp_path / "not-an-image.png"
+    invalid.write_bytes(b"not a PNG")
+    assert not _valid_png_snapshot(str(invalid))
+
+    valid = tmp_path / "snapshot.png"
+    header = (
+        b"\\x89PNG\\r\\n\\x1a\\n"
+        + struct.pack(">I", 13)
+        + b"IHDR"
+        + struct.pack(">II", 1920, 1080)
+    )
+    valid.write_bytes(header)
+    assert _valid_png_snapshot(str(valid))
+
+    zero_size = tmp_path / "zero.png"
+    zero_size.write_bytes(
+        b"\\x89PNG\\r\\n\\x1a\\n"
+        + struct.pack(">I", 13)
+        + b"IHDR"
+        + struct.pack(">II", 0, 1080)
+    )
+    assert not _valid_png_snapshot(str(zero_size))
