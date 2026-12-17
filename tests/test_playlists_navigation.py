@@ -88,3 +88,30 @@ def test_empty_playlist_list_clears_stale_track_details():
     assert window.playlists_list.count() == 0
     assert window.playlist_tracks_list.count() == 0
     assert window.pl_title_lbl.text() == "Выберите плейлист"
+
+
+def test_double_clicking_saved_playlist_track_uses_playlist_order_as_queue():
+    _app()
+    window = _playlist_window()
+    first = {
+        "id": 11, "file_path": "/music/first.mp3",
+        "title": "First", "artist": "Artist", "media_type": "audio",
+    }
+    second = {
+        "id": 12, "file_path": "/music/second.mp3",
+        "title": "Second", "artist": "Artist", "media_type": "audio",
+    }
+    window.db.get_playlist_items = lambda playlist_id: [first, second]
+    playlist = QListWidgetItem("First")
+    playlist.setData(256, {"id": 1, "name": "First"})
+    window.playlists_list.addItem(playlist)
+    window.playlists_list.setCurrentItem(playlist)
+
+    clicked = QListWidgetItem("Second — Artist")
+    clicked.setData(256, second)
+    calls = []
+    window.play_media_item = lambda track, queue=None: calls.append((track, queue))
+
+    KraiMainWindow.on_playlist_track_double_clicked(window, clicked)
+
+    assert calls == [(second, [first, second])]
