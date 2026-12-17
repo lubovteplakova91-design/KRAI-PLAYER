@@ -1,5 +1,10 @@
 """Deterministic synthetic-signal tests for the 32-band live visualizer."""
+import sys
+from types import SimpleNamespace
+
 import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
 
 from krai_player.core.audio_visualizer import AudioSpectrumWorker
 from krai_player.ui.widgets import NeonVisualizerWidget
@@ -37,19 +42,29 @@ class OneBlockLoopback:
         return self._recorder
 
 
-def capture_once(samples):
+def capture_once(monkeypatch, samples):
     worker = AudioSpectrumWorker()
     output = []
-    worker.spectrum_ready.connect(output.append)
+    worker.spectrum_ready.connect(output.append, Qt.ConnectionType.DirectConnection)
     recorder = OneBlockRecorder(worker, samples)
     loopback = OneBlockLoopback(recorder)
+    fake_soundcard = SimpleNamespace(
+        default_speaker=lambda: SimpleNamespace(name="Synthetic Speakers"),
+        get_microphone=lambda **_kwargs: loopback,
+    )
+    monkeypatch.setitem(sys.modules, "soundcard", fake_soundcard)
 
-    worker._capture(loopback)
+    worker.start()
+    assert worker.wait(5000), "synthetic WASAPI loopback worker did not stop"
 
     return output, recorder, loopback
 
 
-def test_fft_preserves_stereo_antiphase_signal_and_returns_32_finite_bands():
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def test_fft_preserves_stereo_antiphase_signal_and_returns_32_finite_bands(monkeypatch):
     sample_rate = AudioSpectrumWorker.SAMPLE_RATE
     block_size = AudioSpectrumWorker.BLOCK_SIZE
     time_axis = np.arange(block_size, dtype=np.float32) / sample_rate
@@ -58,7 +73,7 @@ def test_fft_preserves_stereo_antiphase_signal_and_returns_32_finite_bands():
     # the signal; channel-energy aggregation must still show the 1 kHz tone.
     stereo = np.column_stack((tone, -tone)).astype(np.float32)
 
-    packets, recorder, loopback = capture_once(stereo)
+    packets, recorder, loopback = capture_once(monkeypatch, stereo)
 
     assert recorder.closed
     assert recorder.calls == 1
@@ -78,7 +93,7 @@ def test_fft_preserves_stereo_antiphase_signal_and_returns_32_finite_bands():
     assert max(spectrum) == spectrum[target_band]
 
 
-def test_fft_separates_low_and_high_frequency_tones_into_distinct_bands():
+def test_fft_separates_low_and_high_frequency_tones_into_distinct_bands(monkeypatch):
     sample_rate = AudioSpectrumWorker.SAMPLE_RATE
     block_size = AudioSpectrumWorker.BLOCK_SIZE
     time_axis = np.arange(block_size, dtype=np.float32) / sample_rate
@@ -88,7 +103,7 @@ def test_fft_separates_low_and_high_frequency_tones_into_distinct_bands():
     )
     stereo = np.column_stack((tone, tone)).astype(np.float32)
 
-    packets, recorder, _loopback = capture_once(stereo)
+    packets, recorder, _loopback = capture_once(monkeypatch, stereo)
 
     assert recorder.closed
     spectrum = packets[0]
@@ -105,6 +120,7 @@ def test_fft_separates_low_and_high_frequency_tones_into_distinct_bands():
 
 
 def test_visualizer_sanitizes_fft_values_and_keeps_every_bar_bounded():
+    _app()
     widget = NeonVisualizerWidget()
     widget.set_playback_active(True)
     widget._animation_timer.stop()
@@ -123,6 +139,7 @@ def test_visualizer_sanitizes_fft_values_and_keeps_every_bar_bounded():
 
 
 def test_bass_pulse_responds_to_energy_attack_and_decays_without_new_input():
+    _app()
     widget = NeonVisualizerWidget()
     widget.set_playback_active(True)
     widget._animation_timer.stop()
@@ -148,6 +165,7 @@ def test_bass_pulse_responds_to_energy_attack_and_decays_without_new_input():
 
 
 def test_visualizer_freezes_its_phase_when_playback_is_inactive():
+    _app()
     widget = NeonVisualizerWidget()
     widget.set_playback_active(False)
     widget._animation_timer.stop()
