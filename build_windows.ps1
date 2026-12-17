@@ -278,7 +278,7 @@ if ($LASTEXITCODE -ne 0) { throw "Asset generation failed." }
     if (Test-Path $BuildDir) { Remove-Item $BuildDir -Recurse -Force }
     $addAssets = "assets;assets"
    $addVlc = "$($VlcDir);vlc"
-    & $PythonExe -m PyInstaller --noconfirm --clean --windowed --onedir --name KRAI_PLAYER --icon (Join-Path $Root "assets\krai.ico") --add-data $addAssets --add-data $addVlc --collect-all PySide6 --collect-all PySide6.QtWebEngineCore --collect-all PySide6.QtWebEngineWidgets --collect-all shiboken6 --collect-all mutagen --collect-all soundcard --collect-all numpy --collect-all pycaw --collect-all comtypes --hidden-import vlc (Join-Path $Root "main.py")
+    & $PythonExe -m PyInstaller --noconfirm --clean --windowed --onedir --name KRAI_PLAYER --icon (Join-Path $Root "assets\krai.ico") --add-data $addAssets --add-data $addVlc --collect-all PySide6 --hidden-import PySide6.QtWebEngineCore --hidden-import PySide6.QtWebEngineWidgets --collect-all shiboken6 --collect-all mutagen --collect-all soundcard --collect-all numpy --collect-all pycaw --collect-all comtypes --hidden-import vlc (Join-Path $Root "main.py")
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
     $appExe = Join-Path $DistDir "KRAI_PLAYER\KRAI_PLAYER.exe"
     if (!(Test-Path $appExe)) { throw "PyInstaller did not create KRAI_PLAYER.exe." }
