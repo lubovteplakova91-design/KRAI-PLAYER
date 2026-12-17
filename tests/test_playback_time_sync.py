@@ -194,3 +194,144 @@ def test_fullscreen_visualizer_seek_preview_uses_selected_position_and_display_m
     KraiMainWindow.on_visualizer_fullscreen_seek_moved(owner, 500)
 
     assert label.text == "−00:45"
+
+
+
+class MiniWidget:
+    def __init__(self):
+        self.visible = True
+
+    def hide(self):
+        self.visible = False
+
+    def show(self):
+        self.visible = True
+
+
+class MiniLayout:
+    def __init__(self):
+        self.margins = None
+
+    def setContentsMargins(self, *values):
+        self.margins = values
+
+
+class MiniTransport(MiniWidget):
+    def __init__(self):
+        super().__init__()
+        self._layout = MiniLayout()
+        self.fixed_height = None
+        self.minimum_height = None
+        self.maximum_height = None
+
+    def layout(self):
+        return self._layout
+
+    def setFixedHeight(self, value):
+        self.fixed_height = value
+
+    def setMinimumHeight(self, value):
+        self.minimum_height = value
+
+    def setMaximumHeight(self, value):
+        self.maximum_height = value
+
+    def setVisible(self, visible):
+        self.visible = bool(visible)
+
+
+class MiniButton(MiniWidget):
+    def __init__(self):
+        super().__init__()
+        self.icon = None
+        self.tooltip = ""
+
+    def set_icon_name(self, value):
+        self.icon = value
+
+    def setToolTip(self, value):
+        self.tooltip = value
+
+    def setFocus(self, *_args):
+        pass
+
+
+class MiniDatabase:
+    def get_setting(self, key, default=""):
+        return "86" if key == "mini_window_opacity" else default
+
+
+def _mini_window_owner():
+    owner = SimpleNamespace(
+        _mini_mode=False,
+        _normal_window_size=None,
+        _normal_minimum_size=None,
+        _current_page_key="music",
+        db=MiniDatabase(),
+        main_content=MiniWidget(),
+        transport_bar=MiniTransport(),
+        now_title_lbl=MiniWidget(),
+        now_sub_lbl=MiniWidget(),
+        cur_time_lbl=MiniWidget(),
+        seek_slider=MiniWidget(),
+        tot_time_lbl=MiniWidget(),
+        vol_slider=MiniWidget(),
+        vol_lbl=MiniWidget(),
+        shuffle_btn=MiniWidget(),
+        repeat_btn=MiniWidget(),
+        mini_mode_btn=MiniButton(),
+        opacity_values=[],
+        window_titles=[],
+        resized=[],
+        minimum_sizes=[],
+        maximum_sizes=[],
+    )
+    from PySide6.QtCore import QSize
+
+    owner.size = lambda: QSize(1280, 800)
+    owner.minimumSize = lambda: QSize(680, 420)
+    owner.setWindowOpacity = owner.opacity_values.append
+    owner.setWindowTitle = owner.window_titles.append
+    owner.resize = lambda *args: owner.resized.append(args)
+    owner.setMinimumSize = lambda *args: owner.minimum_sizes.append(args)
+    owner.setMaximumSize = lambda *args: owner.maximum_sizes.append(args)
+    return owner
+
+
+def test_mini_player_keeps_title_clock_seek_and_volume_visible():
+    owner = _mini_window_owner()
+
+    KraiMainWindow.toggle_mini_mode(owner)
+
+    assert owner._mini_mode is True
+    assert owner.now_title_lbl.visible is True
+    assert owner.cur_time_lbl.visible is True
+    assert owner.seek_slider.visible is True
+    assert owner.tot_time_lbl.visible is True
+    assert owner.vol_slider.visible is True
+    assert owner.vol_lbl.visible is True
+    assert owner.now_sub_lbl.visible is False
+    assert owner.shuffle_btn.visible is False
+    assert owner.repeat_btn.visible is False
+    assert owner.window_titles == ["KRAI PLAYER — Mini"]
+    assert owner.opacity_values == [0.86]
+
+
+def test_restoring_from_mini_player_restores_secondary_controls_and_window():
+    owner = _mini_window_owner()
+
+    KraiMainWindow.toggle_mini_mode(owner)
+    KraiMainWindow.toggle_mini_mode(owner)
+
+    assert owner._mini_mode is False
+    assert owner.main_content.visible is True
+    assert owner.now_title_lbl.visible is True
+    assert owner.now_sub_lbl.visible is True
+    assert owner.cur_time_lbl.visible is True
+    assert owner.seek_slider.visible is True
+    assert owner.tot_time_lbl.visible is True
+    assert owner.vol_slider.visible is True
+    assert owner.vol_lbl.visible is True
+    assert owner.shuffle_btn.visible is True
+    assert owner.repeat_btn.visible is True
+    assert owner.opacity_values == [0.86, 1.0]
