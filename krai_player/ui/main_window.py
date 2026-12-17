@@ -1374,6 +1374,7 @@ class KraiMainWindow(QMainWindow):
         self._is_seeking = False
         self._is_fullscreen = False
         self._video_output_rebind_generation = 0
+        self._video_page_layout_sync_generation = 0
         self._video_geometry_sync_pending = False
         self._visualizer_fullscreen = False
         self._visualizer_fullscreen_window = None
@@ -1475,19 +1476,19 @@ class KraiMainWindow(QMainWindow):
             fullscreen_window.show()
         fullscreen_window.restore_after_owner_restore()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # The first visible page gets its final size only after QMainWindow's
+        # show/layout pass. Re-activate nested layouts and bind LibVLC to the
+        # surface that is actually on screen; construction-time geometry can
+        # still be the pre-show, zero-sized placeholder.
+        if getattr(self, "_current_page_key", "video") == "video":
+            self._schedule_video_page_layout_sync()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._refresh_transport_text_elision()
-        for layout_attr, panel_attr in (
-            ("_video_library_actions_layout", "_video_library_panel"),
-            ("_video_queue_actions_layout", "_video_queue_panel"),
-        ):
-            actions_layout = getattr(self, layout_attr, None)
-            actions_panel = getattr(self, panel_attr, None)
-            if actions_layout is not None and actions_panel is not None:
-                direction = _video_actions_direction(actions_panel.width())
-                if actions_layout.direction() != direction:
-                    actions_layout.setDirection(direction)
+        self._sync_video_action_layouts()
         splitter = getattr(self, "music_splitter", None)
         pages = getattr(self, "pages", None)
         if splitter is None or pages is None:
@@ -1626,6 +1627,7 @@ class KraiMainWindow(QMainWindow):
         right_col.addLayout(top_bar)
 
         self.pages = QStackedWidget()
+        self.pages.setObjectName("MainPageStack")
         self.pages.addWidget(self._build_video_page())
         self.pages.addWidget(self._build_music_page())
         self.pages.addWidget(self._build_settings_page())
@@ -1641,6 +1643,7 @@ class KraiMainWindow(QMainWindow):
 
     def _build_video_page(self) -> QWidget:
         page = QWidget()
+        page.setObjectName("VideoPage")
         lay = QVBoxLayout(page)
         self.video_surface = VideoSurface(
             self.toggle_fullscreen,
@@ -1887,6 +1890,7 @@ class KraiMainWindow(QMainWindow):
         queue_layout.setContentsMargins(10, 8, 10, 10)
         queue_layout.setSpacing(6)
         queue_actions = QHBoxLayout()
+        self._video_queue_actions_layout = queue_actions
         queue_title = QLabel("ОЧЕРЕДЬ ПРОСМОТРА")
         queue_title.setStyleSheet("color: #C7D2DC; font-size: 10px; font-weight: 800; letter-spacing: 1px;")
         queue_actions.addWidget(queue_title)
@@ -3527,6 +3531,92 @@ class KraiMainWindow(QMainWindow):
             start_paused=not was_playing,
         )
 
+    def _sync_video_action_layouts(self):
+        """Apply responsive directions using the final, visible panel widths."""
+        for layout_attr, panel_attr in (
+            ("_video_library_actions_layout", "_video_library_panel"),
+            ("_video_queue_actions_layout", "_video_queue_panel"),
+        ):
+            actions_layout = getattr(self, layout_attr, None)
+            actions_panel = getattr(self, panel_attr, None)
+            if actions_layout is None or actions_panel is None:
+                continue
+            panel_width = int(actions_panel.contentsRect().width())
+            if panel_width <= 0:
+                panel_width = int(actions_panel.width())
+            if panel_width <= 0:
+                continue
+            direction = _video_actions_direction(panel_width)
+            if actions_layout.direction() != direction:
+                actions_layout.setDirection(direction)
+            actions_layout.activate()
+
+    def _schedule_video_page_layout_sync(self):
+        """Coalesce first-show/page-return layout activation without a timing guess."""
+        self._video_page_layout_sync_generation = (
+            int(getattr(self, "_video_page_layout_sync_generation", 0)) + 1
+        )
+        generation = self._video_page_layout_sync_generation
+        QTimer.singleShot(
+            0,
+            lambda token=generation: self._sync_video_page_layout(token),
+        )
+        return generation
+
+    def _sync_video_page_layout(self, generation=None):
+        """Finalize Video page layout, then force LibVLC onto its current HWND."""
+        if (
+            generation is not None
+            and generation != getattr(self, "_video_page_layout_sync_generation", 0)
+        ):
+            return False
+        if (
+            getattr(self, "_shutdown_requested", False)
+            or getattr(self, "_is_fullscreen", False)
+            or getattr(self, "_current_page_key", "video") != "video"
+        ):
+            return False
+
+        pages = getattr(self, "pages", None)
+        page = getattr(self, "_video_page", None)
+        surface = getattr(self, "video_surface", None)
+        if pages is None or page is None or surface is None or pages.currentIndex() != 0:
+            return False
+
+        # Activate from the outermost owner into the page so the first show and
+        # every Music -> Video return use the same settled layout geometry.
+        owners = (
+            self.centralWidget(),
+            getattr(self, "main_content", None),
+            getattr(self, "_right_col_layout", None),
+            pages,
+            page,
+        )
+        for owner in owners:
+            layout = owner if hasattr(owner, "activate") else (
+                owner.layout() if owner is not None else None
+            )
+            if layout is not None:
+                layout.activate()
+
+        self._sync_video_action_layouts()
+        surface.updateGeometry()
+        if not surface.isVisible():
+            surface.show()
+        surface.raise_()
+
+        media_info = getattr(self.engine, "current_media_info", {}) or {}
+        if media_info.get("media_type") == "video":
+            current_path = str(getattr(self.engine, "current_path", "") or "")
+            if current_path:
+                # Force is intentional: LibVLC can retain the numeric HWND while
+                # discarding its per-media output when a page was hidden.
+                return self._reattach_video_output(
+                    expected_path=current_path,
+                    force=True,
+                )
+        return True
+
     def _invalidate_video_output_rebind(self) -> int:
         """Invalidate all delayed HWND callbacks scheduled for an older UI state."""
         self._video_output_rebind_generation = (
@@ -3652,6 +3742,9 @@ class KraiMainWindow(QMainWindow):
             self.exit_fullscreen()
         if key != "video":
             self._invalidate_video_output_rebind()
+            self._video_page_layout_sync_generation = (
+                int(getattr(self, "_video_page_layout_sync_generation", 0)) + 1
+            )
 
         target_tab = "video" if key == "video" else ("music" if key in ("music", "online") else None)
         media_info = getattr(self.engine, "current_media_info", {}) or {}
@@ -3679,7 +3772,7 @@ class KraiMainWindow(QMainWindow):
             self._restore_tab_playback_state(target_tab)
 
         if key == "video":
-            self._schedule_video_output_rebind()
+            self._schedule_video_page_layout_sync()
 
     def refresh_all_views(self):
         search = self.search_input.text()
@@ -5195,8 +5288,9 @@ class KraiMainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
         self._video_fullscreen_saved = None
-        # Restore VLC's normal-sized target after the fullscreen layout settles.
-        self._schedule_video_output_rebind()
+        # Restore the windowed layout and force a fresh bind after Qt completes
+        # the post-fullscreen geometry transition.
+        self._schedule_video_page_layout_sync()
 
     def toggle_visualizer_fullscreen(self):
         if getattr(self, "_visualizer_fullscreen", False):

@@ -1085,3 +1085,153 @@ def test_main_window_state_change_restores_fullscreen_controls_20_times():
     controller.deleteLater()
     owner.deleteLater()
     app.processEvents()
+
+
+def test_video_page_first_show_syncs_both_action_rows_and_rebinds_current_hwnd():
+    from PySide6.QtWidgets import QBoxLayout, QFrame, QHBoxLayout, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
+    from krai_player.ui.main_window import VideoSurface
+
+    app = _ensure_qt_application()
+    host = QMainWindow()
+    host.resize(1080, 680)
+    root = QWidget()
+    root_layout = QVBoxLayout(root)
+    root_layout.setContentsMargins(0, 0, 0, 0)
+    main_content = QWidget()
+    main_layout = QVBoxLayout(main_content)
+    main_layout.setContentsMargins(0, 0, 0, 0)
+    right_layout = QVBoxLayout()
+    pages = QStackedWidget()
+    video_page = QWidget()
+    video_layout = QVBoxLayout(video_page)
+    surface = VideoSurface(lambda: None, parent=video_page)
+    video_layout.addWidget(surface, 1)
+
+    library = QFrame()
+    library.setFixedWidth(340)
+    library_actions = QHBoxLayout(library)
+    library_actions.addWidget(QWidget())
+    queue = QFrame()
+    queue.setFixedWidth(340)
+    queue_actions = QHBoxLayout(queue)
+    queue_actions.addWidget(QWidget())
+    video_layout.addWidget(library)
+    video_layout.addWidget(queue)
+
+    music_page = QWidget()
+    pages.addWidget(video_page)
+    pages.addWidget(music_page)
+    right_layout.addWidget(pages)
+    main_layout.addLayout(right_layout)
+    root_layout.addWidget(main_content)
+    host.setCentralWidget(root)
+
+    bind_calls = []
+    owner = KraiMainWindow.__new__(KraiMainWindow)
+    QMainWindow.__init__(owner)
+    owner.setCentralWidget(root)
+    owner.main_content = main_content
+    owner._right_col_layout = right_layout
+    owner.pages = pages
+    owner._video_page = video_page
+    owner._video_page_layout = video_layout
+    owner.video_surface = surface
+    owner._video_library_panel = library
+    owner._video_library_actions_layout = library_actions
+    owner._video_queue_panel = queue
+    owner._video_queue_actions_layout = queue_actions
+    owner._current_page_key = "video"
+    owner._is_fullscreen = False
+    owner._shutdown_requested = False
+    owner._video_page_layout_sync_generation = 0
+    owner._video_output_rebind_generation = 0
+    owner._visualizer_fullscreen = False
+    owner.engine = SimpleNamespace(
+        current_media_info={"media_type": "video"},
+        current_path="C:/Videos/episode.mp4",
+        video_widget_id=0,
+        set_video_output=lambda hwnd, force=False: (
+            bind_calls.append((int(hwnd), bool(force))) or True
+        ),
+    )
+
+    host.show()
+    app.processEvents()
+    owner._sync_video_page_layout()
+    app.processEvents()
+
+    hwnd = int(surface.winId())
+    assert hwnd > 0
+    assert library_actions.direction() == QBoxLayout.TopToBottom
+    assert queue_actions.direction() == QBoxLayout.TopToBottom
+    assert bind_calls[-1] == (hwnd, True)
+    assert surface.parentWidget() is video_page
+
+    # A page round-trip must reapply the same native target even when Qt
+    # preserves its numeric HWND.
+    pages.setCurrentIndex(1)
+    owner._current_page_key = "music"
+    owner._video_page_layout_sync_generation += 1
+    pages.setCurrentIndex(0)
+    owner._current_page_key = "video"
+    owner._schedule_video_page_layout_sync()
+    app.processEvents()
+    assert int(surface.winId()) == hwnd
+    assert bind_calls[-1] == (hwnd, True)
+
+    owner.hide()
+    owner.deleteLater()
+    host.deleteLater()
+    app.processEvents()
+
+
+def test_video_page_and_music_equalizer_have_disjoint_widget_ownership():
+    from PySide6.QtWidgets import QMainWindow, QStackedWidget
+    from krai_player.ui.main_window import NeonVisualizerWidget
+
+    app = _ensure_qt_application()
+
+    class Settings:
+        def get_setting(self, key, default=None):
+            return default
+
+        def set_setting(self, _key, _value):
+            pass
+
+    owner = KraiMainWindow.__new__(KraiMainWindow)
+    QMainWindow.__init__(owner)
+    owner.db = Settings()
+    owner._visualizer_fullscreen = False
+
+    video_page = owner._build_video_page()
+    music_page = owner._build_music_page()
+    stack = QStackedWidget(owner)
+    stack.addWidget(video_page)
+    stack.addWidget(music_page)
+    owner.setCentralWidget(stack)
+    owner._video_page = video_page
+    owner._music_page = music_page
+
+    assert video_page.objectName() == "VideoPage"
+    assert video_page.findChild(NeonVisualizerWidget) is None
+    assert owner.visualizer.parentWidget() is owner._visualizer_host
+    assert owner._visualizer_host.isAncestorOf(owner.visualizer)
+    assert music_page.isAncestorOf(owner._visualizer_host)
+    assert music_page.isAncestorOf(owner.music_list)
+
+    owner.resize(1180, 760)
+    owner.show()
+    stack.setCurrentIndex(0)
+    app.processEvents()
+    assert video_page.isVisible()
+    assert not music_page.isVisible()
+    assert video_page.findChild(NeonVisualizerWidget) is None
+
+    stack.setCurrentIndex(1)
+    app.processEvents()
+    assert music_page.isVisible()
+    assert owner.music_list.isVisible()
+
+    owner.hide()
+    owner.deleteLater()
+    app.processEvents()
