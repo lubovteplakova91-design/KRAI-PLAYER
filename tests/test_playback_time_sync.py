@@ -347,3 +347,44 @@ def test_restoring_from_mini_player_restores_secondary_controls_and_window():
     assert owner.shuffle_btn.visible is True
     assert owner.repeat_btn.visible is True
     assert owner.opacity_values == [0.86, 1.0]
+
+
+
+def test_windowed_video_clock_updates_from_libvlc_position_on_video_page():
+    window = _time_window(0, 90_000, media_type="audio")
+    # Simulate the Video page being visible while metadata is temporarily
+    # stale across a Music↔Video transition. The incoming position signal
+    # remains the sole source of truth for the visible windowed video clock.
+    window._current_page_key = "video"
+    window.engine.current_media_info = {}
+
+    KraiMainWindow.on_engine_position_changed(window, 15_000, 90_000)
+    assert window.video_cur_time_lbl.text == "00:15"
+    assert window.video_remaining_time_lbl.text == "−01:15"
+
+    KraiMainWindow.on_engine_position_changed(window, 32_000, 90_000)
+    assert window.video_cur_time_lbl.text == "00:32"
+    assert window.video_remaining_time_lbl.text == "−00:58"
+
+    KraiMainWindow.on_engine_position_changed(window, 44_000, 90_000)
+    assert window.video_cur_time_lbl.text == "00:44"
+    assert window.video_remaining_time_lbl.text == "−00:46"
+    # LibVLC metadata has not yet identified a video, so seeking remains disabled
+    # even though the Video page clock keeps following position signals.
+    assert window.video_seek_slider.enabled is False
+
+
+def test_windowed_video_clock_keeps_libvlc_duration_and_pause_position():
+    window = _time_window(0, 120_000, media_type="video")
+    window._current_page_key = "video"
+
+    KraiMainWindow.on_engine_position_changed(window, 61_000, 120_000)
+    assert window.video_cur_time_lbl.text == "01:01"
+    assert window.video_remaining_time_lbl.text == "−00:59"
+
+    # No independent elapsed-time timer is involved. A paused playback emits
+    # no newer LibVLC position signal; the displayed position remains stable.
+    assert window.video_cur_time_lbl.text == "01:01"
+    KraiMainWindow.on_engine_position_changed(window, 76_500, 120_000)
+    assert window.video_cur_time_lbl.text == "01:16"
+    assert window.video_remaining_time_lbl.text == "−00:43"
