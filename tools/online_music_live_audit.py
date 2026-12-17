@@ -1,4 +1,4 @@
-"""Opt-in live diagnostics for the four Online Music providers.
+"""Opt-in live diagnostics for all registered Online Music catalog providers.
 
 Performs real API searches and tiny HTTP Range probes (at most 2 audio bytes).
 It never downloads a track. Optional LibVLC checks use dummy audio output and
@@ -25,6 +25,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from krai_player.core import online_music
+from krai_player.core.online_credentials import OnlineCredentialStore
 from krai_player.core.online_music import JamendoProvider, create_online_providers
 
 
@@ -221,9 +222,13 @@ def main() -> int:
     args = parser.parse_args()
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    providers = create_online_providers()
+    try:
+        credentials = OnlineCredentialStore().load()
+    except Exception:
+        credentials = {}
+    providers = create_online_providers(credentials)
     jamendo_test_client_id_used = False
-    if not os.environ.get("KRAI_JAMENDO_CLIENT_ID"):
+    if not (credentials.get("jamendo_client_id") or os.environ.get("KRAI_JAMENDO_CLIENT_ID")):
         # Jamendo explicitly publishes this read-only client ID for API testing.
         # It is used only by this diagnostic script, never by the installed app.
         providers["Jamendo"] = JamendoProvider(client_id="709fa152")
@@ -238,7 +243,9 @@ def main() -> int:
             platform=sys.platform,
             python=sys.version.split()[0],
             configured_credentials={
-                "Jamendo": bool(os.environ.get("KRAI_JAMENDO_CLIENT_ID")),
+                "Jamendo": bool(credentials.get("jamendo_client_id") or os.environ.get("KRAI_JAMENDO_CLIENT_ID")),
+                "Last.fm": bool(credentials.get("lastfm_api_key") or os.environ.get("KRAI_LASTFM_API_KEY")),
+                "Audius": bool(credentials.get("audius_api_key") or os.environ.get("KRAI_AUDIUS_API_KEY")),
                 "Jamendo_official_test_client_id_used": jamendo_test_client_id_used,
                 "SoundCloud": bool(
                     os.environ.get("KRAI_SOUNDCLOUD_CLIENT_ID")
@@ -248,7 +255,14 @@ def main() -> int:
                     os.environ.get("KRAI_SOUNDCLOUD_AGGREGATION_APPROVED", "").strip().lower()
                     in {"1", "true", "yes"}
                 ),
-                "Audius": bool(os.environ.get("KRAI_AUDIUS_API_KEY")),
+                "SoundCloud_credentials": bool(
+                    credentials.get("soundcloud_client_id")
+                    and credentials.get("soundcloud_client_secret")
+                    or (
+                        os.environ.get("KRAI_SOUNDCLOUD_CLIENT_ID")
+                        and os.environ.get("KRAI_SOUNDCLOUD_CLIENT_SECRET")
+                    )
+                ),
             },
             queries=list(QUERIES),
         )
@@ -270,7 +284,7 @@ def main() -> int:
                     continue
                 started = time.monotonic()
                 try:
-                    tracks = provider.search(query, limit=5)
+                    tracks = provider.search(query, limit=50)
                     emit(
                         stream,
                         type="search",
@@ -279,7 +293,18 @@ def main() -> int:
                         result_count=len(tracks),
                         elapsed_ms=round((time.monotonic() - started) * 1000),
                     )
+                    stream_probe_done = False
                     for track in tracks:
+                        stream_url = str(track.stream_url or "")
+                        stream_probe = (
+                            probe_stream(stream_url)
+                            if stream_url.startswith("https://") and not stream_probe_done
+                            else {"status": "not_probed"}
+                            if stream_url.startswith("https://")
+                            else {"status": "metadata_only"}
+                        )
+                        if stream_url.startswith("https://"):
+                            stream_probe_done = True
                         record = {
                             "type": "track",
                             "provider": name,
@@ -287,15 +312,24 @@ def main() -> int:
                             "track_id": track.track_id,
                             "title": track.title,
                             "artist": track.artist,
+                            "album": track.album,
                             "duration_ms": track.duration_ms,
                             "artwork_available": bool(track.artwork_url),
                             "source_url": track.source_url,
                             "license_url": track.license_url,
-                            "stream_host": urlsplit(track.stream_url).hostname or "",
-                            "stream_probe": probe_stream(track.stream_url),
+                            "playback_status": (
+                                "stream_url_resolved" if stream_url.startswith("https://")
+                                else "metadata_only"
+                            ),
+                            "stream_host": urlsplit(stream_url).hostname or "",
+                            "stream_probe": stream_probe,
                         }
-                        if name not in tested_libvlc and args.vlc_dir:
-                            record["libvlc"] = probe_libvlc(track.stream_url, args.vlc_dir)
+                        if (
+                            stream_url.startswith("https://")
+                            and name not in tested_libvlc
+                            and args.vlc_dir
+                        ):
+                            record["libvlc"] = probe_libvlc(stream_url, args.vlc_dir)
                             tested_libvlc.add(name)
                         emit(stream, **record)
                 except Exception as exc:
