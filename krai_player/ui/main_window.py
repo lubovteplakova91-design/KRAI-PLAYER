@@ -1333,6 +1333,7 @@ class KraiMainWindow(QMainWindow):
         for key, text in [
             ("video", "🎬   Видео"),
             ("music", "🎵   Музыка"),
+            ("playlists", "📚   Плейлисты"),
             ("online", "🌐   Онлайн-музыка"),
             ("settings", "⚙   Настройки"),
         ]:
@@ -1405,6 +1406,8 @@ class KraiMainWindow(QMainWindow):
         self.pages.addWidget(self._build_music_page())
         self.pages.addWidget(self._build_settings_page())
         self.pages.addWidget(self._build_online_page())
+        # Keep the existing page indices stable for Video, Music, Settings and Online.
+        self.pages.addWidget(self._build_playlists_page())
         right_col.addWidget(self.pages, 1)
 
         body.addLayout(right_col, 1)
@@ -3332,10 +3335,14 @@ class KraiMainWindow(QMainWindow):
         return generation
 
     def switch_page(self, key: str, restore_playback: bool = True):
-        mapping = {"video": 0, "music": 1, "settings": 2, "online": 3}
+        mapping = {
+            "video": 0, "music": 1, "settings": 2, "online": 3,
+            "playlists": 4,
+        }
         titles = {
             "video": "Видео", "music": "Музыка",
             "settings": "Настройки", "online": "Онлайн-музыка",
+            "playlists": "Плейлисты",
         }
         if key not in mapping:
             key = "video"
@@ -3358,9 +3365,11 @@ class KraiMainWindow(QMainWindow):
         self._current_page_key = key
         if key == "music" and self._music_view_dirty:
             self._populate_music_list()
+        if key == "playlists":
+            self._populate_playlists_list()
         self.transport_bar.setVisible(key != "video")
-        self.search_input.setVisible(key != "online")
-        self.sort_combo.setVisible(key != "online")
+        self.search_input.setVisible(key not in ("online", "playlists"))
+        self.sort_combo.setVisible(key not in ("online", "playlists"))
         self.page_header_lbl.setText(titles[key])
         for k, btn in self.nav_buttons.items():
             btn.setProperty("active", "true" if k == key else "false")
@@ -3383,12 +3392,44 @@ class KraiMainWindow(QMainWindow):
         if self._current_page_key == "music":
             self._populate_music_list()
 
-        # Playlist UI was removed from the main navigation. Do not refresh
-        # widgets that are no longer constructed during window initialization.
+        self._populate_playlists_list()
 
         self.folders_list.clear()
         for f in self.db.get_watched_folders():
             self.folders_list.addItem(f)
+
+    def _populate_playlists_list(self):
+        """Refresh saved playlists while preserving the current selection."""
+        selected = self.playlists_list.currentItem()
+        selected_data = selected.data(Qt.UserRole) if selected is not None else None
+        selected_id = selected_data.get("id") if isinstance(selected_data, dict) else None
+
+        previous_block_state = self.playlists_list.blockSignals(True)
+        selected_item = None
+        try:
+            self.playlists_list.clear()
+            for playlist in self.db.get_playlists():
+                row = QListWidgetItem(str(playlist.get("name") or "Без названия"))
+                row.setData(Qt.UserRole, playlist)
+                self.playlists_list.addItem(row)
+                if selected_id is not None and playlist.get("id") == selected_id:
+                    selected_item = row
+
+            # Newly created lists appear first in database order. When there was
+            # no previous selection, select the first item so the detail pane is
+            # immediately useful rather than blank.
+            if selected_item is None and self.playlists_list.count():
+                selected_item = self.playlists_list.item(0)
+            if selected_item is not None:
+                self.playlists_list.setCurrentItem(selected_item)
+        finally:
+            self.playlists_list.blockSignals(previous_block_state)
+
+        if selected_item is not None:
+            self.on_playlist_selected(selected_item)
+        else:
+            self.playlist_tracks_list.clear()
+            self.pl_title_lbl.setText("Выберите плейлист")
 
     def _populate_music_list(self):
         """Build the music rows only when the Music page is actually needed."""
@@ -5404,6 +5445,8 @@ class KraiMainWindow(QMainWindow):
 
     def on_playlist_selected(self, current: QListWidgetItem | None):
         if not current:
+            self.pl_title_lbl.setText("Выберите плейлист")
+            self.playlist_tracks_list.clear()
             return
         pl = current.data(Qt.UserRole)
         self.pl_title_lbl.setText(f"Плейлист: {pl['name']}")
