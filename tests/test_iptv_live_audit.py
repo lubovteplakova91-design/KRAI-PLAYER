@@ -125,8 +125,8 @@ def test_live_audit_pause_resume_gate_accepts_any_verified_stream():
     assert not _pause_resume_confirmed(records[:1])
 
 
-def test_live_audit_rejects_non_png_and_accepts_png_with_dimensions(tmp_path):
-    import struct
+def test_live_audit_rejects_non_png_and_accepts_decodable_frame(tmp_path):
+    from PySide6.QtGui import QImage
     from tools.iptv_live_audit import _valid_png_snapshot
 
     invalid = tmp_path / "not-an-image.png"
@@ -134,20 +134,11 @@ def test_live_audit_rejects_non_png_and_accepts_png_with_dimensions(tmp_path):
     assert not _valid_png_snapshot(str(invalid))
 
     valid = tmp_path / "snapshot.png"
-    header = (
-        b"\x89PNG\r\n\x1a\n"
-        + struct.pack(">I", 13)
-        + b"IHDR"
-        + struct.pack(">II", 1920, 1080)
-    )
-    valid.write_bytes(header)
+    image = QImage(2, 2, QImage.Format.Format_RGB32)
+    image.fill(0xFF34A0D8)
+    assert image.save(str(valid), "PNG")
     assert _valid_png_snapshot(str(valid))
 
-    zero_size = tmp_path / "zero.png"
-    zero_size.write_bytes(
-        b"\x89PNG\r\n\x1a\n"
-        + struct.pack(">I", 13)
-        + b"IHDR"
-        + struct.pack(">II", 0, 1080)
-    )
-    assert not _valid_png_snapshot(str(zero_size))
+    truncated = tmp_path / "truncated.png"
+    truncated.write_bytes(valid.read_bytes()[:24])
+    assert not _valid_png_snapshot(str(truncated))
