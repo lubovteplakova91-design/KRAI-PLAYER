@@ -20,12 +20,12 @@ except Exception:
 
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter
+from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter, QPalette, QPen, QBrush
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
     QScrollArea, QGridLayout, QListWidget, QListWidgetItem, QInputDialog,
-    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit, QStyledItemDelegate, QTabWidget
+    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit, QStyledItemDelegate, QTabWidget, QStyle, QStyleOptionViewItem
 )
 from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
@@ -209,7 +209,7 @@ class WindowsMasterVolume:
 
 
 def _decode_native_media_command(message_code, wparam, lparam):
-    """Map Windows media-key MSG fields to player commands; leave volume to Windows."""
+    """Map Windows media and hardware-volume messages to KRAI commands."""
     message_code = int(message_code)
     wparam = int(wparam)
     lparam = int(lparam)
@@ -217,26 +217,29 @@ def _decode_native_media_command(message_code, wparam, lparam):
     if message_code == 0x0319:  # WM_APPCOMMAND
         command = (lparam >> 16) & 0x07FF  # GET_APPCOMMAND_LPARAM / APPCOMMAND_MASK
         return {
-            11: "next",       # APPCOMMAND_MEDIA_NEXTTRACK
-            12: "previous",   # APPCOMMAND_MEDIA_PREVIOUSTRACK
-            13: "stop",       # APPCOMMAND_MEDIA_STOP
-            14: "toggle",     # APPCOMMAND_MEDIA_PLAY_PAUSE
+            8: "mute",                 # APPCOMMAND_VOLUME_MUTE
+            9: -KEYBOARD_VOLUME_STEP,  # APPCOMMAND_VOLUME_DOWN
+            10: KEYBOARD_VOLUME_STEP,  # APPCOMMAND_VOLUME_UP
+            11: "next",                # APPCOMMAND_MEDIA_NEXTTRACK
+            12: "previous",            # APPCOMMAND_MEDIA_PREVIOUSTRACK
+            13: "stop",                # APPCOMMAND_MEDIA_STOP
+            14: "toggle",              # APPCOMMAND_MEDIA_PLAY_PAUSE
         }.get(command)
 
-    if message_code == 0x0100:  # WM_KEYDOWN
-        # Bit 30 indicates that the key was already down; ignore repeats so
-        # holding a media key cannot skip an arbitrary number of tracks.
+    if message_code in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
+        # Bit 30 indicates that the key was already down; ignore repeats.
         if lparam & (1 << 30):
             return None
         return {
-            0xB0: "next",       # VK_MEDIA_NEXT_TRACK
-            0xB1: "previous",   # VK_MEDIA_PREV_TRACK
-            0xB2: "stop",       # VK_MEDIA_STOP
-            0xB3: "toggle",     # VK_MEDIA_PLAY_PAUSE
+            0xAD: "mute",                 # VK_VOLUME_MUTE
+            0xAE: -KEYBOARD_VOLUME_STEP,  # VK_VOLUME_DOWN
+            0xAF: KEYBOARD_VOLUME_STEP,   # VK_VOLUME_UP
+            0xB0: "next",                 # VK_MEDIA_NEXT_TRACK
+            0xB1: "previous",             # VK_MEDIA_PREV_TRACK
+            0xB2: "stop",                 # VK_MEDIA_STOP
+            0xB3: "toggle",               # VK_MEDIA_PLAY_PAUSE
         }.get(wparam)
 
-    # Windows owns its volume/mute commands. WindowsMasterVolume polls the
-    # actual endpoint and mirrors it into the KRAI controls and LibVLC.
     return None
 
 
@@ -290,6 +293,16 @@ def _iptv_playback_duration_confirmed(duration_seconds, required_seconds=5.0) ->
     except (TypeError, ValueError):
         return False
     return duration >= required
+
+
+def _normalize_volume_percent(value) -> int:
+    """Clamp volume to 0–100 and snap every input method to an even 2% step."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        numeric = float(DEFAULT_VOLUME)
+    numeric = max(0.0, min(100.0, numeric))
+    return max(0, min(100, int(((numeric + 1.0) // 2.0) * 2)))
 
 
 def _normalize_opacity_percent(value) -> int:
@@ -500,22 +513,41 @@ class MusicPlaylistWidget(QListWidget):
 
 
 class PlayingTrackIndicatorDelegate(QStyledItemDelegate):
-    """Paint the playing-track marker independently from selection and hover."""
+    """Paint the complete playing row, independently from manual selection."""
 
     PLAYING_ROLE = Qt.UserRole + 1
+    PLAYING_BACKGROUND = QColor("#344B5C")
+    PLAYING_BORDER = QColor("#7898AD")
 
     def paint(self, painter, option, index):
-        super().paint(painter, option, index)
         if not bool(index.data(self.PLAYING_ROLE)):
+            super().paint(painter, option, index)
             return
-        painter.save()
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#FFFFFF"))
-        marker_height = max(12, option.rect.height() - 16)
-        marker_y = option.rect.y() + (option.rect.height() - marker_height) // 2
-        painter.drawRoundedRect(
-            option.rect.x() + 3, marker_y, 3, marker_height, 1.5, 1.5
+
+        # Keep the native Qt item background brush (set on the QListWidgetItem)
+        # but suppress the independent selection/hover state for the playing row.
+        # This makes the complete row use PLAYING_BACKGROUND while preserving
+        # standard icon, text, elision and high-DPI rendering.
+        content_option = QStyleOptionViewItem(option)
+        content_option.state &= ~(
+            QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver
         )
+        content_option.palette.setColor(QPalette.ColorRole.Base, self.PLAYING_BACKGROUND)
+        content_option.palette.setColor(QPalette.ColorRole.AlternateBase, self.PLAYING_BACKGROUND)
+        content_option.palette.setColor(QPalette.ColorRole.Text, QColor("#FFFFFF"))
+        content_option.palette.setColor(
+            QPalette.ColorRole.HighlightedText, QColor("#FFFFFF")
+        )
+        content_option.backgroundBrush = QBrush(self.PLAYING_BACKGROUND)
+        super().paint(painter, content_option, index)
+
+        # A subtle outline distinguishes the playback state from a plain
+        # manual selection without replacing the full-row fill with a stripe.
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(self.PLAYING_BORDER, 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(option.rect.adjusted(1, 1, -1, -1), 8, 8)
         painter.restore()
 
 
@@ -665,7 +697,7 @@ class VideoSurface(QWidget):
         notches = _wheel_notches(self._wheel_delta_accum)
         if notches:
             self._wheel_delta_accum -= notches * 120
-            self._volume_callback(notches * 5)
+            self._volume_callback(notches * KEYBOARD_VOLUME_STEP)
         return True
 
     def nativeEvent(self, eventType, message):
@@ -754,8 +786,8 @@ def _style_chrome_volume_slider(slider: QSlider):
     """Metallic capsule groove and silver circular thumb for the volume control."""
     slider.setObjectName("ChromeVolumeSlider")
     slider.setRange(0, 100)
-    slider.setSingleStep(1)
-    slider.setPageStep(5)
+    slider.setSingleStep(2)
+    slider.setPageStep(2)
     slider.setTracking(True)
     slider.setInvertedAppearance(False)
     slider.setInvertedControls(False)
@@ -1020,7 +1052,7 @@ class FullscreenWindow(QWidget):
         notches = _wheel_notches(self._wheel_delta_accum)
         if notches and self._volume_callback:
             self._wheel_delta_accum -= notches * 120
-            self._volume_callback(notches * 5)
+            self._volume_callback(notches * KEYBOARD_VOLUME_STEP)
 
     def set_controls_overlay(self, overlay):
         self._controls_overlay = overlay
@@ -1285,6 +1317,21 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
         # Track the physical Space press until WM_KEYUP. This is more reliable
         # than relying only on the Windows auto-repeat bit in lParam.
         self._space_key_down = False
+        self._last_volume_dispatch = None
+
+    def _consume_volume_command(self, command, message):
+        """Apply one physical volume press even if Windows reports both message forms."""
+        timestamp = getattr(message, "time", None)
+        if timestamp is not None:
+            current_time = int(timestamp) & 0xFFFFFFFF
+            previous = self._last_volume_dispatch
+            if previous is not None:
+                previous_time, previous_command = previous
+                elapsed = (current_time - previous_time) & 0xFFFFFFFF
+                if previous_command == command and elapsed <= 40:
+                    return
+            self._last_volume_dispatch = (current_time, command)
+        self._owner.handle_media_key(command)
 
     def nativeEventFilter(self, eventType, message):
         if sys.platform != "win32":
@@ -1295,6 +1342,29 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
 
         message_id = int(msg.message)
         video_window = getattr(self._owner, "_fullscreen_window", None)
+
+        # Handle volume hardware keys at the application native-filter level,
+        # before LibVLC's child HWND or Windows' default app-command routing can
+        # change the system endpoint as well. This keeps KRAI volume independent
+        # and guarantees a single two-percent LibVLC adjustment.
+        volume_command = None
+        if message_id == 0x0319:  # WM_APPCOMMAND
+            volume_command = _decode_native_media_command(
+                message_id, msg.wParam, msg.lParam
+            )
+            if volume_command in ("mute", KEYBOARD_VOLUME_STEP, -KEYBOARD_VOLUME_STEP):
+                self._consume_volume_command(volume_command, msg)
+                return True, 0
+        elif message_id in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
+            # Consume both first presses and key-repeat messages for the three
+            # dedicated volume VKs so Windows never applies a parallel system gain.
+            if int(msg.wParam) in (0xAD, 0xAE, 0xAF):
+                volume_command = _decode_native_media_command(
+                    message_id, msg.wParam, msg.lParam
+                )
+                if volume_command is not None and not (int(msg.lParam) & (1 << 30)):
+                    self._consume_volume_command(volume_command, msg)
+                return True, 0
 
         # VLC can own the native HWND and consume mouse messages before the
         # QWidget handler. Catch the double-click globally while the Video page
@@ -5089,6 +5159,8 @@ class KraiMainWindow(QMainWindow):
 
         self.vol_slider = StableVolumeSlider(Qt.Horizontal)
         self.vol_slider.setRange(0, 100)
+        self.vol_slider.setSingleStep(2)
+        self.vol_slider.setPageStep(2)
         self.vol_slider.setMinimumWidth(64)
         self.vol_slider.setMaximumWidth(110)
         self.vol_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -5433,6 +5505,8 @@ class KraiMainWindow(QMainWindow):
 
         self.visualizer_fullscreen_vol_slider = StableVolumeSlider(Qt.Horizontal)
         self.visualizer_fullscreen_vol_slider.setRange(0, 100)
+        self.visualizer_fullscreen_vol_slider.setSingleStep(2)
+        self.visualizer_fullscreen_vol_slider.setPageStep(2)
         self.visualizer_fullscreen_vol_slider.setFixedWidth(150)
         _style_chrome_volume_slider(self.visualizer_fullscreen_vol_slider)
         self.visualizer_fullscreen_vol_slider.valueChanged.connect(self.on_volume_changed)
@@ -5591,6 +5665,8 @@ class KraiMainWindow(QMainWindow):
 
         self.fullscreen_vol_slider = StableVolumeSlider(Qt.Horizontal)
         self.fullscreen_vol_slider.setRange(0, 100)
+        self.fullscreen_vol_slider.setSingleStep(2)
+        self.fullscreen_vol_slider.setPageStep(2)
         self.fullscreen_vol_slider.setFixedWidth(126)
         _style_chrome_volume_slider(self.fullscreen_vol_slider)
         self.fullscreen_vol_slider.valueChanged.connect(self.on_volume_changed)
@@ -5837,19 +5913,13 @@ class KraiMainWindow(QMainWindow):
         self.setStyleSheet(scaled_qss)
 
     def _init_windows_volume_sync(self):
-        """Mirror the Windows master volume so keyboard volume keys stay in sync."""
+        """Keep KRAI gain local to LibVLC; never add a second Windows gain stage."""
         self._windows_volume = None
-        self._volume_sync_timer = QTimer(self)
-        self._volume_sync_timer.setInterval(180)
-        self._volume_sync_timer.timeout.connect(self._poll_windows_volume)
-        try:
-            self._windows_volume = WindowsMasterVolume()
-            self._volume_sync_timer.start()
-        except Exception:
-            self._windows_volume = None
+        self._last_windows_volume = None
 
     def _set_volume_widgets(self, value):
-        value = max(0, min(100, int(value)))
+        value = _normalize_volume_percent(value)
+        self._volume_percent = value
         for slider_name in (
             "vol_slider", "fullscreen_vol_slider",
             "visualizer_fullscreen_vol_slider",
@@ -5857,8 +5927,10 @@ class KraiMainWindow(QMainWindow):
             slider = getattr(self, slider_name, None)
             if slider is not None and slider.value() != value:
                 slider.blockSignals(True)
-                slider.setValue(value)
-                slider.blockSignals(False)
+                try:
+                    slider.setValue(value)
+                finally:
+                    slider.blockSignals(False)
         for label_name in (
             "vol_lbl", "fullscreen_vol_lbl",
             "visualizer_fullscreen_vol_lbl",
@@ -5867,51 +5939,37 @@ class KraiMainWindow(QMainWindow):
             if label is not None:
                 label.setText(f"{value}%")
 
-    def _fallback_to_software_volume(self):
-        """Disable a failed Windows endpoint and restore the persisted safe level."""
-        self._windows_volume = None
-        if getattr(self, "_volume_sync_timer", None) is not None:
-            self._volume_sync_timer.stop()
-        try:
-            value = int(self.db.get_setting("volume", str(DEFAULT_VOLUME)))
-        except (TypeError, ValueError):
-            value = DEFAULT_VOLUME
-        value = max(0, min(100, value))
-        self._set_volume_widgets(value)
+    def _apply_volume_percent(self, value, *, show_osd=False):
+        """Apply one normalized value to LibVLC, every slider/label and settings."""
+        value = _normalize_volume_percent(value)
         self.engine.set_volume(value)
+        if value > 0 and self.engine.is_muted():
+            self.engine.set_mute(False)
+            self._sync_mute_buttons(False)
+        self._set_volume_widgets(value)
+        self.db.set_setting("volume", str(value))
+        if show_osd:
+            self._show_fullscreen_volume_osd()
+        return value
+
+    def _fallback_to_software_volume(self):
+        """Restore the saved LibVLC gain without involving Windows endpoint volume."""
+        self._windows_volume = None
+        try:
+            value = self.db.get_setting("volume", str(DEFAULT_VOLUME))
+        except Exception:
+            value = DEFAULT_VOLUME
+        value = _normalize_volume_percent(value)
+        self.engine.set_volume(value)
+        self._set_volume_widgets(value)
         self.db.set_setting("volume", str(value))
         self._last_windows_volume = None
         return value
 
     def _poll_windows_volume(self):
-        if self._windows_volume is None:
-            return
-        try:
-            self._windows_volume.refresh_endpoint()
-            value = self._windows_volume.get_percent()
-            muted = self._windows_volume.get_muted()
-        except Exception:
-            # Do not silently leave the UI pretending that system volume sync
-            # is healthy. Fall back to the last persisted KRAI volume instead
-            # of forcing LibVLC to 100%.
-            self._fallback_to_software_volume()
-            return
-        if self.vol_slider.value() != value:
-            self._set_volume_widgets(value)
-            self.engine.set_volume(100)
-            self.db.set_setting("volume", str(value))
-        # Windows hardware mute keys and Quick Settings are authoritative in
-        # endpoint mode. Mirror external mute changes into LibVLC/UI without
-        # changing the master level or applying a second attenuation stage.
-        if self.engine.is_muted() != muted:
-            self.engine.set_mute(muted)
-            self._sync_mute_buttons(muted)
-        previous = getattr(self, "_last_windows_volume", None)
-        if previous is not None and value != previous:
-            self._last_windows_volume = value
-            self._show_fullscreen_volume_osd()
-        elif previous is None:
-            self._last_windows_volume = value
+        # App volume and Windows master volume are intentionally independent.
+        # WM_APPCOMMAND hardware keys are intercepted and routed to LibVLC.
+        return None
 
     def _restore_saved_settings(self):
         saved_scale = self.db.get_setting("ui_scale", "1.00")
@@ -5919,28 +5977,14 @@ class KraiMainWindow(QMainWindow):
         if scale_index >= 0:
             self.scale_combo.setCurrentIndex(scale_index)
         self.apply_ui_scale()
-        if self._windows_volume is not None:
-            try:
-                vol = self._windows_volume.get_percent()
-            except Exception:
-                vol = self._fallback_to_software_volume()
-            else:
-                self._set_volume_widgets(vol)
-                self.engine.set_volume(100)
-                try:
-                    self.engine.set_mute(self._windows_volume.get_muted())
-                except Exception:
-                    self._fallback_to_software_volume()
-                self._last_windows_volume = vol
-        else:
-            try:
-                stored_volume = int(self.db.get_setting("volume", str(DEFAULT_VOLUME)))
-            except (TypeError, ValueError):
-                stored_volume = DEFAULT_VOLUME
-            vol = max(0, min(100, stored_volume))
-            self._set_volume_widgets(vol)
-            self.engine.set_volume(vol)
-            self.db.set_setting("volume", str(vol))
+        try:
+            stored_volume = self.db.get_setting("volume", str(DEFAULT_VOLUME))
+        except Exception:
+            stored_volume = DEFAULT_VOLUME
+        vol = _normalize_volume_percent(stored_volume)
+        self._set_volume_widgets(vol)
+        self.engine.set_volume(vol)
+        self.db.set_setting("volume", str(vol))
         self._sync_mute_buttons(self.engine.is_muted())
         bands = json.loads(self.db.get_setting("eq_bands", "[0,0,0,0,0,0,0,0,0,0]"))
         preamp = max(-20.0, min(20.0, float(self.db.get_setting("eq_preamp", "0.0"))))
@@ -6284,6 +6328,13 @@ class KraiMainWindow(QMainWindow):
                 QTimer.singleShot(0, self._bind_iptv_output_to_video_page)
             else:
                 self._schedule_video_page_layout_sync()
+            restored_info = getattr(self.engine, "current_media_info", {}) or {}
+            if restored_info.get("media_type") == "video":
+                # Refresh the windowed clock from LibVLC immediately on return.
+                self.on_engine_position_changed(
+                    self.engine.get_position_ms(),
+                    self.engine.get_duration_ms(),
+                )
         elif key == "iptv":
             QTimer.singleShot(0, self._bind_iptv_video_output)
 
@@ -6460,10 +6511,13 @@ class KraiMainWindow(QMainWindow):
             if active:
                 active_row = row
 
-            # This background belongs only to the actual playing file.
-            # Mouse selection and hover are painted separately by QListWidget.
+            # The delegate removes the selected/hover state for this row and
+            # renders this background across the full item rectangle.
             row.setData(PlayingTrackIndicatorDelegate.PLAYING_ROLE, active)
-            row.setBackground(QColor("#344B5C") if active else QColor(0, 0, 0, 0))
+            row.setBackground(
+                PlayingTrackIndicatorDelegate.PLAYING_BACKGROUND
+                if active else QColor(0, 0, 0, 0)
+            )
             row.setForeground(QColor("#FFFFFF") if active else QColor("#D7DEE8"))
             font = row.font()
             font.setBold(active)
@@ -7126,6 +7180,10 @@ class KraiMainWindow(QMainWindow):
 
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         is_video = media_info.get("media_type") == "video"
+        is_video_page = is_video or (
+            getattr(self, "_current_page_key", "") == "video"
+            and not media_info.get("media_type")
+        )
         if not self._is_seeking and dur_ms > 0:
             value = max(0, min(1000, int((cur_ms / dur_ms) * 1000)))
             self.seek_slider.setValue(value)
@@ -7138,7 +7196,10 @@ class KraiMainWindow(QMainWindow):
         video_seek = getattr(self, "video_seek_slider", None)
         if video_seek is not None:
             video_seek.setEnabled(is_video and dur_ms > 0)
-        if is_video:
+        if is_video_page:
+            # The windowed Video-page clock is updated from this LibVLC
+            # position signal even while page/media metadata is transient.
+            # Seek remains disabled unless LibVLC identifies a video stream.
             self._update_video_seek_labels(cur_ms, dur_ms)
 
         self.cur_time_lbl.setText(
@@ -7548,80 +7609,49 @@ class KraiMainWindow(QMainWindow):
         if command == "mute":
             self.toggle_mute()
             self._show_fullscreen_volume_osd()
-            return self.vol_slider.value()
-        value = max(0, min(100, self.vol_slider.value() + int(command)))
-        if value > 0:
-            should_unmute = self.engine.is_muted()
-            if self._windows_volume is not None:
-                try:
-                    self._windows_volume.refresh_endpoint()
-                    should_unmute = should_unmute or self._windows_volume.get_muted()
-                except Exception:
-                    self._fallback_to_software_volume()
-            if should_unmute:
-                if self._windows_volume is not None:
-                    try:
-                        self._windows_volume.set_muted(False)
-                    except Exception:
-                        self._fallback_to_software_volume()
-                self.engine.set_mute(False)
-                self._sync_mute_buttons(False)
-        self.vol_slider.setValue(value)
-        self._show_fullscreen_volume_osd()
-        return self.vol_slider.value()
+            slider = getattr(self, "vol_slider", None)
+            return slider.value() if slider is not None else getattr(self, "_volume_percent", DEFAULT_VOLUME)
+        slider = getattr(self, "vol_slider", None)
+        current_value = (
+            slider.value()
+            if slider is not None
+            else getattr(self, "_volume_percent", DEFAULT_VOLUME)
+        )
+        return self._apply_volume_percent(
+            int(current_value) + int(command),
+            show_osd=True,
+        )
 
     def _show_fullscreen_volume_osd(self):
         window = getattr(self, "_fullscreen_window", None)
         if not window and getattr(self, "_visualizer_fullscreen", False):
             window = getattr(self, "_visualizer_fullscreen_window", None)
         if window:
+            slider = getattr(self, "vol_slider", None)
+            value = (
+                slider.value() if slider is not None
+                else getattr(self, "_volume_percent", DEFAULT_VOLUME)
+            )
             window.show_volume_indicator(
-                self.vol_slider.value(),
+                value,
                 muted=self.engine.is_muted(),
             )
 
     def on_volume_changed(self, val: int):
-        val = max(0, min(100, int(val)))
-        if self._windows_volume is not None:
-            try:
-                self._windows_volume.refresh_endpoint()
-                self._windows_volume.set_percent(val)
-                if val > 0 and self._windows_volume.get_muted():
-                    self._windows_volume.set_muted(False)
-                    self.engine.set_mute(False)
-                    self._sync_mute_buttons(False)
-                self.engine.set_volume(100)
-                actual = self._windows_volume.get_percent()
-                self._set_volume_widgets(actual)
-                self._last_windows_volume = actual
-                self.db.set_setting("volume", str(actual))
-            except Exception:
-                self._windows_volume = None
-                if self._volume_sync_timer.isActive():
-                    self._volume_sync_timer.stop()
-                self.engine.set_volume(val)
-                self._set_volume_widgets(val)
-                self.db.set_setting("volume", str(val))
-        else:
-            self.engine.set_volume(val)
-            self._set_volume_widgets(val)
-            self.db.set_setting("volume", str(val))
+        self._apply_volume_percent(
+            val,
+            show_osd=bool(
+                getattr(self, "_is_fullscreen", False)
+                or getattr(self, "_visualizer_fullscreen", False)
+            ),
+        )
 
     def toggle_mute(self):
-        if self._windows_volume is not None:
-            try:
-                self._windows_volume.refresh_endpoint()
-                muted = not self._windows_volume.get_muted()
-                self._windows_volume.set_muted(muted)
-                self.engine.set_mute(muted)
-                self._sync_mute_buttons(muted)
-                return
-            except Exception:
-                self._fallback_to_software_volume()
-
         muted = not self.engine.is_muted()
         self.engine.set_mute(muted)
         self._sync_mute_buttons(muted)
+        self._show_fullscreen_volume_osd()
+        return muted
 
     def toggle_shuffle(self):
         self.shuffle_enabled = not self.shuffle_enabled

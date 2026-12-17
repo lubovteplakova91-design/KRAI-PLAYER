@@ -697,6 +697,28 @@ def test_video_music_tab_round_trips_keep_libvlc_on_current_surface_hwnd(monkeyp
             video_layout.activate()
             assert surface.geometry() == video_page.rect()
 
+    # Explicitly stress 100 consecutive Music/Video page transitions in one
+    # uninterrupted sequence, not merely 100 transitions split across small
+    # scenario batches. Re-entering Video must expose and rebind the same HWND.
+    stress_transitions = 0
+    for cycle in range(50):
+        owner._current_page_key = "music"
+        stack.setCurrentIndex(1)
+        app.processEvents()
+        assert not surface.isVisible(), f"surface remained visible in Music at cycle {cycle + 1}"
+        stress_transitions += 1
+
+        owner._current_page_key = "video"
+        stack.setCurrentIndex(0)
+        app.processEvents()
+        assert surface.isVisible(), f"surface did not return in Video at cycle {cycle + 1}"
+        current_hwnd = int(surface.winId())
+        assert current_hwnd == original_hwnd
+        assert bound_handles[-1] == current_hwnd
+        assert force_rebinds[-1] is True
+        stress_transitions += 1
+
+    assert stress_transitions == 100
     assert len(bound_handles) >= 120
     host.hide()
     host.deleteLater()

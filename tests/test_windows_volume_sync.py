@@ -1,6 +1,10 @@
 from types import SimpleNamespace
 
-from krai_player.ui.main_window import KraiMainWindow, WindowsMasterVolume
+from krai_player.ui.main_window import (
+    FullscreenInputEventFilter,
+    WindowsMasterVolume,
+    _decode_native_media_command,
+)
 
 
 class FakeEndpoint:
@@ -21,7 +25,7 @@ class FakeEndpoint:
         self.muted = bool(muted)
 
 
-def test_windows_master_volume_reads_and_writes_endpoint_mute():
+def test_windows_master_volume_adapter_still_reads_and_writes_endpoint():
     endpoint = FakeEndpoint(volume=0.42, muted=False)
     adapter = WindowsMasterVolume.__new__(WindowsMasterVolume)
     adapter._endpoint = endpoint
@@ -34,7 +38,7 @@ def test_windows_master_volume_reads_and_writes_endpoint_mute():
     assert adapter.get_muted() is False
 
 
-def test_windows_master_volume_refreshes_when_default_device_changes(monkeypatch):
+def test_windows_master_volume_adapter_refreshes_default_device_reference(monkeypatch):
     first = SimpleNamespace(id="device-a", EndpointVolume=FakeEndpoint(0.3))
     second = SimpleNamespace(id="device-b", EndpointVolume=FakeEndpoint(0.7))
     adapter = WindowsMasterVolume.__new__(WindowsMasterVolume)
@@ -54,81 +58,133 @@ def test_windows_master_volume_refreshes_when_default_device_changes(monkeypatch
     assert adapter.get_percent() == 70
 
 
-def test_external_windows_mute_is_mirrored_without_changing_volume():
-    endpoint = FakeEndpoint(volume=0.63, muted=True)
-    volume = SimpleNamespace(
-        refresh_endpoint=lambda: None,
-        get_percent=lambda: round(endpoint.volume * 100),
-        get_muted=lambda: endpoint.muted,
-    )
-    engine_state = {"muted": False, "volume_calls": []}
-    engine = SimpleNamespace(
-        is_muted=lambda: engine_state["muted"],
-        set_mute=lambda value: engine_state.update(muted=bool(value)),
-        set_volume=lambda value: engine_state["volume_calls"].append(value),
-    )
+def test_wm_appcommand_volume_keys_decode_to_mute_and_two_percent_steps():
+    assert _decode_native_media_command(0x0319, 0, 8 << 16) == "mute"
+    assert _decode_native_media_command(0x0319, 0, 9 << 16) == -2
+    assert _decode_native_media_command(0x0319, 0, 10 << 16) == 2
+
+
+def test_vk_volume_keys_decode_to_mute_and_two_percent_steps():
+    assert _decode_native_media_command(0x0100, 0xAD, 0) == "mute"
+    assert _decode_native_media_command(0x0100, 0xAE, 0) == -2
+    assert _decode_native_media_command(0x0100, 0xAF, 0) == 2
+
+
+def test_volume_keydown_auto_repeat_is_ignored():
+    repeat_lparam = 1 << 30
+    assert _decode_native_media_command(0x0100, 0xAF, repeat_lparam) is None
+    assert _decode_native_media_command(0x0104, 0xAE, repeat_lparam) is None
+
+
+def test_global_native_filter_consumes_wm_appcommand_before_windows_endpoint(monkeypatch):
+    calls = []
     owner = SimpleNamespace(
-        _windows_volume=volume,
-        vol_slider=SimpleNamespace(value=lambda: 63),
-        engine=engine,
-        db=SimpleNamespace(set_setting=lambda *_args: None),
-        _last_windows_volume=63,
-        _set_volume_widgets=lambda _value: None,
-        _sync_mute_buttons=lambda _muted: None,
+        handle_media_key=lambda command: calls.append(command),
+        _fullscreen_window=None,
+    )
+    message = SimpleNamespace(
+        message=0x0319,
+        wParam=0,
+        lParam=10 << 16,
+        hwnd=0,
+    )
+    monkeypatch.setattr("krai_player.ui.main_window.sys.platform", "win32")
+    monkeypatch.setattr(
+        "krai_player.ui.main_window._read_native_message",
+        lambda _message: message,
     )
 
-    KraiMainWindow._poll_windows_volume(owner)
+    event_filter = FullscreenInputEventFilter(owner)
+    result = event_filter.nativeEventFilter("windows_generic_MSG", 123)
 
-    assert engine_state["muted"] is True
-    assert engine_state["volume_calls"] == []
-    assert endpoint.volume == 0.63
+    assert result == (True, 0)
+    assert calls == [2]
+    # Returning handled prevents the default Windows endpoint from receiving
+    # a second Volume Up action.
 
 
-def test_application_mute_toggles_windows_and_libvlc_together():
-    endpoint = FakeEndpoint(volume=0.8, muted=False)
-    volume = SimpleNamespace(
-        refresh_endpoint=lambda: None,
-        get_muted=lambda: endpoint.muted,
-        set_muted=lambda value: setattr(endpoint, "muted", bool(value)),
-    )
-    engine_state = {"muted": False}
-    engine = SimpleNamespace(
-        is_muted=lambda: engine_state["muted"],
-        set_mute=lambda value: engine_state.update(muted=bool(value)),
-    )
+def test_global_native_filter_handles_volume_mute_without_touching_system_gain(monkeypatch):
+    calls = []
     owner = SimpleNamespace(
-        _windows_volume=volume,
-        engine=engine,
-        _sync_mute_buttons=lambda _muted: None,
+        handle_media_key=lambda command: calls.append(command),
+        _fullscreen_window=None,
+    )
+    message = SimpleNamespace(
+        message=0x0319,
+        wParam=0,
+        lParam=8 << 16,
+        hwnd=0,
+    )
+    monkeypatch.setattr("krai_player.ui.main_window.sys.platform", "win32")
+    monkeypatch.setattr(
+        "krai_player.ui.main_window._read_native_message",
+        lambda _message: message,
     )
 
-    KraiMainWindow.toggle_mute(owner)
+    event_filter = FullscreenInputEventFilter(owner)
+    assert event_filter.nativeEventFilter("windows_generic_MSG", 123) == (True, 0)
+    assert calls == ["mute"]
 
-    assert endpoint.muted is True
-    assert engine_state["muted"] is True
 
-
-def test_volume_up_unmutes_windows_even_when_slider_value_cannot_increase():
-    endpoint = FakeEndpoint(volume=1.0, muted=True)
-    volume = SimpleNamespace(
-        refresh_endpoint=lambda: None,
-        get_muted=lambda: endpoint.muted,
-        set_muted=lambda value: setattr(endpoint, "muted", bool(value)),
-    )
-    engine_state = {"muted": False}
-    engine = SimpleNamespace(
-        is_muted=lambda: engine_state["muted"],
-        set_mute=lambda value: engine_state.update(muted=bool(value)),
-    )
-    slider = SimpleNamespace(value=lambda: 100, setValue=lambda _value: None)
+def test_global_native_filter_suppresses_vk_volume_key_repeat(monkeypatch):
+    calls = []
     owner = SimpleNamespace(
-        _windows_volume=volume,
-        engine=engine,
-        vol_slider=slider,
-        _sync_mute_buttons=lambda _muted: None,
-        _show_fullscreen_volume_osd=lambda: None,
+        handle_media_key=lambda command: calls.append(command),
+        _fullscreen_window=None,
+    )
+    message = SimpleNamespace(
+        message=0x0100,
+        wParam=0xAF,
+        lParam=1 << 30,
+        hwnd=0,
+    )
+    monkeypatch.setattr("krai_player.ui.main_window.sys.platform", "win32")
+    monkeypatch.setattr(
+        "krai_player.ui.main_window._read_native_message",
+        lambda _message: message,
     )
 
-    assert KraiMainWindow.handle_media_key(owner, 2) == 100
-    assert endpoint.muted is False
-    assert engine_state["muted"] is False
+    event_filter = FullscreenInputEventFilter(owner)
+    result = event_filter.nativeEventFilter("windows_generic_MSG", 123)
+
+    assert result == (True, 0)
+    assert calls == []
+
+
+
+def test_paired_wm_appcommand_and_vk_volume_messages_only_apply_once(monkeypatch):
+    calls = []
+    owner = SimpleNamespace(
+        handle_media_key=lambda command: calls.append(command),
+        _fullscreen_window=None,
+    )
+    message = SimpleNamespace(
+        message=0x0319,
+        wParam=0,
+        lParam=10 << 16,
+        hwnd=0,
+        time=5000,
+    )
+    monkeypatch.setattr("krai_player.ui.main_window.sys.platform", "win32")
+    monkeypatch.setattr(
+        "krai_player.ui.main_window._read_native_message",
+        lambda _message: message,
+    )
+    event_filter = FullscreenInputEventFilter(owner)
+
+    # Some keyboard/driver stacks report both the APPCOMMAND and VK forms
+    # for the same physical press. They must not make two volume changes.
+    assert event_filter.nativeEventFilter("windows_generic_MSG", 1) == (True, 0)
+    message.message = 0x0100
+    message.wParam = 0xAF
+    message.lParam = 0
+    assert event_filter.nativeEventFilter("windows_generic_MSG", 2) == (True, 0)
+    assert calls == [2]
+
+    # A distinct press with a later MSG timestamp remains actionable.
+    message.message = 0x0319
+    message.wParam = 0
+    message.lParam = 10 << 16
+    message.time = 5050
+    assert event_filter.nativeEventFilter("windows_generic_MSG", 3) == (True, 0)
+    assert calls == [2, 2]
