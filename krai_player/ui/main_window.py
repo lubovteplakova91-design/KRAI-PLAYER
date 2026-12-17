@@ -5337,10 +5337,16 @@ class KraiMainWindow(QMainWindow):
         album = str(metadata.get("album") or "").strip()
         station_title = str((self.current_radio_station or {}).get("title") or "").strip()
 
-        if now_playing and not metadata.get("title") and " - " in now_playing:
-            parsed_artist, parsed_title = now_playing.split(" - ", 1)
-            artist = artist or parsed_artist.strip()
-            title = parsed_title.strip()
+        title_is_station = bool(
+            title and station_title and title.casefold() == station_title.casefold()
+        )
+        if now_playing and (not metadata.get("title") or title_is_station):
+            if " - " in now_playing:
+                parsed_artist, parsed_title = now_playing.split(" - ", 1)
+                artist = artist or parsed_artist.strip()
+                title = parsed_title.strip()
+            else:
+                title = now_playing
         if title and station_title and title.casefold() == station_title.casefold():
             title = ""
         if not title and not artist:

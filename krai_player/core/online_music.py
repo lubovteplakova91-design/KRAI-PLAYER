@@ -88,13 +88,16 @@ def _json_request(
         except HTTPError as exc:
             if exc.code in (429, 503) and attempt < retries:
                 retry_after = None
+                retry_headers = getattr(exc, "headers", None) or {}
+                retry_header = retry_headers.get("Retry-After")
                 try:
-                    retry_after = float(exc.headers.get("Retry-After"))
+                    retry_after = float(retry_header)
                 except (TypeError, ValueError):
                     try:
+                        retry_date = parsedate_to_datetime(retry_header)
                         retry_after = (
-                            parsedate_to_datetime(exc.headers.get("Retry-After")).timestamp()
-                            - time.time()
+                            retry_date.timestamp() - time.time()
+                            if retry_date is not None else 2.0
                         )
                     except (TypeError, ValueError, OverflowError):
                         retry_after = 2.0

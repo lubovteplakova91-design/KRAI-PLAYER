@@ -131,3 +131,20 @@ def test_radio_metadata_ui_parses_combined_now_playing_field():
     )
 
     assert label.text == "Сейчас играет: Artist — Song"
+
+
+
+def test_radio_metadata_prefers_now_playing_when_title_is_station_name():
+    label = SimpleNamespace(text="", setText=lambda value: setattr(label, "text", str(value)))
+    owner = SimpleNamespace(
+        engine=SimpleNamespace(current_media_info={"provider": "Radio Browser"}),
+        current_radio_station={"title": "Jazz Radio"},
+        radio_now_playing_lbl=label,
+    )
+
+    KraiMainWindow._on_engine_metadata_changed(
+        owner,
+        {"now_playing": "Actual Song", "title": "Jazz Radio"},
+    )
+
+    assert label.text == "Сейчас играет: Actual Song"
