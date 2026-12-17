@@ -1,0 +1,101 @@
+from datetime import datetime, timezone
+import json
+
+import pytest
+
+from krai_player.core.iptv import (
+    IPTVChannel, IPTVError, IPTVLibrary, current_programme,
+    parse_m3u, parse_xmltv,
+)
+
+
+def test_parse_m3u_preserves_tvg_fields_and_group():
+    text = """#EXTM3U
+#EXTINF:-1 tvg-id="one" tvg-name="News HD" tvg-logo="https://img.example/logo.png" group-title="Новости" tvg-country="RU",Первый канал
+https://stream.example/live.m3u8
+"""
+    channels = parse_m3u(text, source="https://list.example/playlist.m3u")
+    assert len(channels) == 1
+    channel = channels[0]
+    assert channel.name == "Первый канал"
+    assert channel.tvg_id == "one"
+    assert channel.logo == "https://img.example/logo.png"
+    assert channel.group == "Новости"
+    assert channel.country == "RU"
+    assert channel.url == "https://stream.example/live.m3u8"
+
+
+def test_parse_m3u_resolves_relative_streams_and_deduplicates():
+    text = """#EXTM3U
+#EXTINF:-1,Channel A
+../a/index.m3u8
+#EXTINF:-1,Channel A duplicate
+https://host.example/a/index.m3u8
+"""
+    channels = parse_m3u(text, source="https://host.example/lists/main.m3u")
+    assert len(channels) == 1
+    assert channels[0].url == "https://host.example/a/index.m3u8"
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "rtsp://example/live", "javascript:alert(1)"])
+def test_parse_m3u_rejects_non_http_streams(url):
+    assert parse_m3u(f"#EXTM3U\n#EXTINF:-1,Unsafe\n{url}\n") == []
+
+
+def test_parse_m3u_requires_header_and_bounds_size():
+    with pytest.raises(IPTVError):
+        parse_m3u("https://example/live.m3u8")
+    with pytest.raises(IPTVError):
+        parse_m3u("#EXTM3U\n" + "x" * (5 * 1024 * 1024))
+
+
+def test_xmltv_parses_utc_and_programmes():
+    text = """<?xml version="1.0"?>
+<tv>
+ <channel id="channel.1"><display-name>Первый канал</display-name></channel>
+ <programme channel="channel.1" start="20261217120000 +0300" stop="20261217130000 +0300">
+  <title>Новости</title><desc>Выпуск новостей</desc><category>Новости</category>
+ </programme>
+</tv>"""
+    channels, programmes = parse_xmltv(text)
+    assert channels["channel.1"]["name"] == "Первый канал"
+    assert programmes[0].start == datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+    assert programmes[0].stop == datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc)
+
+
+def test_xmltv_rejects_dtd_and_invalid_root():
+    with pytest.raises(IPTVError):
+        parse_xmltv('<!DOCTYPE tv [<!ENTITY x "boom">]><tv/>')
+    with pytest.raises(IPTVError):
+        parse_xmltv("<playlist/>")
+
+
+def test_current_programme_matches_active_slot():
+    from krai_player.core.iptv import EPGProgramme
+    item = EPGProgramme("id", "Now", datetime(2026, 12, 17, 12, tzinfo=timezone.utc),
+                        datetime(2026, 12, 17, 13, tzinfo=timezone.utc))
+    assert current_programme([item], "id", datetime(2026, 12, 17, 12, 30, tzinfo=timezone.utc)) == item
+    assert current_programme([item], "id", datetime(2026, 12, 17, 13, tzinfo=timezone.utc)) is None
+
+
+class FakeDB:
+    def __init__(self):
+        self.values = {}
+    def get_setting(self, key, default=""):
+        return self.values.get(key, default)
+    def set_setting(self, key, value):
+        self.values[key] = str(value)
+
+
+def test_iptv_library_persists_favorites_and_bounded_history():
+    db = FakeDB()
+    library = IPTVLibrary(db, history_limit=2)
+    channel = IPTVChannel("One", "https://one.example/live")
+    assert library.replace_channels([channel]) == 1
+    assert library.channels()[0]["name"] == "One"
+    assert library.toggle_favorite(channel.url) is True
+    assert library.toggle_favorite(channel.url) is False
+    library.record_play({"name": "One", "url": channel.url})
+    library.record_play({"name": "Two", "url": "https://two.example/live"})
+    library.record_play({"name": "Three", "url": "https://three.example/live"})
+    assert [x["name"] for x in library.history()] == ["Three", "Two"]
