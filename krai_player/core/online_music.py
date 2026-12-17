@@ -307,9 +307,19 @@ class SoundCloudProvider:
     name = "SoundCloud"
     API_BASE = "https://api.soundcloud.com"
 
-    def __init__(self, client_id: str | None = None, client_secret: str | None = None):
+    def __init__(
+        self,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        aggregation_approved: bool | None = None,
+    ):
         self.client_id = client_id or os.environ.get("KRAI_SOUNDCLOUD_CLIENT_ID", "")
         self.client_secret = client_secret or os.environ.get("KRAI_SOUNDCLOUD_CLIENT_SECRET", "")
+        approval_value = os.environ.get("KRAI_SOUNDCLOUD_AGGREGATION_APPROVED", "")
+        self.aggregation_approved = (
+            approval_value.strip().lower() in {"1", "true", "yes"}
+            if aggregation_approved is None else bool(aggregation_approved)
+        )
         self._access_token = ""
         self._token_expires_at = 0.0
 
@@ -340,6 +350,12 @@ class SoundCloudProvider:
         return self._access_token
 
     def search(self, query: str, limit: int = 20) -> list[OnlineTrack]:
+        if not self.aggregation_approved:
+            raise OnlineProviderError(
+                "SoundCloud API is disabled for multi-source on-demand aggregation. "
+                "SoundCloud API Terms prohibit this use without separate written approval. "
+                "Only set KRAI_SOUNDCLOUD_AGGREGATION_APPROVED=1 after that approval is obtained."
+            )
         token = self._get_access_token()
         params = {
             "q": str(query or "").strip(),
@@ -414,6 +430,8 @@ class SoundCloudProvider:
 
 
 def create_online_providers() -> dict[str, object]:
+    # SoundCloud remains visible but its API is disabled by default: its terms
+    # prohibit multi-source on-demand aggregation without separate written approval.
     return {
         "Internet Archive": InternetArchiveProvider(),
         "Jamendo": JamendoProvider(),

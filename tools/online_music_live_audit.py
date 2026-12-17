@@ -218,6 +218,10 @@ def main() -> int:
                     os.environ.get("KRAI_SOUNDCLOUD_CLIENT_ID")
                     and os.environ.get("KRAI_SOUNDCLOUD_CLIENT_SECRET")
                 ),
+                "SoundCloud_aggregation_approved": (
+                    os.environ.get("KRAI_SOUNDCLOUD_AGGREGATION_APPROVED", "").strip().lower()
+                    in {"1", "true", "yes"}
+                ),
                 "Audius": bool(os.environ.get("KRAI_AUDIUS_API_KEY")),
             },
             queries=list(QUERIES),
@@ -225,6 +229,19 @@ def main() -> int:
         for query in QUERIES:
             query_context["query"] = query
             for name, provider in providers.items():
+                if (
+                    name == "SoundCloud"
+                    and os.environ.get("KRAI_SOUNDCLOUD_AGGREGATION_APPROVED", "").strip().lower()
+                    not in {"1", "true", "yes"}
+                ):
+                    emit(
+                        stream,
+                        type="provider_skipped",
+                        provider=name,
+                        query=query,
+                        reason="requires separate written approval for multi-source on-demand aggregation",
+                    )
+                    continue
                 started = time.monotonic()
                 try:
                     tracks = provider.search(query, limit=5)

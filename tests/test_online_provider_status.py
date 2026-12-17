@@ -25,7 +25,9 @@ def test_jamendo_requires_client_id():
 def test_soundcloud_requires_both_application_credentials():
     assert _online_provider_status_label(
         "SoundCloud", SimpleNamespace(client_id="client", client_secret="")
-    ) == "SoundCloud · нужны credentials"
+    ) == "SoundCloud · отключён: требуется письменное разрешение"
     assert _online_provider_status_label(
-        "SoundCloud", SimpleNamespace(client_id="client", client_secret="secret")
+        "SoundCloud", SimpleNamespace(
+            client_id="client", client_secret="secret", aggregation_approved=True
+        )
     ) == "SoundCloud · credentials настроены"

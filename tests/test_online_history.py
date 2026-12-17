@@ -81,3 +81,15 @@ def test_media_loaded_event_records_online_history_after_libvlc_accepts_track():
     assert recorded == [info]
     assert host._last_auto_advanced_path is None
     assert host._crossfade_starting is False
+
+
+def test_online_play_history_does_not_persist_soundcloud_user_content(tmp_path):
+    db = MediaDatabase(str(tmp_path / "library.sqlite3"))
+    db.mark_online_played({
+        "provider": "SoundCloud",
+        "track_id": "soundcloud:tracks:123",
+        "title": "Uploader content",
+        "artist": "Uploader",
+    })
+    assert db.get_online_play_history() == []
+    db.conn.close()

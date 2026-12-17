@@ -305,6 +305,8 @@ def _online_provider_status_label(provider_name: str, provider) -> str:
     if name == "Jamendo":
         configured = bool(getattr(provider, "client_id", ""))
     elif name == "SoundCloud":
+        if not getattr(provider, "aggregation_approved", False):
+            return f"{name} · отключён: требуется письменное разрешение"
         configured = bool(
             getattr(provider, "client_id", "")
             and getattr(provider, "client_secret", "")
@@ -2121,8 +2123,9 @@ class KraiMainWindow(QMainWindow):
         layout.addLayout(search_row)
 
         self.online_status_lbl = QLabel(
-            "Internet Archive и Audius доступны без пользовательских ключей. "
-            "Jamendo и SoundCloud требуют зарегистрированные API credentials."
+            "Internet Archive и Audius используют публичные read API. "
+            "Jamendo требует client_id. SoundCloud API отключён для агрегированного "
+            "on-demand поиска без отдельного письменного разрешения платформы."
         )
         self.online_status_lbl.setWordWrap(True)
         self.online_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 11px;")

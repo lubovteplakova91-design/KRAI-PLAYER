@@ -349,6 +349,9 @@ class MediaDatabase:
         """Persist a successfully loaded online track without retaining expiring stream URLs."""
         provider = str(track.get("provider") or "").strip()
         track_id = str(track.get("track_id") or "").strip()
+        # SoundCloud API Terms prohibit persistent caching of its User Content.
+        if provider.casefold() == "soundcloud":
+            return
         if not provider or not track_id:
             return
         self.conn.execute(

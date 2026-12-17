@@ -79,7 +79,7 @@ def test_audius_search_filters_gated_and_unlicensed_tracks(monkeypatch):
 
 
 def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
-    provider = online.SoundCloudProvider(client_id="id", client_secret="secret")
+    provider = online.SoundCloudProvider(client_id="id", client_secret="secret", aggregation_approved=True)
 
     def fake_request(url, headers=None, data=None, timeout=12):
         if "oauth/token" in url:
@@ -120,7 +120,7 @@ def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
 
 def test_soundcloud_requires_registered_application_credentials():
     with pytest.raises(online.OnlineProviderError):
-        online.SoundCloudProvider(client_id="", client_secret="").search("test")
+        online.SoundCloudProvider(client_id="", client_secret="", aggregation_approved=True).search("test")
 
 
 def test_internet_archive_search_uses_only_publicly_licensed_mp3(monkeypatch):
@@ -233,3 +233,9 @@ def test_soundcloud_falls_back_to_aac_96_when_aac_160_is_unavailable(monkeypatch
     assert resolved == [
         "https://api.soundcloud.com/tracks/soundcloud:tracks:2/streams/aac-96/"
     ]
+
+
+def test_soundcloud_api_is_disabled_without_separate_written_approval():
+    provider = online.SoundCloudProvider(client_id="id", client_secret="secret")
+    with pytest.raises(online.OnlineProviderError, match="written approval"):
+        provider.search("test")

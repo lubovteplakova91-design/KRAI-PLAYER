@@ -80,6 +80,7 @@ jobs:
           $env:KRAI_JAMENDO_CLIENT_ID = "${{ secrets.KRAI_JAMENDO_CLIENT_ID }}"
           $env:KRAI_SOUNDCLOUD_CLIENT_ID = "${{ secrets.KRAI_SOUNDCLOUD_CLIENT_ID }}"
           $env:KRAI_SOUNDCLOUD_CLIENT_SECRET = "${{ secrets.KRAI_SOUNDCLOUD_CLIENT_SECRET }}"
+          $env:KRAI_SOUNDCLOUD_AGGREGATION_APPROVED = "${{ secrets.KRAI_SOUNDCLOUD_AGGREGATION_APPROVED }}"
           $env:KRAI_AUDIUS_API_KEY = "${{ secrets.KRAI_AUDIUS_API_KEY }}"
           New-Item -ItemType File -Force -Path release/online-music-live-audit.jsonl | Out-Null
           python tools/online_music_live_audit.py --output release/online-music-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
