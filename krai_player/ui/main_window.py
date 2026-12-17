@@ -524,28 +524,31 @@ class PlayingTrackIndicatorDelegate(QStyledItemDelegate):
             super().paint(painter, option, index)
             return
 
-        # The playing state must fill the entire item rectangle. Do not rely on
-        # QListWidgetItem.setBackground(): QSS selected/hover rules can replace
-        # that brush and make a narrow decorative marker look like the highlight.
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = option.rect.adjusted(1, 1, -1, -1)
-        painter.setPen(QPen(self.PLAYING_BORDER, 1))
-        painter.setBrush(self.PLAYING_BACKGROUND)
-        painter.drawRoundedRect(rect, 8, 8)
-        painter.restore()
-
-        # Keep the icon/text rendering supplied by Qt, but suppress its separate
-        # selected/hover background so it cannot cover the full-row play fill.
+        # Keep the native Qt item background brush (set on the QListWidgetItem)
+        # but suppress the independent selection/hover state for the playing row.
+        # This makes the complete row use PLAYING_BACKGROUND while preserving
+        # standard icon, text, elision and high-DPI rendering.
         content_option = QStyleOptionViewItem(option)
         content_option.state &= ~(
             QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver
         )
+        content_option.palette.setColor(QPalette.ColorRole.Base, self.PLAYING_BACKGROUND)
+        content_option.palette.setColor(QPalette.ColorRole.AlternateBase, self.PLAYING_BACKGROUND)
         content_option.palette.setColor(QPalette.ColorRole.Text, QColor("#FFFFFF"))
         content_option.palette.setColor(
             QPalette.ColorRole.HighlightedText, QColor("#FFFFFF")
         )
+        content_option.backgroundBrush = self.PLAYING_BACKGROUND
         super().paint(painter, content_option, index)
+
+        # A subtle outline distinguishes the playback state from a plain
+        # manual selection without replacing the full-row fill with a stripe.
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(self.PLAYING_BORDER, 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(option.rect.adjusted(1, 1, -1, -1), 8, 8)
+        painter.restore()
 
 
 class IPTVVideoSurface(QWidget):
@@ -6498,10 +6501,13 @@ class KraiMainWindow(QMainWindow):
             if active:
                 active_row = row
 
-            # The delegate paints the full playing-row surface. Keep the
-            # item brush transparent so Qt's selection/hover QSS cannot replace it.
+            # The delegate removes the selected/hover state for this row and
+            # renders this background across the full item rectangle.
             row.setData(PlayingTrackIndicatorDelegate.PLAYING_ROLE, active)
-            row.setBackground(QColor(0, 0, 0, 0))
+            row.setBackground(
+                PlayingTrackIndicatorDelegate.PLAYING_BACKGROUND
+                if active else QColor(0, 0, 0, 0)
+            )
             row.setForeground(QColor("#FFFFFF") if active else QColor("#D7DEE8"))
             font = row.font()
             font.setBold(active)
