@@ -95,3 +95,55 @@ def test_existing_flac_picture_object_extraction_is_preserved(
     )
 
     assert_saved_cover(monkeypatch, tmp_path, media, PNG, ".png")
+
+
+def test_mp3_extracts_id3_apic_frame(monkeypatch, tmp_path):
+    frame = SimpleNamespace(data=PNG, mime="image/png")
+    media = SimpleNamespace(tags={"APIC:": frame}, pictures=[])
+    assert_saved_cover(monkeypatch, tmp_path, media, PNG, ".png")
+
+
+def test_mp4_and_m4a_extract_covr_cover(monkeypatch, tmp_path):
+    media = SimpleNamespace(tags={"covr": [PNG]}, pictures=[])
+    assert_saved_cover(monkeypatch, tmp_path, media, PNG, ".png")
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "cover.jpg",
+        "folder.jpg",
+        "front.jpg",
+        "album.jpg",
+        "track.jpg",
+    ],
+)
+def test_audio_sidecar_lookup_finds_every_supported_cover_name(
+    tmp_path, filename
+):
+    from pathlib import Path
+
+    music_file = tmp_path / "track.mp3"
+    music_file.write_bytes(b"not-decoded-by-this-test")
+    expected = tmp_path / filename
+    expected.write_bytes(PNG)
+
+    found = metadata._find_sidecar_image(music_file, "audio")
+
+    assert found == str(expected)
+
+
+def test_track_named_sidecar_has_priority_over_generic_album_cover(tmp_path):
+    music_file = tmp_path / "track.mp3"
+    music_file.write_bytes(b"test")
+    track_cover = tmp_path / "track.jpg"
+    track_cover.write_bytes(PNG)
+    (tmp_path / "cover.jpg").write_bytes(b"generic cover")
+
+    assert metadata._find_sidecar_image(music_file, "audio") == str(track_cover)
+
+
+def test_audio_sidecar_lookup_returns_empty_when_no_cover_exists(tmp_path):
+    music_file = tmp_path / "track.mp3"
+    music_file.write_bytes(b"test")
+    assert metadata._find_sidecar_image(music_file, "audio") == ""
