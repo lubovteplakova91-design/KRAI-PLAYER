@@ -1081,3 +1081,64 @@ def test_fullscreen_control_overlay_survives_20_main_owner_hide_show_cycles():
     window.deleteLater()
     owner.deleteLater()
     app.processEvents()
+
+
+def test_main_window_state_change_restores_fullscreen_controls_20_times():
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QMainWindow, QWidget
+    from PySide6.QtTest import QTest
+
+    app = _ensure_qt_application()
+
+    class MainWindowHarness(KraiMainWindow):
+        def __init__(self):
+            QMainWindow.__init__(self)
+            self._is_fullscreen = True
+            self._fullscreen_window = None
+            self._simulated_minimized = False
+
+        def isMinimized(self):
+            return self._simulated_minimized
+
+    owner = MainWindowHarness()
+    owner.resize(1280, 720)
+    controller = FullscreenWindow(
+        lambda: None, parent=owner, transparent_overlay=True
+    )
+    controller.setGeometry(0, 0, 1280, 720)
+    overlay = QWidget()
+    controller.set_controls_overlay(overlay)
+    owner._fullscreen_window = controller
+
+    owner.show()
+    controller.show()
+    app.processEvents()
+    controller.start_mouse_tracking()
+    QTest.qWait(260)
+    assert overlay.isVisible()
+
+    for cycle in range(20):
+        owner._simulated_minimized = True
+        KraiMainWindow.changeEvent(
+            owner, QEvent(QEvent.Type.WindowStateChange)
+        )
+        assert not overlay.isVisible(), f"overlay not suspended on minimize {cycle + 1}"
+        assert not controller._cursor_poll_timer.isActive()
+        assert not controller._hide_controls_timer.isActive()
+
+        owner._simulated_minimized = False
+        KraiMainWindow.changeEvent(
+            owner, QEvent(QEvent.Type.WindowStateChange)
+        )
+        app.processEvents()
+        assert controller.isVisible(), f"controller not restored on cycle {cycle + 1}"
+        assert overlay.isVisible(), f"overlay not restored on cycle {cycle + 1}"
+        assert controller._cursor_poll_timer.isActive()
+        assert controller._hide_controls_timer.isActive()
+
+    controller.stop_mouse_tracking()
+    owner.hide()
+    overlay.deleteLater()
+    controller.deleteLater()
+    owner.deleteLater()
+    app.processEvents()

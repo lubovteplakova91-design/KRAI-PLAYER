@@ -930,15 +930,50 @@ class FullscreenWindow(QWidget):
         self._controls_animation.setEndValue(1.0 if visible else 0.0)
         self._controls_animation.start()
 
+    def suspend_for_owner_minimize(self):
+        """Stop overlay timers while the main owner is minimized, preserving tracking intent."""
+        if not self._mouse_tracking_active:
+            return
+        self._cursor_poll_timer.stop()
+        self._hide_controls_timer.stop()
+        if self._controls_animation:
+            self._controls_animation.stop()
+        if self._controls_overlay:
+            self._controls_overlay.hide()
+        logger.debug(
+            "Fullscreen controls suspended for owner minimize: "
+            "controller_visible=%s overlay_visible=%s overlay_geometry=%s",
+            self.isVisible(),
+            bool(self._controls_overlay and self._controls_overlay.isVisible()),
+            (
+                self._controls_overlay.geometry().getRect()
+                if self._controls_overlay else None
+            ),
+        )
+
+    def restore_after_owner_restore(self):
+        """Re-show the controller and transport overlay after the owner is restored."""
+        if not self._mouse_tracking_active or not self._controls_overlay:
+            return
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self._last_cursor_position = QCursor.pos()
+        self._position_controls_overlay()
+        self._cursor_poll_timer.start()
+        self._show_controls()
+        logger.debug(
+            "Fullscreen controls restored after owner state change: "
+            "controller_visible=%s overlay_visible=%s overlay_geometry=%s opacity=%.2f",
+            self.isVisible(),
+            self._controls_overlay.isVisible(),
+            self._controls_overlay.geometry().getRect(),
+            self._controls_overlay.windowOpacity(),
+        )
+
     def start_mouse_tracking(self):
         self._mouse_tracking_active = True
-        self._last_cursor_position = QCursor.pos()
-        self._cursor_poll_timer.start()
-        # Show the transport bar as soon as fullscreen opens. Without this,
-        # the overlay starts hidden and remains hidden until the cursor moves;
-        # this is especially confusing when entering fullscreen with a still
-        # mouse pointer.
-        self._show_controls()
+        self.restore_after_owner_restore()
 
     def nativeEvent(self, eventType, message):
         msg = _read_native_message(message)
@@ -993,25 +1028,13 @@ class FullscreenWindow(QWidget):
             self._screen_change_window = handle
         self._position_controls_overlay()
         if self._mouse_tracking_active:
-            # Re-entering from minimize/restore must restore the transport
-            # window together with its owner; do not rely on the old HWND's
-            # transient visibility or the cursor moving again.
-            self._last_cursor_position = QCursor.pos()
-            self._cursor_poll_timer.start()
-            self._show_controls()
+            self.restore_after_owner_restore()
 
     def hideEvent(self, event):
         # Windows may hide owned tool windows independently while the main
         # application is minimized. Explicitly synchronize the controller's
         # children and stop timers that could act on a hidden window.
-        if self._mouse_tracking_active:
-            self._cursor_poll_timer.stop()
-            self._hide_controls_timer.stop()
-            if self._controls_animation:
-                self._controls_animation.stop()
-            if self._controls_overlay:
-                self._controls_overlay.hide()
-            logger.debug("Fullscreen controller hidden; controls overlay hidden with owner")
+        self.suspend_for_owner_minimize()
         super().hideEvent(event)
 
     def _on_screen_changed(self, _screen):
@@ -1275,6 +1298,41 @@ class KraiMainWindow(QMainWindow):
             QTimer.singleShot(700, lambda: self.start_folder_scan(self.db.get_watched_folders()))
         if initial_files:
             QTimer.singleShot(300, lambda: self.open_external_paths(initial_files))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() != QEvent.Type.WindowStateChange:
+            return
+        if not getattr(self, "_is_fullscreen", False):
+            return
+
+        fullscreen_window = getattr(self, "_fullscreen_window", None)
+        if fullscreen_window is None:
+            return
+
+        if self.isMinimized():
+            fullscreen_window.suspend_for_owner_minimize()
+            return
+
+        # Run after the native minimize/restore state transition has completed.
+        # This is event-queue ordering, not a timing delay: an owned Qt.Tool HWND
+        # can be hidden by Windows without the transparent controller receiving
+        # its own showEvent, so the main owner must explicitly restore it.
+        QTimer.singleShot(0, self._restore_fullscreen_controls_after_owner_restore)
+
+    def _restore_fullscreen_controls_after_owner_restore(self):
+        if (
+            not getattr(self, "_is_fullscreen", False)
+            or self.isMinimized()
+            or not self.isVisible()
+        ):
+            return
+        fullscreen_window = getattr(self, "_fullscreen_window", None)
+        if fullscreen_window is None:
+            return
+        if not fullscreen_window.isVisible():
+            fullscreen_window.show()
+        fullscreen_window.restore_after_owner_restore()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
