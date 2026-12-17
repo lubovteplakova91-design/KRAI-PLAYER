@@ -5041,24 +5041,20 @@ class KraiMainWindow(QMainWindow):
             # Video pages hide the regular transport strip; compact mode must
             # explicitly expose it or the mini window becomes completely blank.
             self.transport_bar.show()
-            for widget in (
-                self.now_title_lbl,
-                self.now_sub_lbl,
-                self.cur_time_lbl,
-                self.seek_slider,
-                self.tot_time_lbl,
-                self.vol_slider,
-                self.vol_lbl,
-            ):
-                widget.hide()
+            # Keep the current title, playback clock, seek and master-volume
+            # control available in Mini Player. Only secondary metadata and
+            # shuffle/repeat actions are collapsed to preserve the compact UI.
+            self.now_sub_lbl.hide()
+            self.shuffle_btn.hide()
+            self.repeat_btn.hide()
 
-            self.transport_bar.setFixedHeight(78)
-            self.transport_bar.layout().setContentsMargins(9, 5, 9, 5)
+            self.transport_bar.setFixedHeight(112)
+            self.transport_bar.layout().setContentsMargins(12, 6, 12, 6)
             self.mini_mode_btn.set_icon_name("restore")
             self.mini_mode_btn.setToolTip("Вернуть полный режим")
-            self.setMinimumSize(390, 108)
+            self.setMinimumSize(600, 136)
             self.setMaximumSize(16777215, 16777215)
-            self.resize(430, 112)
+            self.resize(720, 142)
             self.setWindowTitle("KRAI PLAYER — Mini")
             self.mini_mode_btn.setFocus(Qt.OtherFocusReason)
             return
@@ -5074,6 +5070,8 @@ class KraiMainWindow(QMainWindow):
             self.tot_time_lbl,
             self.vol_slider,
             self.vol_lbl,
+            self.shuffle_btn,
+            self.repeat_btn,
         ):
             widget.show()
 
@@ -7979,7 +7977,7 @@ class KraiMainWindow(QMainWindow):
         self._visualizer_fullscreen_window = FullscreenWindow(
             self.exit_visualizer_fullscreen, self.handle_media_key, show_now_playing=True
         )
-        self._visualizer_fullscreen_window.CONTROLS_HEIGHT = 196
+        self._visualizer_fullscreen_window.CONTROLS_HEIGHT = 232
         self._visualizer_fullscreen_window.setWindowTitle("KRAI PLAYER — Визуализатор")
         self._visualizer_fullscreen_window.setWindowFlag(Qt.FramelessWindowHint, True)
         self._visualizer_fullscreen_window.setStyleSheet("background-color: #080A10;")
