@@ -1531,12 +1531,16 @@ class KraiMainWindow(QMainWindow):
 
     def _restore_fullscreen_controls_after_owner_restore(self):
         if (
-            not getattr(self, "_is_fullscreen", False)
+            (not getattr(self, "_is_fullscreen", False) and not getattr(self, "_iptv_fullscreen", False))
             or self.isMinimized()
             or not self.isVisible()
         ):
             return
-        fullscreen_window = getattr(self, "_fullscreen_window", None)
+        fullscreen_window = (
+            getattr(self, "_iptv_fullscreen_window", None)
+            if getattr(self, "_iptv_fullscreen", False)
+            else getattr(self, "_fullscreen_window", None)
+        )
         if fullscreen_window is None:
             return
         if not fullscreen_window.isVisible():
@@ -5428,6 +5432,8 @@ class KraiMainWindow(QMainWindow):
 
     def _bind_iptv_video_output(self):
         if self._current_page_key != "iptv":
+            return False
+        if (getattr(self.engine, "current_media_info", {}) or {}).get("provider") != "IPTV":
             return False
         try:
             self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
