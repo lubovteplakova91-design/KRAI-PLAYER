@@ -8,6 +8,7 @@ import sys
 import platform
 import logging
 import tempfile
+import time
 from datetime import datetime, timezone
 
 try:
@@ -276,6 +277,16 @@ def _set_fullscreen_video_layout_stretch(layout, surface, lists_layout, fullscre
         layout.invalidate()
         layout.activate()
     return saved
+
+
+def _iptv_playback_duration_confirmed(duration_seconds, required_seconds=5.0) -> bool:
+    """Return true only when LibVLC has sustained uninterrupted playback for the threshold."""
+    try:
+        duration = float(duration_seconds)
+        required = max(5.0, float(required_seconds))
+    except (TypeError, ValueError):
+        return False
+    return duration >= required
 
 
 def _format_audio_stats(info: dict) -> str:
@@ -1429,6 +1440,8 @@ class KraiMainWindow(QMainWindow):
         self.iptv_refresh_queue = []
         self.iptv_reconnect_attempt = 0
         self.iptv_reconnect_generation = 0
+        self.iptv_playback_generation = 0
+        self.iptv_playing_since = 0.0
         self.iptv_audio_monitor = None
         self.iptv_audio_probe_samples = 0
         self.iptv_audio_probe_peak = 0.0
@@ -3317,6 +3330,10 @@ class KraiMainWindow(QMainWindow):
         self.iptv_current_channel["availability_status"] = "Проверяется"
         self.iptv_current_channel["video_frame_confirmed"] = False
         self.iptv_current_channel["audio_loopback_status"] = "pending"
+        self.iptv_current_channel["playback_duration_confirmed"] = False
+        self.iptv_current_channel["playing_duration_seconds"] = 0.0
+        self.iptv_playback_generation += 1
+        self.iptv_playing_since = 0.0
         self._persist_iptv_channel_status(self.iptv_current_channel)
         if self.pages.currentIndex() == 4:
             try:
@@ -3524,9 +3541,13 @@ class KraiMainWindow(QMainWindow):
         audio = channel.get("audio_loopback_status") == "detected"
         pending = channel.get("audio_loopback_status") == "pending"
         unavailable = channel.get("audio_loopback_status") == "unavailable"
-        if frame and audio:
-            channel["availability_status"] = "Видеокадр + аудиовыход loopback подтверждены"
-            self.iptv_status_lbl.setText("LibVLC выдал видеокадр, а Windows WASAPI loopback зарегистрировал аудиосигнал. Это ещё не заменяет ручную проверку слышимого звука.")
+        duration = bool(channel.get("playback_duration_confirmed"))
+        if frame and audio and duration:
+            channel["availability_status"] = "Видеокадр + аудиовыход + длительность подтверждены"
+            self.iptv_status_lbl.setText("LibVLC выдал видеокадр, Windows WASAPI loopback зарегистрировал аудиосигнал, а непрерывное воспроизведение длилось не менее 5 секунд. Это ещё не заменяет ручную проверку слышимого звука.")
+        elif frame and audio:
+            channel["availability_status"] = "Видеокадр и аудиовыход подтверждены · проверяется длительность"
+            self.iptv_status_lbl.setText("Кадр и системный аудиосигнал получены. Ожидается подтверждение непрерывного воспроизведения не менее 5 секунд.")
         elif frame and pending:
             channel["availability_status"] = "Видеокадр подтверждён · проверяется звук"
             self.iptv_status_lbl.setText("Видеокадр получен. Проверяем аудиовыход через WASAPI loopback.")
@@ -3543,10 +3564,32 @@ class KraiMainWindow(QMainWindow):
             channel["availability_status"] = "Проверка аудиовыхода недоступна · кадр не подтверждён"
             self.iptv_status_lbl.setText("WASAPI loopback недоступен, видеокадр также не подтверждён.")
         else:
-            channel["availability_status"] = "LibVLC Playing · кадр/звук не подтверждены"
-            self.iptv_status_lbl.setText("LibVLC сообщает Playing, но подтверждения видеокадра и аудиовыхода пока нет.")
+            channel["availability_status"] = "LibVLC Playing · кадр/звук/длительность не подтверждены"
+            self.iptv_status_lbl.setText("LibVLC сообщает Playing, но подтверждения видеокадра, аудиовыхода и устойчивой длительности пока нет.")
         self._persist_iptv_channel_status(channel)
         self._refresh_iptv_lists()
+
+    def _confirm_iptv_playback_duration(self, generation):
+        if generation != self.iptv_playback_generation:
+            return
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        channel = self.iptv_current_channel
+        if info.get("provider") != "IPTV" or not channel or not self.iptv_playing_since:
+            return
+        elapsed = max(0.0, time.monotonic() - self.iptv_playing_since)
+        required = 5.0
+        if not self.engine.is_playing():
+            return
+        if not _iptv_playback_duration_confirmed(elapsed, required):
+            remaining_ms = max(50, int((required - elapsed) * 1000))
+            QTimer.singleShot(
+                remaining_ms,
+                lambda token=generation: self._confirm_iptv_playback_duration(token),
+            )
+            return
+        channel["playing_duration_seconds"] = round(elapsed, 2)
+        channel["playback_duration_confirmed"] = True
+        self._update_iptv_acceptance_status(channel)
 
     def _probe_iptv_video_frame(self):
         info = getattr(self.engine, "current_media_info", {}) or {}
@@ -3636,9 +3679,18 @@ class KraiMainWindow(QMainWindow):
             return
         if state == "playing":
             channel = self.iptv_current_channel or {"name": info.get("title", "IPTV"), "url": self.engine.current_path, "tvg_id": info.get("tvg_id", "")}
-            channel["availability_status"] = "LibVLC Playing · кадр не проверен"
+            self.iptv_playback_generation += 1
+            playback_generation = self.iptv_playback_generation
+            self.iptv_playing_since = time.monotonic()
+            channel["availability_status"] = "LibVLC Playing · проверяется устойчивость потока"
             channel["video_frame_confirmed"] = False
             channel["audio_loopback_status"] = "pending"
+            channel["playback_duration_confirmed"] = False
+            channel["playing_duration_seconds"] = 0.0
+            QTimer.singleShot(
+                5000,
+                lambda token=playback_generation: self._confirm_iptv_playback_duration(token),
+            )
             self.iptv_reconnect_attempt = 0
             self.iptv_reconnect_generation += 1
             channel.pop("last_error", None)
@@ -3651,6 +3703,7 @@ class KraiMainWindow(QMainWindow):
             QTimer.singleShot(2500, self._probe_iptv_video_frame)
             self._start_iptv_audio_probe()
         elif state == "error":
+            self.iptv_playback_generation += 1
             self._stop_iptv_audio_probe()
             channel = self.iptv_current_channel
             if channel:
@@ -3660,10 +3713,14 @@ class KraiMainWindow(QMainWindow):
             self.iptv_status_lbl.setText("IPTV: LibVLC сообщил ошибку запуска.")
             self._refresh_iptv_lists()
             self._schedule_iptv_reconnect()
-        elif state == "stopped":
+        elif state in ("stopped", "ended"):
+            self.iptv_playback_generation += 1
             self._stop_iptv_audio_probe()
             self.iptv_reconnect_generation += 1
-            self.iptv_status_lbl.setText("IPTV: воспроизведение остановлено.")
+            if self.iptv_current_channel and not self.iptv_current_channel.get("playback_duration_confirmed"):
+                self.iptv_current_channel["availability_status"] = "Поток завершился до подтверждения устойчивого воспроизведения"
+                self._persist_iptv_channel_status(self.iptv_current_channel)
+            self.iptv_status_lbl.setText("IPTV: воспроизведение завершилось или остановлено.")
 
 
     def toggle_iptv_fullscreen(self):
