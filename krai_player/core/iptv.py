@@ -14,6 +14,8 @@ from typing import Iterable
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 import json
+import csv
+import hashlib
 import re
 import xml.etree.ElementTree as ET
 
@@ -126,15 +128,26 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
         seen.add(key)
         attrs = pending["attrs"]
         title = pending["title"] or attrs.get("tvg-name") or urlparse(url).netloc
+        if "[geo-blocked]" in title.casefold():
+            pending = None
+            continue
         source_path = urlparse(source).path.casefold()
         inferred_country = "RU" if "/countries/ru.m3u" in source_path else ""
         inferred_language = "rus" if "/languages/rus.m3u" in source_path else ""
+        category_slug = source_path.rsplit("/categories/", 1)[-1].split(".", 1)[0] if "/categories/" in source_path else ""
+        category_labels = {
+            "news": "Новости", "movies": "Кино", "sports": "Спорт",
+            "music": "Музыка", "entertainment": "Развлекательные",
+            "kids": "Детские", "documentary": "Документальные",
+            "education": "Познавательные", "general": "Общие",
+        }
+        inferred_group = category_labels.get(category_slug, "Без категории")
         channels.append(IPTVChannel(
             name=title[:300],
             url=url,
             tvg_id=str(attrs.get("tvg-id") or "")[:200],
             logo=(urljoin(source, attrs.get("tvg-logo", "")) if attrs.get("tvg-logo") else ""),
-            group=str(attrs.get("group-title") or "Без категории")[:120],
+            group=str(attrs.get("group-title") or inferred_group)[:120],
             country=str(attrs.get("tvg-country") or inferred_country)[:80],
             language=str(attrs.get("tvg-language") or inferred_language)[:80],
             source=source,
@@ -260,6 +273,76 @@ def current_programme(programmes: Iterable[EPGProgramme], channel_id: str, now: 
     return None
 
 
+RUSSIAN_CATALOG_URL = "https://iptv-org.github.io/iptv/countries/ru.m3u"
+RUSSIAN_LANGUAGE_CATALOG_URL = "https://iptv-org.github.io/iptv/languages/rus.m3u"
+IPTV_ORG_CHANNEL_DATABASE_URL = "https://raw.githubusercontent.com/iptv-org/database/master/data/channels.csv"
+
+
+def parse_channel_metadata(csv_text: str, country: str = "RU") -> dict[str, dict]:
+    """Read public channel metadata; it describes channels, not streaming rights."""
+    if len(str(csv_text).encode("utf-8")) > 15 * 1024 * 1024:
+        raise IPTVError("База метаданных каналов превышает 15 МБ.")
+    result = {}
+    reader = csv.DictReader(str(csv_text or "").splitlines())
+    for row in reader:
+        if str(row.get("country") or "").upper() != str(country).upper():
+            continue
+        if str(row.get("is_nsfw") or "").casefold() == "true":
+            continue
+        channel_id = str(row.get("id") or "").strip()
+        if not channel_id:
+            continue
+        categories = [x.strip().casefold() for x in str(row.get("categories") or "").split(";") if x.strip()]
+        result[channel_id] = {
+            "name": str(row.get("name") or ""),
+            "country": str(row.get("country") or ""),
+            "categories": categories,
+            "website": str(row.get("website") or ""),
+            "owners": str(row.get("owners") or ""),
+        }
+    return result
+
+
+def enrich_channel_metadata(channels: Iterable[IPTVChannel | dict], metadata: dict[str, dict]) -> list[dict]:
+    labels = {
+        "news": "Новости", "movies": "Кино", "sports": "Спорт",
+        "music": "Музыка", "entertainment": "Развлекательные",
+        "kids": "Детские", "documentary": "Документальные",
+        "education": "Познавательные", "general": "Общие",
+        "animation": "Анимация", "culture": "Культура",
+        "lifestyle": "Стиль жизни", "auto": "Авто",
+    }
+    output = []
+    for value in channels:
+        item = value.as_dict() if isinstance(value, IPTVChannel) else dict(value)
+        channel_id = str(item.get("tvg_id") or "").split("@", 1)[0]
+        record = metadata.get(channel_id, {})
+        categories = list(record.get("categories") or [])
+        if categories and item.get("group") in ("", "Без категории"):
+            item["group"] = labels.get(categories[0], categories[0].replace("_", " ").title())
+        item["categories"] = [labels.get(x, x.replace("_", " ").title()) for x in categories]
+        if record.get("website"):
+            item["official_website"] = record["website"]
+        if record.get("owners"):
+            item["channel_owners"] = record["owners"]
+        item["country"] = item.get("country") or record.get("country", "")
+        item["availability_status"] = item.get("availability_status") or "Не проверен"
+        output.append(item)
+    return output
+
+
+def load_russian_catalog(timeout: float = 15.0) -> list[dict]:
+    """Load the public RU playlist and enrich it with channel metadata.
+
+    The iptv-org repository is a community catalogue. Its software/data license
+    does not grant retransmission rights for each broadcaster's stream.
+    """
+    channels = load_m3u_url(RUSSIAN_CATALOG_URL, timeout=timeout)
+    metadata_text = fetch_text(IPTV_ORG_CHANNEL_DATABASE_URL, max_bytes=15 * 1024 * 1024, timeout=timeout)
+    metadata = parse_channel_metadata(metadata_text, country="RU")
+    return enrich_channel_metadata(channels, metadata)
+
+
 class IPTVLibrary:
     """Persist user channels, favorites and bounded recent-play history in settings."""
     def __init__(self, database, history_limit: int = 200):
@@ -279,7 +362,7 @@ class IPTVLibrary:
         if any(str(item.get("url") or "").casefold() == safe_url.casefold() for item in values):
             raise IPTVError("Этот IPTV-источник уже добавлен.")
         source = {
-            "id": str(abs(hash(safe_url))),
+            "id": hashlib.sha256(safe_url.encode("utf-8")).hexdigest()[:16],
             "name": str(name or safe_url)[:160],
             "url": safe_url,
             "kind": "xmltv" if kind == "xmltv" else "m3u",
