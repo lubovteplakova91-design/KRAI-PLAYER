@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Iterable
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urljoin, urlparse
 from urllib.request import Request, urlopen
 import json
 import csv
@@ -70,6 +70,24 @@ class EPGProgramme:
         }
 
 
+def _is_tokenized_or_xtream_url(value: str) -> bool:
+    parsed = urlparse(str(value or ""))
+    host = parsed.netloc.casefold()
+    path = parsed.path.casefold()
+    if "xtream" in host or path.endswith("/get.php") or "player_api.php" in path:
+        return True
+    segments = [part for part in path.strip("/").split("/") if part]
+    if len(segments) >= 3 and segments[0] in ("live", "movie", "series"):
+        return True
+    restricted_query_keys = {
+        "token", "access_token", "auth", "auth_key", "signature", "sig",
+        "jwt", "session", "expires", "exp", "hdnea", "st", "hash", "md5",
+        "api_key", "apikey", "username", "password", "user", "pass",
+    }
+    query_keys = {key.casefold() for key, _value in parse_qsl(parsed.query, keep_blank_values=True)}
+    return bool(query_keys.intersection(restricted_query_keys))
+
+
 def _safe_http_url(value: str, *, base_url: str = "") -> str:
     url = urljoin(base_url, str(value or "").strip()) if base_url else str(value or "").strip()
     parsed = urlparse(url)
@@ -121,6 +139,9 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
             continue
         try:
             url = _safe_http_url(line, base_url=source)
+            if _is_tokenized_or_xtream_url(url):
+                pending = None
+                continue
         except IPTVError:
             pending = None
             continue
