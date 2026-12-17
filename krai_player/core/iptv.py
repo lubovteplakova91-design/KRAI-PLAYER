@@ -326,7 +326,7 @@ def load_xmltv_url(url: str, timeout: float = 12.0) -> tuple[dict[str, dict], li
 
 def _normalize_epg_channel_name(value: str) -> str:
     normalized = unicodedata.normalize("NFKC", str(value or "")).casefold().strip()
-    return re.sub(r"[^\\w]+", "", normalized, flags=re.UNICODE)
+    return re.sub(r"[^\w]+", "", normalized, flags=re.UNICODE)
 
 
 def match_xmltv_channel_id(channel: IPTVChannel | dict, epg_channels: dict[str, dict]) -> str:
