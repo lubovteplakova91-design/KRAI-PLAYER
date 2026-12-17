@@ -47,6 +47,10 @@ def test_music_artwork_uses_62px_icon_and_84px_rows_with_krai_fallback(tmp_path)
     assert row.sizeHint().height() == 84
     assert not row.icon().isNull()
     assert row.data(256)["title"] == "Track"
+    assert "Track" in row.text()
+    assert "Artist" in row.text()
+    assert "Album" in row.text()
+    assert "01:00" in row.text()
     playlist.deleteLater()
 
 
