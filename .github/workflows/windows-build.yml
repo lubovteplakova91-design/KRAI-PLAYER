@@ -116,9 +116,12 @@ jobs:
           $remove = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
           if ($remove.ExitCode -ne 0) { throw "Uninstaller returned exit code $($remove.ExitCode)." }
           if (Test-Path $installDir) { throw "Installation directory remains after uninstall." }
+          if ($iptvAuditExitCode -ne 0) {
+            throw "IPTV live acceptance failed; inspect release/iptv-live-audit.jsonl for channel-level evidence."
+          }
           Write-Host "Installer install, application launch, VLC runtime and uninstall checks passed."
       - name: Upload offline installer
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/krai-release-20261216' || github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217'))
+        if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/krai-release-20261216' || github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217')))
         uses: actions/upload-artifact@v4
         with:
           name: KRAI-PLAYER-windows-x64-installer
@@ -127,4 +130,4 @@ jobs:
             release/online-music-live-audit.jsonl
             release/radio-browser-live-audit.jsonl
             release/iptv-live-audit.jsonl
-          if-no-files-found: error
+          if-no-files-found: warn
