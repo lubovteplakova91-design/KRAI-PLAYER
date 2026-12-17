@@ -254,8 +254,16 @@ def test_online_queue_next_and_previous_select_online_tracks():
     from types import SimpleNamespace
     from krai_player.ui.main_window import KraiMainWindow
 
-    first = {"is_online": True, "provider": "Audius", "track_id": "one"}
-    second = {"is_online": True, "provider": "Internet Archive", "track_id": "two"}
+    first = {
+        "is_online": True, "provider": "Audius", "track_id": "one",
+        "stream_url": "https://stream.example/one",
+        "file_path": "https://stream.example/one",
+    }
+    second = {
+        "is_online": True, "provider": "Internet Archive", "track_id": "two",
+        "stream_url": "https://stream.example/two",
+        "file_path": "https://stream.example/two",
+    }
     queue = [first, second]
     active_index = [0]
     played = []
