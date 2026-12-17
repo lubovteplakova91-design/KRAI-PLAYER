@@ -1,8 +1,9 @@
 """Opt-in live diagnostics for all registered Online Music catalog providers.
 
-Performs real API searches and tiny HTTP Range probes (at most 2 audio bytes).
-It never downloads a track. Optional LibVLC checks use dummy audio output and
-report decoder state, not audible playback.
+Performs real API searches, tiny HTTP Range probes and real LibVLC playback.
+The Windows audio check captures PCM from the default speaker loopback while
+exercising pause, resume and next-track switching. No track is saved to disk.
+Loopback PCM is technical output evidence, not proof that a person listened.
 """
 from __future__ import annotations
 
@@ -299,8 +300,6 @@ def probe_libvlc_audio_output(
             while time.monotonic() < initial_deadline and playing_state == vlc.State.Playing:
                 initial_chunks.append(recorder.record(numframes=8192))
                 playing_state = player.get_state()
-                if playing_state == vlc.State.Playing:
-                    break
             initial_rms = rms_of(initial_chunks)
 
             # Exercise the actual LibVLC pause and resume controls while
@@ -400,7 +399,7 @@ def main() -> int:
         jamendo_test_client_id_used = True
     tested_libvlc = set()
     playback_attempts = {}
-    audio_output_verified = []
+    audio_output_verified = {}
     catalogue_tracks = {}
     filtered_searches = []
     playback_sources = {"Audius", "Jamendo", "Internet Archive", "Wikimedia Commons"}
@@ -541,17 +540,40 @@ def main() -> int:
                                     next_url=next_stream_url,
                                 )
                                 if record["windows_audio_output"].get("verified"):
-                                    audio_output_verified.append({
-                                        "provider": name,
-                                        "track_id": track.track_id,
-                                        "title": track.title,
-                                        "artist": track.artist,
-                                        "source_url": track.source_url,
-                                        "audio_device": record["windows_audio_output"].get("audio_device", ""),
-                                        "pause_confirmed": bool(record["windows_audio_output"].get("pause_confirmed")),
-                                        "resume_confirmed": bool(record["windows_audio_output"].get("resume_confirmed")),
-                                        "switch_confirmed": bool(record["windows_audio_output"].get("switch_confirmed")),
-                                    })
+                                    # Count compositions, not repeated search
+                                    # hits or the same recording from two APIs.
+                                    unique_key = (
+                                        " ".join(str(track.artist or "").casefold().split()),
+                                        " ".join(str(track.title or "").casefold().split()),
+                                    )
+                                    verified = audio_output_verified.setdefault(
+                                        unique_key,
+                                        {
+                                            "track_id": track.track_id,
+                                            "title": track.title,
+                                            "artist": track.artist,
+                                            "source_url": track.source_url,
+                                            "audio_device": record["windows_audio_output"].get("audio_device", ""),
+                                            "providers": [],
+                                            "pause_confirmed": False,
+                                            "resume_confirmed": False,
+                                            "switch_confirmed": False,
+                                        },
+                                    )
+                                    if name not in verified["providers"]:
+                                        verified["providers"].append(name)
+                                    verified["pause_confirmed"] = (
+                                        verified["pause_confirmed"]
+                                        or bool(record["windows_audio_output"].get("pause_confirmed"))
+                                    )
+                                    verified["resume_confirmed"] = (
+                                        verified["resume_confirmed"]
+                                        or bool(record["windows_audio_output"].get("resume_confirmed"))
+                                    )
+                                    verified["switch_confirmed"] = (
+                                        verified["switch_confirmed"]
+                                        or bool(record["windows_audio_output"].get("switch_confirmed"))
+                                    )
                         emit(stream, **record)
                 except Exception as exc:
                     emit(
@@ -634,8 +656,11 @@ def main() -> int:
                         error=f"{type(exc).__name__}: {exc}",
                     )
         query_context["filters"] = {}
+        verified_tracks = list(audio_output_verified.values())
         verified_providers = sorted({
-            item["provider"] for item in audio_output_verified
+            provider
+            for item in verified_tracks
+            for provider in item["providers"]
         })
         genre_searches = [
             item for item in filtered_searches
@@ -646,9 +671,9 @@ def main() -> int:
             if "mood" in item["filters"] and item["result_count"] > 0
         ]
         control_gates = {
-            "pause_confirmed": any(item["pause_confirmed"] for item in audio_output_verified),
-            "resume_confirmed": any(item["resume_confirmed"] for item in audio_output_verified),
-            "next_track_switch_confirmed": any(item["switch_confirmed"] for item in audio_output_verified),
+            "pause_confirmed": any(item["pause_confirmed"] for item in verified_tracks),
+            "resume_confirmed": any(item["resume_confirmed"] for item in verified_tracks),
+            "next_track_switch_confirmed": any(item["switch_confirmed"] for item in verified_tracks),
         }
         acceptance_gates = {
             "ten_unique_real_catalogue_tracks": len(catalogue_tracks) >= 10,
@@ -667,7 +692,7 @@ def main() -> int:
             catalogue_unique_tracks=list(catalogue_tracks.values()),
             windows_audio_output_verified_count=len(audio_output_verified),
             windows_audio_output_verified_providers=verified_providers,
-            windows_audio_output_verified_tracks=audio_output_verified,
+            windows_audio_output_verified_tracks=verified_tracks,
             live_filtered_searches=filtered_searches,
             acceptance_gates=acceptance_gates,
         )
