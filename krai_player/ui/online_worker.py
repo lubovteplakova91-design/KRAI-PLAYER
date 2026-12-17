@@ -185,6 +185,10 @@ class OnlineSearchWorker(QThread):
                     )
                     cache_hit = False
 
+                # Pagination is based on the provider's raw page, before the
+                # local artist/title narrowing step.
+                has_more = len(provider_results) >= self.limit
+
                 # Audius/Jamendo search across both artist and title. Let the
                 # explicit field selector narrow the returned rows without
                 # pretending that every source exposes separate search fields.
@@ -199,7 +203,6 @@ class OnlineSearchWorker(QThread):
                     provider_results = [
                         item for item in provider_results if field_matches(item)
                     ]
-                has_more = len(provider_results) >= self.limit
                 completed.put((index, provider_results, None, cache_hit, has_more))
             except Exception as exc:
                 completed.put((index, [], f"{name}: {exc}", False, False))
