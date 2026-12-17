@@ -17,3 +17,9 @@ def test_remaining_time_mode_falls_back_to_elapsed_when_duration_unknown():
 
     assert format_track_position(12_000, 0, show_remaining=True) == "00:12"
     assert format_track_position(12_000, 0, show_remaining=False) == "00:12"
+
+
+
+def test_elapsed_and_remaining_time_are_clamped_to_media_duration():
+    assert format_track_position(120_000, 90_000, False) == "01:30"
+    assert format_track_position(120_000, 90_000, True) == "−00:00"
