@@ -368,10 +368,10 @@ class SoundCloudProvider:
             if not track_id:
                 continue
             try:
-                # The current API exposes stream transcodings from /streams
-                # (not the legacy /stream redirect). Prefer MP3 HLS, then AAC;
-                # resolve the selected API URL to its CDN target without reading
-                # any audio bytes into the application process.
+                # SoundCloud deprecated MP3/Opus HLS transcodings after
+                # 2025-12-31. Prefer current AAC HLS, then its lower-bitrate
+                # fallback; retain MP3 only for older API deployments.
+                # Resolve the selected API URL without reading audio bytes here.
                 stream_data = _json_request(
                     self.API_BASE + "/tracks/" + quote(track_id, safe=":") + "/streams",
                     headers=headers,
@@ -379,8 +379,9 @@ class SoundCloudProvider:
                 stream_endpoint = ""
                 if isinstance(stream_data, dict):
                     stream_endpoint = str(
-                        stream_data.get("hls_mp3_128_url")
-                        or stream_data.get("hls_aac_160_url")
+                        stream_data.get("hls_aac_160_url")
+                        or stream_data.get("hls_aac_96_url")
+                        or stream_data.get("hls_mp3_128_url")
                         or ""
                     ).strip()
                 if not stream_endpoint or not _https_url(stream_endpoint):

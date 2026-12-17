@@ -93,8 +93,9 @@ def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
             }]
         if "/streams" in url:
             return {
-                "hls_mp3_128_url": "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/mp3/",
-                "hls_aac_160_url": "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/aac/",
+                "hls_mp3_128_url": "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/legacy-mp3/",
+                "hls_aac_160_url": "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/aac-160/",
+                "hls_aac_96_url": "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/aac-96/",
             }
         raise AssertionError(url)
 
@@ -112,7 +113,7 @@ def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
     assert results[0].duration_ms == 90_000
     assert results[0].stream_url == "https://stream.example/audio"
     assert resolved == [(
-        "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/mp3/",
+        "https://api.soundcloud.com/tracks/soundcloud:tracks:1/streams/aac-160/",
         {"Authorization": "OAuth token", "Accept": "application/json; charset=utf-8"},
     )]
 
@@ -196,3 +197,39 @@ def test_libvlc_engine_uses_remote_location_for_online_track(monkeypatch):
 
     assert engine.instance.location == stream_url
     assert engine.player.media == ("remote-media", stream_url)
+
+
+def test_soundcloud_falls_back_to_aac_96_when_aac_160_is_unavailable(monkeypatch):
+    provider = online.SoundCloudProvider(client_id="id", client_secret="secret")
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        if "oauth/token" in url:
+            return {"access_token": "token", "expires_in": 3600}
+        if "/tracks?" in url:
+            return [{
+                "id": 2, "urn": "soundcloud:tracks:2", "title": "AAC fallback",
+                "duration": 45_000, "access": "playable", "streamable": True,
+                "license": "cc-by", "user": {"username": "Artist"},
+                "artwork_url": "", "permalink_url": "https://soundcloud.com/artist/fallback",
+            }]
+        if "/streams" in url:
+            return {
+                "hls_aac_96_url": "https://api.soundcloud.com/tracks/soundcloud:tracks:2/streams/aac-96/"
+            }
+        raise AssertionError(url)
+
+    resolved = []
+
+    def fake_resolve(url, headers=None, timeout=12):
+        resolved.append(url)
+        return "https://stream.example/aac-96.m3u8"
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    monkeypatch.setattr(online, "_resolve_redirect_url", fake_resolve)
+    results = provider.search("fallback")
+
+    assert len(results) == 1
+    assert results[0].stream_url == "https://stream.example/aac-96.m3u8"
+    assert resolved == [
+        "https://api.soundcloud.com/tracks/soundcloud:tracks:2/streams/aac-96/"
+    ]
