@@ -140,10 +140,6 @@ try {
     & $PythonExe -m pip install --disable-pip-version-check -r (Join-Path $Root "requirements.txt")
     if ($LASTEXITCODE -ne 0) { throw "Installing project requirements failed." }
 
-    Write-Host "Checking Qt WebEngine runtime imports..." -ForegroundColor Yellow
-    & $PythonExe -c "from PySide6.QtWebEngineWidgets import QWebEngineView; from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile; print('Qt WebEngine imports OK')"
-    if ($LASTEXITCODE -ne 0) { throw "Qt WebEngine is unavailable in the build environment." }
-
     Write-Host "Building a KRAI-specific PyInstaller bootloader with RTSS compatibility export..." -ForegroundColor Yellow
     # RTSS normally injects its OSD into detected graphics applications. KRAI PLAYER is a media player,
     # so mark this executable as RTSS-hook-incompatible without changing RTSS settings or other applications.
@@ -278,15 +274,10 @@ if ($LASTEXITCODE -ne 0) { throw "Asset generation failed." }
     if (Test-Path $BuildDir) { Remove-Item $BuildDir -Recurse -Force }
     $addAssets = "assets;assets"
    $addVlc = "$($VlcDir);vlc"
-    & $PythonExe -m PyInstaller --noconfirm --clean --windowed --onedir --name KRAI_PLAYER --icon (Join-Path $Root "assets\krai.ico") --add-data $addAssets --add-data $addVlc --collect-all PySide6 --hidden-import PySide6.QtWebEngineCore --hidden-import PySide6.QtWebEngineWidgets --collect-all shiboken6 --collect-all mutagen --collect-all soundcard --collect-all numpy --collect-all pycaw --collect-all comtypes --hidden-import vlc (Join-Path $Root "main.py")
+    & $PythonExe -m PyInstaller --noconfirm --clean --windowed --onedir --name KRAI_PLAYER --icon (Join-Path $Root "assets\krai.ico") --add-data $addAssets --add-data $addVlc --collect-all PySide6 --collect-all shiboken6 --collect-all mutagen --collect-all soundcard --collect-all numpy --collect-all pycaw --collect-all comtypes --hidden-import vlc (Join-Path $Root "main.py")
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
     $appExe = Join-Path $DistDir "KRAI_PLAYER\KRAI_PLAYER.exe"
     if (!(Test-Path $appExe)) { throw "PyInstaller did not create KRAI_PLAYER.exe." }
-
-    $webEngineProcess = Get-ChildItem -Path (Join-Path $DistDir "KRAI_PLAYER") -Filter "QtWebEngineProcess.exe" -Recurse | Select-Object -First 1
-    $webEngineResources = Get-ChildItem -Path (Join-Path $DistDir "KRAI_PLAYER") -Filter "resources.pak" -Recurse | Select-Object -First 1
-    if (!$webEngineProcess) { throw "QtWebEngineProcess.exe is missing from the packaged application." }
-    if (!$webEngineResources) { throw "Qt WebEngine resources.pak is missing from the packaged application." }
 
     & $PythonExe $PeVerifyScript $appExe "KRAI_PLAYER.exe"
     if ($LASTEXITCODE -ne 0) { throw "KRAI_PLAYER.exe is missing the RTSS compatibility export." }
