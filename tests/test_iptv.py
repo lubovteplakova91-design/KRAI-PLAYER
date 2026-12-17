@@ -226,7 +226,7 @@ def test_iptv_user_data_survives_real_sqlite_close_and_reopen(tmp_path):
 
     database_path = tmp_path / "krai-player.db"
     playlist_path = tmp_path / "owned-playlist.m3u"
-    playlist_path.write_text("#EXTM3U\\n", encoding="utf-8")
+    playlist_path.write_text("#EXTM3U\n", encoding="utf-8")
     stream_url = "https://authorized.example/live/news.m3u8"
 
     database = MediaDatabase(str(database_path))
