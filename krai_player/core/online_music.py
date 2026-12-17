@@ -667,15 +667,19 @@ class AppleItunesProvider:
         return results
 
 
-def create_online_providers() -> dict[str, object]:
+def create_online_providers(credentials: dict[str, str] | None = None) -> dict[str, object]:
     # SoundCloud remains visible but its API is disabled by default: its terms
     # prohibit multi-source on-demand aggregation without separate written approval.
+    credentials = credentials or {}
     return {
         "Internet Archive": InternetArchiveProvider(),
-        "Jamendo": JamendoProvider(),
-        "SoundCloud": SoundCloudProvider(),
-        "Audius": AudiusProvider(),
+        "Jamendo": JamendoProvider(client_id=credentials.get("jamendo_client_id")),
+        "SoundCloud": SoundCloudProvider(
+            client_id=credentials.get("soundcloud_client_id"),
+            client_secret=credentials.get("soundcloud_client_secret"),
+        ),
+        "Audius": AudiusProvider(api_key=credentials.get("audius_api_key")),
         "MusicBrainz": MusicBrainzProvider(),
-        "Last.fm": LastFmProvider(),
+        "Last.fm": LastFmProvider(api_key=credentials.get("lastfm_api_key")),
         "Apple iTunes": AppleItunesProvider(),
     }

@@ -28,6 +28,7 @@ from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorke
 from ..core.engine import KraiPlaybackEngine, EQ_PRESETS
 from ..core.constants import DEFAULT_VOLUME, KEYBOARD_VOLUME_STEP
 from ..core.online_music import create_online_providers
+from ..core.online_credentials import OnlineCredentialStore
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
 from .online_worker import OnlineSearchWorker
@@ -1303,7 +1304,10 @@ class KraiMainWindow(QMainWindow):
         self._tab_playback_state: dict[str, dict | None] = {"video": None, "music": None}
         self._current_page_key = "video"
         self._crossfade_starting = False
-        self.online_providers = create_online_providers()
+        self.online_credential_store = OnlineCredentialStore()
+        self.online_providers = create_online_providers(
+            self.online_credential_store.load()
+        )
         self.online_tracks: list[dict] = []
         self.online_worker: OnlineSearchWorker | None = None
         self._online_artwork_manager = QNetworkAccessManager(self)
@@ -2197,6 +2201,57 @@ class KraiMainWindow(QMainWindow):
         panel.setProperty("class", "GlassPanel")
         pl = QVBoxLayout(panel)
         pl.setSpacing(14)
+
+        online_keys_title = QLabel("ОНЛАЙН-ИСТОЧНИКИ")
+        online_keys_title.setStyleSheet(
+            "color: #DCE6ED; font-size: 12px; font-weight: 800; letter-spacing: 1px;"
+        )
+        pl.addWidget(online_keys_title)
+        online_keys_hint = QLabel(
+            "Ключи хранятся в системном хранилище учётных данных Windows, "
+            "а не в базе KRAI PLAYER, исходниках или EXE. Пустое поле не меняет сохранённый ключ."
+        )
+        online_keys_hint.setWordWrap(True)
+        online_keys_hint.setStyleSheet("color: #AEBBC6; font-size: 10px;")
+        pl.addWidget(online_keys_hint)
+        self.online_credential_edits = {}
+        online_keys_grid = QGridLayout()
+        online_key_fields = (
+            ("Audius API key (необязательно)", "audius_api_key"),
+            ("Jamendo Client ID", "jamendo_client_id"),
+            ("Last.fm API key", "lastfm_api_key"),
+            ("SoundCloud Client ID", "soundcloud_client_id"),
+            ("SoundCloud Client Secret", "soundcloud_client_secret"),
+        )
+        for row_index, (label_text, key_name) in enumerate(online_key_fields):
+            field_label = QLabel(label_text)
+            edit = QLineEdit()
+            edit.setEchoMode(QLineEdit.EchoMode.Password)
+            edit.setPlaceholderText(
+                "Ключ сохранён — введите новый для замены"
+                if self.online_credential_store.get(key_name)
+                else "Не настроен"
+            )
+            edit.setClearButtonEnabled(True)
+            self.online_credential_edits[key_name] = edit
+            online_keys_grid.addWidget(field_label, row_index, 0)
+            online_keys_grid.addWidget(edit, row_index, 1)
+        pl.addLayout(online_keys_grid)
+        online_key_actions = QHBoxLayout()
+        save_online_keys_btn = QPushButton("Сохранить ключи")
+        save_online_keys_btn.setProperty("class", "GlassButton")
+        save_online_keys_btn.clicked.connect(self.save_online_credentials)
+        clear_online_keys_btn = QPushButton("Удалить ключи")
+        clear_online_keys_btn.setProperty("class", "GlassButton")
+        clear_online_keys_btn.clicked.connect(self.clear_online_credentials)
+        online_key_actions.addWidget(save_online_keys_btn)
+        online_key_actions.addWidget(clear_online_keys_btn)
+        online_key_actions.addStretch()
+        pl.addLayout(online_key_actions)
+        self.online_credentials_status_lbl = QLabel("")
+        self.online_credentials_status_lbl.setWordWrap(True)
+        self.online_credentials_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 10px;")
+        pl.addWidget(self.online_credentials_status_lbl)
 
         self.chk_resume = QCheckBox("Запоминать позицию воспроизведения музыки и видео")
         self.chk_resume.setChecked(self.db.get_setting("resume_playback", "1") == "1")
@@ -5218,6 +5273,81 @@ class KraiMainWindow(QMainWindow):
         self.db.set_setting("eq_preamp", str(preamp))
         self.db.set_setting("eq_bands", json.dumps(bands))
         self.eq_preset_combo.setCurrentText("Custom")
+
+    def save_online_credentials(self):
+        """Store API credentials in the OS credential vault and refresh adapters."""
+        values = {
+            key: edit.text().strip()
+            for key, edit in self.online_credential_edits.items()
+            if edit.text().strip()
+        }
+        try:
+            for key, value in values.items():
+                self.online_credential_store.set(key, value)
+        except Exception as exc:
+            self.online_credentials_status_lbl.setText(
+                f"Не удалось сохранить ключи в защищённом хранилище: {exc}"
+            )
+            self.online_credentials_status_lbl.setStyleSheet(
+                "color: #FF9B9B; font-size: 10px;"
+            )
+            return False
+
+        self._reload_online_providers()
+        for edit in self.online_credential_edits.values():
+            edit.clear()
+        for key, edit in self.online_credential_edits.items():
+            edit.setPlaceholderText(
+                "Ключ сохранён — введите новый для замены"
+                if self.online_credential_store.get(key) else "Не настроен"
+            )
+        self.online_credentials_status_lbl.setText(
+            f"Сохранено ключей: {len(values)}. Значения не отображаются и не записываются в настройки приложения."
+            if values else "Новые значения не введены; сохранённые ключи не изменены."
+        )
+        self.online_credentials_status_lbl.setStyleSheet(
+            "color: #B8D9C8; font-size: 10px;"
+        )
+        return True
+
+    def clear_online_credentials(self):
+        try:
+            self.online_credential_store.clear()
+        except Exception as exc:
+            self.online_credentials_status_lbl.setText(
+                f"Не удалось удалить ключи из защищённого хранилища: {exc}"
+            )
+            self.online_credentials_status_lbl.setStyleSheet(
+                "color: #FF9B9B; font-size: 10px;"
+            )
+            return False
+        self._reload_online_providers()
+        for edit in self.online_credential_edits.values():
+            edit.clear()
+            edit.setPlaceholderText("Не настроен")
+        self.online_credentials_status_lbl.setText(
+            "Сохранённые ключи удалены из системного хранилища. Переменные окружения, если они заданы, остаются активны."
+        )
+        self.online_credentials_status_lbl.setStyleSheet(
+            "color: #B8D9C8; font-size: 10px;"
+        )
+        return True
+
+    def _reload_online_providers(self):
+        self.online_providers = create_online_providers(
+            self.online_credential_store.load()
+        )
+        selected = self.online_provider_combo.currentData() or "all"
+        self.online_provider_combo.clear()
+        self.online_provider_combo.addItem("Все источники", "all")
+        for provider_name, provider in self.online_providers.items():
+            self.online_provider_combo.addItem(
+                _online_provider_status_label(provider_name, provider),
+                provider_name,
+            )
+        selected_index = self.online_provider_combo.findData(selected)
+        if selected_index >= 0:
+            self.online_provider_combo.setCurrentIndex(selected_index)
 
     def start_online_search(self):
         if self._shutdown_requested:
