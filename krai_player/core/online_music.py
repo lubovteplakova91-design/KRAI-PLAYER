@@ -252,6 +252,10 @@ class CCMixterProvider:
                 not title
                 or not source_url.startswith("https://")
                 or not _allowed_cc_license(license_url)
+                # The source page may be HTTPS while its enclosure is an
+                # insecure HTTP hotlink. Keep this item out of search results;
+                # do not silently upgrade or proxy an insecure media URL.
+                or (enclosure_url and not enclosure_url.startswith("https://"))
             ):
                 continue
             identity = guid or source_url
@@ -517,6 +521,8 @@ class InternetArchiveProvider:
                 license_url=license_url,
                 attribution=f"{artist} — {title} · Internet Archive · {license_url}",
             ))
+            if len(results) >= limit:
+                break
         return results
 
 
