@@ -822,13 +822,6 @@ class KraiPlaybackEngine(QObject):
         elif state in (
             getattr(self.vlc.State, "Opening", object()),
             getattr(self.vlc.State, "Buffering", object()),
-        ):
-            # Keep the requested pause latched until decoding starts. LibVLC
-            # cannot reliably enter Paused while a network stream is opening.
-            self._last_state = "opening"
-        elif state in (
-            getattr(self.vlc.State, "Opening", object()),
-            getattr(self.vlc.State, "Buffering", object()),
         ) or self._last_state in ("opening", "buffering"):
             # A pause requested during network startup is applied as soon as
             # LibVLC reaches Playing. A second press cancels that pending pause.
