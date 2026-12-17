@@ -1473,6 +1473,8 @@ class KraiMainWindow(QMainWindow):
             QTimer.singleShot(700, lambda: self.start_folder_scan(self.db.get_watched_folders()))
         if initial_files:
             QTimer.singleShot(300, lambda: self.open_external_paths(initial_files))
+        if self.db.get_setting("iptv_auto_start_last", "0") == "1":
+            QTimer.singleShot(2500, self._restore_last_iptv_channel)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -2701,7 +2703,7 @@ class KraiMainWindow(QMainWindow):
                 self.iptv_status_lbl.setText("Ошибка локального источника: " + str(exc))
             return
         self.iptv_pending_source_id = str(source.get("id") or "")
-        self._start_iptv_import("playlist", str(source.get("url") or ""))
+        self._start_iptv_import("playlist", str(source.get("url") or ""), source_id=str(source.get("id") or ""))
 
     def _on_iptv_auto_start_changed(self, enabled):
         self.db.set_setting("iptv_auto_start_last", "1" if enabled else "0")
@@ -2865,10 +2867,12 @@ class KraiMainWindow(QMainWindow):
         else:
             self.iptv_status_lbl.setText("Укажите URL XMLTV.")
 
-    def _start_iptv_import(self, kind, url):
+    def _start_iptv_import(self, kind, url, source_id=""):
         if self.iptv_import_worker is not None and self.iptv_import_worker.isRunning():
             self.iptv_status_lbl.setText("Предыдущая загрузка IPTV/EPG ещё выполняется.")
             return
+        self.iptv_pending_source_id = str(source_id or "")
+        self.iptv_pending_source_url = str(url or "")
         self.iptv_status_lbl.setText("Загружаем источник в фоновом потоке…")
         worker = IPTVImportWorker(kind, url, self)
         worker.completed.connect(self._on_iptv_import_completed)
@@ -2880,11 +2884,29 @@ class KraiMainWindow(QMainWindow):
         if error:
             self.iptv_status_lbl.setText("Ошибка источника: " + error)
             return
-        if kind == "playlist":
-            self.iptv_channels = [item.as_dict() for item in result]
-            self.iptv_library.replace_channels(self.iptv_channels)
+        if kind in ("playlist", "russian_catalog"):
+            channels = [item.as_dict() if hasattr(item, "as_dict") else dict(item) for item in result]
+            source_id = str(getattr(self, "iptv_pending_source_id", "") or "")
+            source_url = str(getattr(self, "iptv_pending_source_url", "") or "")
+            source = next((item for item in self.iptv_library.sources()
+                           if (source_id and str(item.get("id")) == source_id)
+                           or (source_url and str(item.get("url") or "").casefold() == source_url.casefold())), None)
+            if source is None and source_url:
+                source_name = "Российский каталог IPTV-org" if kind == "russian_catalog" else source_url
+                try:
+                    source = self.iptv_library.add_source(source_name, source_url)
+                except Exception:
+                    source = None
+            if source is not None:
+                self.iptv_library.replace_source_channels(source, channels)
+                self._refresh_iptv_sources()
+            else:
+                self.iptv_library.replace_channels(channels)
+            self.iptv_channels = self.iptv_library.channels()
             self._refresh_iptv_lists()
-            self.iptv_status_lbl.setText(f"Плейлист загружен: {len(self.iptv_channels)} каналов.")
+            self.iptv_status_lbl.setText(
+                f"Загружено записей: {len(channels)}. Все потоки имеют статус «Не проверен» до реального запуска."
+            )
         elif kind == "epg":
             self.iptv_epg_channels, self.iptv_programmes = result
             self.iptv_status_lbl.setText(f"EPG: {len(self.iptv_epg_channels)} каналов, {len(self.iptv_programmes)} передач.")
@@ -2896,10 +2918,16 @@ class KraiMainWindow(QMainWindow):
             return
         try:
             from ..core.iptv import load_m3u_file
-            self.iptv_channels = [item.as_dict() for item in load_m3u_file(path)]
-            self.iptv_library.replace_channels(self.iptv_channels)
+            channels = load_m3u_file(path)
+            source = next((item for item in self.iptv_library.sources()
+                           if item.get("kind") == "local" and str(item.get("url")) == os.path.abspath(path)), None)
+            if source is None:
+                source = self.iptv_library.add_source(os.path.basename(path), os.path.abspath(path), kind="local")
+            self.iptv_library.replace_source_channels(source, channels)
+            self.iptv_channels = self.iptv_library.channels()
+            self._refresh_iptv_sources()
             self._refresh_iptv_lists()
-            self.iptv_status_lbl.setText(f"Плейлист загружен: {len(self.iptv_channels)} каналов.")
+            self.iptv_status_lbl.setText(f"Плейлист загружен: {len(channels)} каналов.")
         except Exception as exc:
             self.iptv_status_lbl.setText("Ошибка плейлиста: " + str(exc))
 
@@ -2923,8 +2951,10 @@ class KraiMainWindow(QMainWindow):
         if state == "playing":
             channel = self.iptv_current_channel or {"name": info.get("title", "IPTV"), "url": self.engine.current_path, "tvg_id": info.get("tvg_id", "")}
             self.iptv_library.record_play(channel)
+            if self.db.get_setting("iptv_remember_last", "1") == "1":
+                self.db.set_setting("iptv_last_channel", json.dumps(channel, ensure_ascii=False))
             self._refresh_iptv_lists()
-            self.iptv_status_lbl.setText("LibVLC подтвердил Playing для канала: " + str(channel.get("name") or "IPTV") + ". Проверка физического экрана и звука выполняется отдельно.")
+            self.iptv_status_lbl.setText("LibVLC подтвердил Playing для канала: " + str(channel.get("name") or "IPTV") + ". Видеокадр и физический звук проверяются отдельно.")
         elif state in ("error", "stopped"):
             self.iptv_status_lbl.setText("IPTV: состояние движка — " + str(state) + ".")
 
