@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import struct
+from PySide6.QtGui import QImage
 import sys
 import tempfile
 import time
@@ -114,17 +114,11 @@ def enrich_authorized_russian_channels(channels, public_russian_catalog):
 
 
 def _valid_png_snapshot(path):
-    """Check a LibVLC snapshot is a structurally valid PNG with non-zero dimensions."""
+    """Decode the snapshot instead of trusting an extension, signature or file size."""
     try:
-        with open(path, "rb") as stream:
-            header = stream.read(24)
-        if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
-            return False
-        if header[12:16] != b"IHDR":
-            return False
-        width, height = struct.unpack(">II", header[16:24])
-        return width > 0 and height > 0
-    except (OSError, struct.error):
+        image = QImage(str(path))
+        return not image.isNull() and image.width() > 0 and image.height() > 0
+    except (OSError, RuntimeError, TypeError, ValueError):
         return False
 
 
