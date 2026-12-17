@@ -532,6 +532,188 @@ class LastFmProvider:
         return results
 
 
+    def _call_api(self, method: str, **params) -> dict[str, Any]:
+        if not self.api_key:
+            raise OnlineProviderError("Last.fm requires KRAI_LASTFM_API_KEY.")
+        request_params = {
+            "method": method,
+            "api_key": self.api_key,
+            "format": "json",
+            **params,
+        }
+        data = _json_request(
+            "https://ws.audioscrobbler.com/2.0/?" + urlencode(request_params)
+        )
+        if isinstance(data, dict) and data.get("error"):
+            raise OnlineProviderError(
+                f"Last.fm API error {data.get('error')}: {data.get('message', 'unknown error')}"
+            )
+        if not isinstance(data, dict):
+            raise OnlineProviderError("Last.fm returned an unexpected response.")
+        return data
+
+    @staticmethod
+    def _recommendation_track(item: dict[str, Any]) -> OnlineTrack | None:
+        title = str(item.get("name") or "").strip()
+        artist_data = item.get("artist") or {}
+        artist = str(
+            artist_data.get("name") if isinstance(artist_data, dict)
+            else artist_data or ""
+        ).strip()
+        if not title or not artist:
+            return None
+        images = item.get("image") or []
+        artwork = ""
+        for preferred in ("extralarge", "large", "medium", "small"):
+            artwork = next(
+                (str(image.get("#text") or "") for image in images
+                 if image.get("size") == preferred and image.get("#text")),
+                "",
+            )
+            if artwork:
+                break
+        try:
+            duration = max(0, int(item.get("duration") or 0))
+        except (TypeError, ValueError):
+            duration = 0
+        return OnlineTrack(
+            provider="Last.fm",
+            track_id=str(item.get("mbid") or f"{artist}:{title}"),
+            title=title,
+            artist=artist,
+            duration_ms=duration,
+            artwork_url=artwork,
+            stream_url="",
+            source_url=str(item.get("url") or ""),
+            license_url="",
+            attribution="Рекомендация Last.fm · метаданные, аудиопоток не предоставляется",
+            album=str(item.get("album") or ""),
+        )
+
+    def similar_tracks(self, artist: str, track: str, limit: int = 20) -> list[OnlineTrack]:
+        artist = str(artist or "").strip()
+        track = str(track or "").strip()
+        if not artist or not track:
+            raise OnlineProviderError("Для поиска похожих композиций нужны исполнитель и название.")
+        data = self._call_api(
+            "track.getSimilar", artist=artist, track=track,
+            limit=max(1, min(50, int(limit))),
+        )
+        matches = data.get("similartracks", {}).get("track", [])
+        if isinstance(matches, dict):
+            matches = [matches]
+        results = []
+        for item in matches if isinstance(matches, list) else []:
+            parsed = self._recommendation_track(item)
+            if parsed:
+                results.append(parsed)
+        return results
+
+    def similar_artists(self, artist: str, limit: int = 20) -> list[dict[str, Any]]:
+        artist = str(artist or "").strip()
+        if not artist:
+            raise OnlineProviderError("Укажите исполнителя для поиска похожих артистов.")
+        data = self._call_api(
+            "artist.getSimilar", artist=artist, limit=max(1, min(50, int(limit))),
+        )
+        matches = data.get("similarartists", {}).get("artist", [])
+        if isinstance(matches, dict):
+            matches = [matches]
+        results = []
+        for item in matches if isinstance(matches, list) else []:
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            try:
+                score = float(item.get("match") or 0)
+            except (TypeError, ValueError):
+                score = 0.0
+            results.append({
+                "provider": "Last.fm", "kind": "artist", "name": name,
+                "match": max(0.0, min(1.0, score)),
+                "source_url": str(item.get("url") or ""),
+                "artwork_url": next(
+                    (str(img.get("#text") or "") for img in reversed(item.get("image") or [])
+                     if img.get("#text")), ""
+                ),
+                "playback_status": "metadata_only",
+            })
+        return results
+
+    def top_albums(self, artist: str, limit: int = 20) -> list[dict[str, Any]]:
+        artist = str(artist or "").strip()
+        if not artist:
+            raise OnlineProviderError("Укажите исполнителя для поиска альбомов.")
+        data = self._call_api(
+            "artist.getTopAlbums", artist=artist, limit=max(1, min(50, int(limit))),
+        )
+        matches = data.get("topalbums", {}).get("album", [])
+        if isinstance(matches, dict):
+            matches = [matches]
+        results = []
+        for item in matches if isinstance(matches, list) else []:
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            artist_data = item.get("artist") or {}
+            artist_name = str(
+                artist_data.get("name") if isinstance(artist_data, dict)
+                else artist_data or artist
+            )
+            results.append({
+                "provider": "Last.fm", "kind": "album", "name": name,
+                "artist": artist_name, "source_url": str(item.get("url") or ""),
+                "artwork_url": next(
+                    (str(img.get("#text") or "") for img in reversed(item.get("image") or [])
+                     if img.get("#text")), ""
+                ),
+                "playback_status": "metadata_only",
+            })
+        return results
+
+    def tag_top_tracks(self, tag: str, limit: int = 30) -> list[OnlineTrack]:
+        tag = str(tag or "").strip()
+        if not tag:
+            raise OnlineProviderError("Укажите музыкальный тег.")
+        data = self._call_api(
+            "tag.getTopTracks", tag=tag, limit=max(1, min(50, int(limit))),
+        )
+        matches = data.get("tracks", {}).get("track", [])
+        if isinstance(matches, dict):
+            matches = [matches]
+        results = []
+        for item in matches if isinstance(matches, list) else []:
+            parsed = self._recommendation_track(item)
+            if parsed:
+                results.append(parsed)
+        return results
+
+    def album_search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        query = str(query or "").strip()
+        if not query:
+            return []
+        data = self._call_api("album.search", album=query, limit=max(1, min(50, int(limit))))
+        matches = data.get("results", {}).get("albummatches", {}).get("album", [])
+        if isinstance(matches, dict):
+            matches = [matches]
+        results = []
+        for item in matches if isinstance(matches, list) else []:
+            name = str(item.get("name") or "").strip()
+            artist = str(item.get("artist") or "").strip()
+            if not name or not artist:
+                continue
+            results.append({
+                "provider": "Last.fm", "kind": "album", "name": name,
+                "artist": artist, "source_url": str(item.get("url") or ""),
+                "artwork_url": next(
+                    (str(img.get("#text") or "") for img in reversed(item.get("image") or [])
+                     if img.get("#text")), ""
+                ),
+                "playback_status": "metadata_only",
+            })
+        return results
+
+
 _musicbrainz_lock = Lock()
 _musicbrainz_last_request = 0.0
 
