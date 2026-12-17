@@ -16,12 +16,12 @@ except Exception:
 
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices
+from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
     QScrollArea, QGridLayout, QListWidget, QListWidgetItem, QInputDialog,
-    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit
+    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit, QStyledItemDelegate
 )
 from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
@@ -359,6 +359,26 @@ class MusicPlaylistWidget(QListWidget):
             event.acceptProposedAction()
             return
         event.ignore()
+
+
+class PlayingTrackIndicatorDelegate(QStyledItemDelegate):
+    """Paint the playing-track marker independently from selection and hover."""
+
+    PLAYING_ROLE = Qt.UserRole + 1
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if not bool(index.data(self.PLAYING_ROLE)):
+            return
+        painter.save()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#FFFFFF"))
+        marker_height = max(12, option.rect.height() - 16)
+        marker_y = option.rect.y() + (option.rect.height() - marker_height) // 2
+        painter.drawRoundedRect(
+            option.rect.x() + 3, marker_y, 3, marker_height, 1.5, 1.5
+        )
+        painter.restore()
 
 
 class VideoSurface(QWidget):
@@ -1996,6 +2016,7 @@ class KraiMainWindow(QMainWindow):
         music_actions.addWidget(play_all)
         rl.addLayout(music_actions)
         self.music_list = MusicPlaylistWidget()
+        self.music_list.setItemDelegate(PlayingTrackIndicatorDelegate(self.music_list))
         # Keep three independent visual states:
         # playing row (set by _sync_music_list_current_track),
         # mouse-selected row (native QListWidget selection),
@@ -3604,6 +3625,7 @@ class KraiMainWindow(QMainWindow):
 
             # This background belongs only to the actual playing file.
             # Mouse selection and hover are painted separately by QListWidget.
+            row.setData(PlayingTrackIndicatorDelegate.PLAYING_ROLE, active)
             row.setBackground(QColor("#344B5C") if active else QColor(0, 0, 0, 0))
             row.setForeground(QColor("#FFFFFF") if active else QColor("#D7DEE8"))
             font = row.font()
