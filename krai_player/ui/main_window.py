@@ -5525,6 +5525,26 @@ class KraiMainWindow(QMainWindow):
                 int((self.fullscreen_seek_slider.value() / 1000.0) * duration)
             )
 
+    def on_visualizer_fullscreen_seek_moved(self, value: int):
+        """Preview the selected position in the fullscreen visualizer transport."""
+        duration = self.engine.get_duration_ms()
+        if duration <= 0:
+            return
+        target = max(0, min(duration, int(value) * duration // 1000))
+        label = getattr(self, "visualizer_fullscreen_cur_time_lbl", None)
+        if label is not None:
+            label.setText(
+                format_track_position(target, duration, self._show_remaining_time)
+            )
+
+    def on_visualizer_fullscreen_seek_released(self):
+        self._is_seeking = False
+        duration = self.engine.get_duration_ms()
+        slider = getattr(self, "visualizer_fullscreen_seek_slider", None)
+        if duration > 0 and slider is not None:
+            target = max(0, min(duration, int(slider.value()) * duration // 1000))
+            self.engine.seek_ms(target)
+
     def _connect_signals(self):
         self.engine.state_changed.connect(self.on_engine_state_changed)
         self.engine.state_changed.connect(self._on_iptv_engine_state_changed)
@@ -6987,6 +7007,10 @@ class KraiMainWindow(QMainWindow):
         if fullscreen_time is not None:
             fullscreen_time.setText(time_text)
             fullscreen_time.setToolTip(tooltip)
+        visualizer_time = getattr(self, "visualizer_fullscreen_cur_time_lbl", None)
+        if visualizer_time is not None:
+            visualizer_time.setText(time_text)
+            visualizer_time.setToolTip(tooltip)
 
     def on_engine_position_changed(self, cur_ms: int, dur_ms: int):
         cur_ms = max(0, int(cur_ms))
@@ -7036,6 +7060,21 @@ class KraiMainWindow(QMainWindow):
             self.fullscreen_tot_time_lbl.setText(
                 format_ms(dur_ms) if dur_ms > 0 else "—:—"
             )
+        visualizer_time = getattr(self, "visualizer_fullscreen_cur_time_lbl", None)
+        if visualizer_time is not None:
+            visualizer_time.setText(
+                format_track_position(cur_ms, dur_ms, self._show_remaining_time)
+            )
+            self.visualizer_fullscreen_tot_time_lbl.setText(
+                format_ms(dur_ms) if dur_ms > 0 else "—:—"
+            )
+            visualizer_seek = getattr(self, "visualizer_fullscreen_seek_slider", None)
+            if visualizer_seek is not None:
+                visualizer_seek.setEnabled(dur_ms > 0)
+                if dur_ms > 0 and not self._is_seeking:
+                    visualizer_seek.setValue(
+                        max(0, min(1000, int(cur_ms * 1000 / dur_ms)))
+                    )
         if (
             dur_ms > 0
             and 0 < dur_ms - cur_ms
@@ -8106,6 +8145,9 @@ class KraiMainWindow(QMainWindow):
         self._visualizer_fullscreen_escape = None
         self._visualizer_fullscreen_controls = None
         self._visualizer_fullscreen_style_selector = None
+        self.visualizer_fullscreen_cur_time_lbl = None
+        self.visualizer_fullscreen_seek_slider = None
+        self.visualizer_fullscreen_tot_time_lbl = None
         # Restore the player only after the fullscreen host has been closed.
         if getattr(self, "_visualizer_was_maximized", False):
             self.showMaximized()
