@@ -229,3 +229,25 @@ def test_online_search_cancel_action_requests_interruption():
         False,
         "Отменяем поиск; уже завершившиеся источники сохранят результаты…",
     ]
+
+
+
+def test_online_worker_can_bypass_cache_for_explicit_connection_check():
+    from krai_player.ui import online_worker
+
+    online_worker.clear_online_search_cache()
+
+    class CountingProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def search(self, query, limit=50):
+            self.calls += 1
+            return ["fresh"]
+
+    provider = CountingProvider()
+    OnlineSearchWorker({"one": provider}, "all", "force", use_cache=False).run()
+    OnlineSearchWorker({"one": provider}, "all", "force", use_cache=False).run()
+
+    assert provider.calls == 2
+    online_worker.clear_online_search_cache()

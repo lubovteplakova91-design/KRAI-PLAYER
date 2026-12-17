@@ -1,6 +1,6 @@
 """Background online search worker with bounded deadlines, cancellation and TTL cache."""
 from queue import Empty, Queue
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
 
 from PySide6.QtCore import QThread, Signal
@@ -10,6 +10,8 @@ _CACHE_TTL_SECONDS = 180.0
 _CACHE_MAX_ENTRIES = 256
 _SEARCH_CACHE = {}
 _SEARCH_CACHE_LOCK = Lock()
+_MAX_ACTIVE_PROVIDER_CALLS = 16
+_ACTIVE_PROVIDER_CALLS = BoundedSemaphore(_MAX_ACTIVE_PROVIDER_CALLS)
 
 
 def clear_online_search_cache():
@@ -50,6 +52,7 @@ class OnlineSearchWorker(QThread):
         self, providers: dict, provider_key: str, query: str, parent=None,
         timeout_seconds: float = 25.0,
         limit: int = 50,
+        use_cache: bool = True,
     ):
         super().__init__(parent)
         self.providers = providers
@@ -57,6 +60,7 @@ class OnlineSearchWorker(QThread):
         self.query = str(query or "").strip()
         self.timeout_seconds = max(0.1, float(timeout_seconds))
         self.limit = max(1, min(200, int(limit)))
+        self.use_cache = bool(use_cache)
         self.cache_hits = 0
         self.cache_misses = 0
 
@@ -83,20 +87,37 @@ class OnlineSearchWorker(QThread):
 
         def search_provider(index, name, provider):
             try:
-                provider_results, cache_hit = _provider_search_cached(
-                    name, provider, self.query, self.limit
-                )
+                if self.use_cache:
+                    provider_results, cache_hit = _provider_search_cached(
+                        name, provider, self.query, self.limit
+                    )
+                else:
+                    provider_results = list(provider.search(self.query, limit=self.limit) or [])
+                    cache_hit = False
                 completed.put((index, provider_results, None, cache_hit))
             except Exception as exc:
                 completed.put((index, [], f"{name}: {exc}", False))
+            finally:
+                _ACTIVE_PROVIDER_CALLS.release()
 
         for index, (name, provider) in enumerate(selected):
-            Thread(
+            if not _ACTIVE_PROVIDER_CALLS.acquire(blocking=False):
+                completed.put((
+                    index, [], f"{name}: слишком много незавершённых сетевых запросов",
+                    False,
+                ))
+                continue
+            thread = Thread(
                 target=search_provider,
                 args=(index, name, provider),
                 name=f"krai-online-{index}",
                 daemon=True,
-            ).start()
+            )
+            try:
+                thread.start()
+            except Exception:
+                _ACTIVE_PROVIDER_CALLS.release()
+                raise
 
         deadline = monotonic() + self.timeout_seconds
         received = {}

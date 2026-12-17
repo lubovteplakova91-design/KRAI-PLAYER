@@ -6357,7 +6357,8 @@ class KraiMainWindow(QMainWindow):
             "color: #AEBBC6; font-size: 10px;"
         )
         worker = OnlineSearchWorker(
-            enabled, "all", "KRAI PLAYER", self, limit=1, timeout_seconds=35
+            enabled, "all", "KRAI PLAYER", self, limit=1,
+            timeout_seconds=35, use_cache=False
         )
         worker.results_ready.connect(self._on_online_connection_test_results)
         worker.finished.connect(self._on_online_connection_test_finished)
