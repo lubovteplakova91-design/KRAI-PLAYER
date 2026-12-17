@@ -6,6 +6,8 @@ concurrency:
 
 on:
   pull_request:
+  push:
+    branches: ["audit-repair-20261217"]
 
 permissions:
   contents: read
