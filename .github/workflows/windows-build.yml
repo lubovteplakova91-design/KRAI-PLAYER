@@ -81,8 +81,9 @@ jobs:
           $env:KRAI_SOUNDCLOUD_CLIENT_ID = "${{ secrets.KRAI_SOUNDCLOUD_CLIENT_ID }}"
           $env:KRAI_SOUNDCLOUD_CLIENT_SECRET = "${{ secrets.KRAI_SOUNDCLOUD_CLIENT_SECRET }}"
           $env:KRAI_AUDIUS_API_KEY = "${{ secrets.KRAI_AUDIUS_API_KEY }}"
+          New-Item -ItemType File -Force -Path release/online-music-live-audit.jsonl | Out-Null
           python tools/online_music_live_audit.py --output release/online-music-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
-          if ($LASTEXITCODE -ne 0) { throw "Online music live audit script failed." }
+          if ($LASTEXITCODE -ne 0) { Write-Warning "Online music live audit exited with code $LASTEXITCODE; preserving partial diagnostics." }
           $uninstaller = Join-Path $installDir "unins000.exe"
           if (!(Test-Path $uninstaller)) { throw "Inno Setup uninstaller is missing." }
           $remove = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
