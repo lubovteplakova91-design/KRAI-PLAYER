@@ -291,3 +291,48 @@ def test_xmltv_channel_matching_does_not_guess_ambiguous_names():
     }
     assert match_xmltv_channel_id({"name": "Новости"}, epg_channels) == ""
     assert match_xmltv_channel_id({"name": "Новости"}, {}) == ""
+
+
+
+def test_identical_playlist_refresh_preserves_rights_and_live_verification():
+    db = FakeDB()
+    library = IPTVLibrary(db)
+    source = library.add_source("Authorized list", "https://lists.example/live.m3u")
+    channel = {
+        "name": "Channel",
+        "url": "https://stream.example/live",
+        "tvg_id": "channel.example",
+        "group": "Новости",
+    }
+    library.replace_source_channels(source, [channel])
+    library.update_source(source["id"], rights_confirmed_by_user=True)
+    saved = library.channels()[0]
+    saved.update({
+        "rights_confirmed_by_user": True,
+        "rights_status": "Пользователь подтвердил права",
+        "availability_status": "Видеокадр + аудиовыход + длительность подтверждены",
+        "video_frame_confirmed": True,
+        "audio_loopback_status": "detected",
+        "playback_duration_confirmed": True,
+        "playing_duration_seconds": 18.4,
+    })
+    library.replace_channels([saved])
+    library.toggle_favorite(channel["url"])
+    library.record_play(saved)
+
+    refreshed = dict(channel)
+    refreshed["name"] = "Channel Updated"
+    assert library.replace_source_channels(source, [refreshed]) == 1
+
+    saved_source = library.sources()[0]
+    saved_channel = library.channels()[0]
+    assert saved_source["rights_confirmed_by_user"] is True
+    assert saved_channel["rights_confirmed_by_user"] is True
+    assert saved_channel["rights_status"] == "Пользователь подтвердил права"
+    assert saved_channel["name"] == "Channel Updated"
+    assert saved_channel["video_frame_confirmed"] is True
+    assert saved_channel["audio_loopback_status"] == "detected"
+    assert saved_channel["playback_duration_confirmed"] is True
+    assert saved_channel["playing_duration_seconds"] == 18.4
+    assert library.favorites() == [channel["url"]]
+    assert library.history()[0]["url"] == channel["url"]
