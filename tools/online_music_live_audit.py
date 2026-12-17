@@ -18,6 +18,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+# Running a script by path puts tools/ first on sys.path; add the repository root
+# so the diagnostic can import the same production package as the application.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from krai_player.core import online_music
 from krai_player.core.online_music import JamendoProvider, create_online_providers
 
