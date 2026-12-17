@@ -2596,6 +2596,10 @@ class KraiMainWindow(QMainWindow):
         self.iptv_country_combo.addItem("Все страны", "")
         self.iptv_country_combo.currentIndexChanged.connect(self._refresh_iptv_lists)
         filters.addWidget(self.iptv_country_combo)
+        self.iptv_language_combo = QComboBox()
+        self.iptv_language_combo.addItem("Все языки", "")
+        self.iptv_language_combo.currentIndexChanged.connect(self._refresh_iptv_lists)
+        filters.addWidget(self.iptv_language_combo)
         layout.addLayout(filters)
 
         self.iptv_tabs = QTabWidget()
@@ -3118,6 +3122,7 @@ class KraiMainWindow(QMainWindow):
         query = self.iptv_search_input.text().strip().casefold()
         old_group = self.iptv_group_combo.currentData()
         old_country = self.iptv_country_combo.currentData()
+        old_language = self.iptv_language_combo.currentData()
         enabled_source_ids = {
             str(source.get("id")) for source in self.iptv_library.sources()
             if source.get("enabled", True)
@@ -3167,8 +3172,18 @@ class KraiMainWindow(QMainWindow):
         country_index = self.iptv_country_combo.findData(old_country)
         self.iptv_country_combo.setCurrentIndex(country_index if country_index >= 0 else 0)
         self.iptv_country_combo.blockSignals(False)
+        languages = sorted({str(c.get("language") or "").casefold() for c in channels if c.get("language")}, key=str.casefold)
+        self.iptv_language_combo.blockSignals(True)
+        self.iptv_language_combo.clear()
+        self.iptv_language_combo.addItem("Все языки", "")
+        for language in languages:
+            self.iptv_language_combo.addItem(language, language)
+        language_index = self.iptv_language_combo.findData(old_language)
+        self.iptv_language_combo.setCurrentIndex(language_index if language_index >= 0 else 0)
+        self.iptv_language_combo.blockSignals(False)
         group = str(self.iptv_group_combo.currentData() or "")
         country = str(self.iptv_country_combo.currentData() or "")
+        language = str(self.iptv_language_combo.currentData() or "")
         filtered = []
         for channel in channels:
             haystack = " ".join(
@@ -3181,6 +3196,8 @@ class KraiMainWindow(QMainWindow):
             if group and group != str(channel.get("group") or "Без категории") and group not in channel_categories:
                 continue
             if country and str(channel.get("country") or "").upper() != country:
+                continue
+            if language and str(channel.get("language") or "").casefold() != language:
                 continue
             filtered.append(channel)
         self.iptv_channel_list.clear()
