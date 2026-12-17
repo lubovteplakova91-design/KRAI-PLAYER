@@ -3044,20 +3044,69 @@ class KraiMainWindow(QMainWindow):
     def _refresh_iptv_sources(self):
         if not hasattr(self, "iptv_sources_list"):
             return
-        selected_id = ""
-        current = self.iptv_sources_list.currentItem()
-        if current is not None:
-            selected_id = str((current.data(Qt.UserRole) or {}).get("id") or "")
+        sources = sorted(
+            self.iptv_library.sources(),
+            key=lambda item: int(item.get("priority", 0)),
+        )
+        selected = self.iptv_sources_list.currentItem()
+        selected_id = str((selected.data(Qt.UserRole) or {}).get("id") or "") if selected else ""
+        channel_counts = {}
+        for channel in self.iptv_channels:
+            source_id = str(channel.get("source_id") or "")
+            if source_id:
+                channel_counts[source_id] = channel_counts.get(source_id, 0) + 1
+
         self.iptv_sources_list.clear()
-        for source in sorted(self.iptv_library.sources(), key=lambda item: int(item.get("priority", 0))):
+        if hasattr(self, "iptv_source_channels_list"):
+            self.iptv_source_channels_list.clear()
+        for source in sources:
+            source_id = str(source.get("id") or "")
             state = "включён" if source.get("enabled", True) else "отключён"
-            rights = "права подтверждены пользователем" if source.get("rights_confirmed_by_user") else "права не подтверждены"
-            item = QListWidgetItem(f"{source.get('name') or 'Источник'} · {state} · {rights}")
+            rights = (
+                "права подтверждены пользователем"
+                if source.get("rights_confirmed_by_user")
+                else "права не подтверждены"
+            )
+            count = channel_counts.get(source_id, 0)
+            item = QListWidgetItem(
+                f"{source.get('name') or 'Источник'} · {state} · {rights} · каналов: {count}"
+            )
             item.setData(Qt.UserRole, source)
             item.setToolTip(str(source.get("url") or ""))
             self.iptv_sources_list.addItem(item)
-            if str(source.get("id") or "") == selected_id:
+            if source_id == selected_id:
                 self.iptv_sources_list.setCurrentItem(item)
+
+            if hasattr(self, "iptv_source_channels_list"):
+                source_item = QListWidgetItem(
+                    f"{source.get('name') or 'Источник'} · {source.get('kind') or 'playlist'} · "
+                    f"{state} · {rights} · каналов: {count} · приоритет: {source.get('priority', 0)}"
+                )
+                source_item.setData(Qt.UserRole, source)
+                source_item.setToolTip(str(source.get("url") or ""))
+                self.iptv_source_channels_list.addItem(source_item)
+
+        if hasattr(self, "iptv_sources_summary_lbl"):
+            enabled = sum(1 for source in sources if source.get("enabled", True))
+            total_channels = sum(channel_counts.values())
+            self.iptv_sources_summary_lbl.setText(
+                f"Источников: {len(sources)} · включено: {enabled} · "
+                f"каналов по источникам: {total_channels}. "
+                "Дважды щёлкните источник, чтобы открыть его управление."
+            )
+
+    def _open_iptv_source_in_playlist_manager(self, item):
+        source = item.data(Qt.UserRole) if item is not None else None
+        source_id = str((source or {}).get("id") or "")
+        if not source_id:
+            return
+        for row in range(self.iptv_sources_list.count()):
+            candidate = self.iptv_sources_list.item(row)
+            current = candidate.data(Qt.UserRole) or {}
+            if str(current.get("id") or "") == source_id:
+                self.iptv_sources_list.setCurrentItem(candidate)
+                self.iptv_tabs.setCurrentIndex(8)
+                return
 
     def add_iptv_source(self):
         name, ok = QInputDialog.getText(self, "Добавить IPTV-источник", "Название источника:")
@@ -3258,7 +3307,46 @@ class KraiMainWindow(QMainWindow):
 
     def _iptv_current_list(self):
         index = self.iptv_tabs.currentIndex()
-        return self.iptv_favorites_list if index == 1 else self.iptv_history_list if index == 2 else self.iptv_channel_list
+        if index == 1:
+            return self.iptv_all_channels_list
+        if index == 2:
+            return self.iptv_search_results_list
+        if index == 4:
+            return self.iptv_favorites_list
+        if index == 5:
+            return self.iptv_history_list
+        if index == 10:
+            return self.iptv_availability_list
+        return self.iptv_channel_list
+
+    def _populate_iptv_channel_view(self, target, channels, selected_url=""):
+        target.clear()
+        for channel in channels:
+            status = str(channel.get("availability_status") or "Не проверен")
+            rights = str(channel.get("rights_status") or "Права не подтверждены")
+            item = QListWidgetItem(
+                f"{channel.get('name') or 'Без названия'} · "
+                f"{channel.get('country') or '—'} · "
+                f"{channel.get('group') or 'Без категории'} · {status} · {rights}"
+            )
+            item.setData(Qt.UserRole, channel)
+            target.addItem(item)
+            if str(channel.get("url") or "") == selected_url:
+                target.setCurrentItem(item)
+
+    def _select_iptv_category_item(self, item):
+        category = str(item.data(Qt.UserRole) or "") if item is not None else ""
+        index = self.iptv_group_combo.findData(category)
+        if index >= 0:
+            self.iptv_group_combo.setCurrentIndex(index)
+            self.iptv_tabs.setCurrentIndex(2)
+
+    def _select_iptv_country_item(self, item):
+        country = str(item.data(Qt.UserRole) or "") if item is not None else ""
+        index = self.iptv_country_combo.findData(country)
+        if index >= 0:
+            self.iptv_country_combo.setCurrentIndex(index)
+            self.iptv_tabs.setCurrentIndex(2)
 
     def _refresh_iptv_lists(self, *_args):
         if not hasattr(self, "iptv_channel_list"):
@@ -3360,6 +3448,41 @@ class KraiMainWindow(QMainWindow):
                 self._load_iptv_logo(item, logo_url)
             if channel.get("url") == selected_url:
                 self.iptv_channel_list.setCurrentItem(item)
+        self._populate_iptv_channel_view(
+            self.iptv_all_channels_list, channels, selected_url
+        )
+        self._populate_iptv_channel_view(
+            self.iptv_search_results_list, filtered, selected_url
+        )
+        self._populate_iptv_channel_view(
+            self.iptv_availability_list, channels, selected_url
+        )
+
+        category_counts = {}
+        country_counts = {}
+        for channel in channels:
+            category_values = set(channel.get("categories") or [])
+            category_values.add(str(channel.get("group") or "Без категории"))
+            for category in category_values:
+                category = str(category or "").strip()
+                if category:
+                    category_counts[category] = category_counts.get(category, 0) + 1
+            country_value = str(channel.get("country") or "").upper()
+            if country_value:
+                country_counts[country_value] = country_counts.get(country_value, 0) + 1
+
+        self.iptv_categories_list.clear()
+        for category, count in sorted(category_counts.items(), key=lambda pair: pair[0].casefold()):
+            category_item = QListWidgetItem(f"{category} · {count}")
+            category_item.setData(Qt.UserRole, category)
+            self.iptv_categories_list.addItem(category_item)
+
+        self.iptv_countries_list.clear()
+        for country_value, count in sorted(country_counts.items(), key=lambda pair: pair[0].casefold()):
+            country_item = QListWidgetItem(f"{country_value} · {count}")
+            country_item.setData(Qt.UserRole, country_value)
+            self.iptv_countries_list.addItem(country_item)
+
         favorite_urls = set(self.iptv_library.favorites())
         self.iptv_favorites_list.clear()
         for channel in channels:
