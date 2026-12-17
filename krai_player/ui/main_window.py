@@ -1456,6 +1456,8 @@ class KraiMainWindow(QMainWindow):
         self.iptv_playback_generation = 0
         self.iptv_playing_since = 0.0
         self.iptv_audio_monitor = None
+        self._iptv_audio_probe_wanted = False
+        self._iptv_audio_probe_restart = False
         self.iptv_audio_probe_samples = 0
         self.iptv_audio_probe_peak = 0.0
         self.iptv_audio_probe_generation = 0
@@ -3745,21 +3747,87 @@ class KraiMainWindow(QMainWindow):
         self.iptv_library.replace_channels(updated)
 
     def _start_iptv_audio_probe(self):
-        self._stop_iptv_audio_probe()
+        """Start/reuse WASAPI loopback capture without blocking the GUI thread."""
+        if getattr(self, "_shutdown_requested", False):
+            return
         self.iptv_audio_probe_generation += 1
         generation = self.iptv_audio_probe_generation
         self.iptv_audio_probe_error = False
         self.iptv_audio_probe_samples = 0
         self.iptv_audio_probe_peak = 0.0
+        self._iptv_audio_probe_wanted = True
         if self.iptv_current_channel:
             self.iptv_current_channel["audio_loopback_status"] = "pending"
+
+        worker = self.iptv_audio_monitor
+        if worker is not None:
+            try:
+                running = worker.isRunning()
+                stopping = worker.isInterruptionRequested() if running else True
+            except RuntimeError:
+                running = False
+                stopping = True
+                self.iptv_audio_monitor = None
+
+            if worker is not None and running and not stopping:
+                # The WASAPI source is system-wide. A healthy existing capture
+                # can serve the newly selected IPTV channel; do not create a
+                # second recorder or interrupt this one.
+                QTimer.singleShot(
+                    6000,
+                    lambda token=generation: self._finish_iptv_audio_probe(token),
+                )
+                return
+
+            if worker is not None:
+                # The previous capture is stopping, or its finished signal is
+                # queued. Retain its QThread and start exactly one replacement
+                # from the finished callback.
+                self._iptv_audio_probe_restart = True
+                if running:
+                    worker.stop_capture()
+                return
+
+        self._launch_iptv_audio_probe_worker(generation)
+
+    def _launch_iptv_audio_probe_worker(self, generation):
+        if (
+            generation != self.iptv_audio_probe_generation
+            or not self._iptv_audio_probe_wanted
+            or getattr(self, "_shutdown_requested", False)
+        ):
+            return
         worker = AudioSpectrumWorker(self)
         worker.spectrum_ready.connect(self._on_iptv_audio_spectrum)
         worker.capture_error.connect(self._on_iptv_audio_probe_error)
-        worker.finished.connect(lambda current=worker: current.deleteLater())
+        worker.finished.connect(self._on_iptv_audio_probe_worker_finished)
         self.iptv_audio_monitor = worker
+        self._iptv_audio_probe_restart = False
         worker.start()
-        QTimer.singleShot(6000, lambda token=generation: self._finish_iptv_audio_probe(token))
+        QTimer.singleShot(
+            6000,
+            lambda token=generation: self._finish_iptv_audio_probe(token),
+        )
+
+    def _on_iptv_audio_probe_worker_finished(self):
+        worker = self.sender()
+        if worker is None:
+            return
+        if self.iptv_audio_monitor is worker:
+            self.iptv_audio_monitor = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+        restart_requested = self._iptv_audio_probe_restart
+        self._iptv_audio_probe_restart = False
+        if (
+            restart_requested
+            and self._iptv_audio_probe_wanted
+            and not getattr(self, "_shutdown_requested", False)
+        ):
+            self._launch_iptv_audio_probe_worker(self.iptv_audio_probe_generation)
 
     def _on_iptv_audio_spectrum(self, values):
         try:
@@ -3780,11 +3848,17 @@ class KraiMainWindow(QMainWindow):
     def _finish_iptv_audio_probe(self, generation=None):
         if generation is not None and generation != self.iptv_audio_probe_generation:
             return
+        self._iptv_audio_probe_wanted = False
+        self._iptv_audio_probe_restart = False
         worker = self.iptv_audio_monitor
-        self.iptv_audio_monitor = None
-        if worker is not None and worker.isRunning():
-            worker.stop_capture()
-            worker.wait(1500)
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    # Stop asynchronously. The QThread remains referenced and
+                    # is tracked by the application close barrier until finished.
+                    worker.stop_capture()
+            except RuntimeError:
+                self.iptv_audio_monitor = None
         channel = self.iptv_current_channel
         if not channel:
             return
@@ -3796,11 +3870,17 @@ class KraiMainWindow(QMainWindow):
 
     def _stop_iptv_audio_probe(self):
         self.iptv_audio_probe_generation += 1
+        self._iptv_audio_probe_wanted = False
+        self._iptv_audio_probe_restart = False
         worker = self.iptv_audio_monitor
-        self.iptv_audio_monitor = None
-        if worker is not None and worker.isRunning():
-            worker.stop_capture()
-            worker.wait(1500)
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.stop_capture()
+                    # Do not call wait() here: this method is reached from GUI
+                    # channel/state handlers. The finished callback owns cleanup.
+            except RuntimeError:
+                self.iptv_audio_monitor = None
 
     def _update_iptv_acceptance_status(self, channel):
         frame = bool(channel.get("video_frame_confirmed"))
@@ -9041,9 +9121,10 @@ class KraiMainWindow(QMainWindow):
                 *tuple(getattr(self, "radio_click_workers", ())),
                 getattr(self, "discovery_worker", None),
                 getattr(self, "scanner", None),
-                # Audio loopback is a QThread too. Keep the owner alive until the
-                # capture worker exits, without waiting during normal playback.
+                # Both the main visualizer and IPTV acceptance probe own WASAPI
+                # QThreads. Keep the window alive until each worker emits finished.
                 getattr(getattr(self, "engine", None), "_spectrum_worker", None),
+                getattr(self, "iptv_audio_monitor", None),
             )
             if worker is not None and worker.isRunning()
         ]
@@ -9056,6 +9137,8 @@ class KraiMainWindow(QMainWindow):
 
         if not self._shutdown_requested:
             self._shutdown_requested = True
+            self._iptv_audio_probe_wanted = False
+            self._iptv_audio_probe_restart = False
             self._pending_folder_scans.clear()
             self.setEnabled(False)
             for worker in active:
