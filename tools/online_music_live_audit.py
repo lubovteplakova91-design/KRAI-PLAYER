@@ -295,6 +295,7 @@ def probe_libvlc_audio_output(
             if player.play() == -1:
                 return {"verified": False, "reason": "LibVLC play() returned -1"}
             playing_state = wait_for(vlc.State.Playing, recorder, timeout=12.0)
+            initial_playing_confirmed = playing_state == vlc.State.Playing
             initial_chunks = []
             initial_deadline = time.monotonic() + max(1.0, float(seconds) / 3.0)
             while time.monotonic() < initial_deadline and playing_state == vlc.State.Playing:
@@ -310,6 +311,7 @@ def probe_libvlc_audio_output(
             paused_rms = rms_of(paused_chunks)
             player.set_pause(0)
             resumed_state = wait_for(vlc.State.Playing, recorder, timeout=6.0)
+            resume_confirmed = resumed_state == vlc.State.Playing
             resumed_chunks = []
             resumed_deadline = time.monotonic() + 1.5
             while time.monotonic() < resumed_deadline and resumed_state == vlc.State.Playing:
@@ -318,11 +320,13 @@ def probe_libvlc_audio_output(
             resumed_rms = rms_of(resumed_chunks)
 
             switch_state = "not_tested"
+            switch_playing_confirmed = False
             switch_rms = 0.0
             if next_url.startswith("https://"):
                 player.set_media(instance.media_new_location(next_url))
                 if player.play() != -1:
                     switch_state = wait_for(vlc.State.Playing, recorder, timeout=12.0)
+                    switch_playing_confirmed = switch_state == vlc.State.Playing
                     switched_chunks = []
                     switch_deadline = time.monotonic() + 1.5
                     while time.monotonic() < switch_deadline and switch_state == vlc.State.Playing:
@@ -331,19 +335,28 @@ def probe_libvlc_audio_output(
                     switch_rms = rms_of(switched_chunks)
 
         baseline = rms_of(baseline_chunks)
+        signal_floor = max(0.0001, baseline * 2.0)
         peak = max(
             (float(np.max(np.abs(np.asarray(x)))) for x in initial_chunks + resumed_chunks),
             default=0.0,
         )
-        initial_audible = initial_rms >= 0.0001 and peak >= 0.001
-        resumed_audible = resumed_rms >= 0.0001
+        initial_audible = (
+            initial_playing_confirmed
+            and initial_rms >= signal_floor
+            and peak >= 0.001
+        )
+        resumed_audible = (
+            resume_confirmed and resumed_rms >= signal_floor
+        )
         switch_verified = (
-            switch_state == vlc.State.Playing and switch_rms >= 0.0001
+            switch_playing_confirmed and switch_rms >= signal_floor
             if next_url.startswith("https://") else False
         )
         verified = (
-            playing_state == vlc.State.Playing or resumed_state == vlc.State.Playing
-        ) and initial_audible and resumed_audible and paused_state == vlc.State.Paused
+            initial_audible
+            and paused_state == vlc.State.Paused
+            and resumed_audible
+        )
 
         return {
             "verified": bool(verified),
@@ -352,9 +365,13 @@ def probe_libvlc_audio_output(
             "switch_confirmed": bool(switch_verified),
             "audio_device": str(getattr(speaker, "name", speaker.id)),
             "initial_libvlc_state": str(playing_state),
+            "initial_playing_confirmed": bool(initial_playing_confirmed),
             "paused_libvlc_state": str(paused_state),
             "resumed_libvlc_state": str(resumed_state),
+            "resume_confirmed": bool(resume_confirmed),
             "switch_libvlc_state": str(switch_state),
+            "switch_playing_confirmed": bool(switch_playing_confirmed),
+            "signal_floor": round(signal_floor, 8),
             "baseline_rms": round(baseline, 8),
             "initial_rms": round(initial_rms, 8),
             "paused_rms": round(paused_rms, 8),
