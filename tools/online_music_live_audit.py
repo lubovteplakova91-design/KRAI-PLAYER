@@ -401,6 +401,8 @@ def main() -> int:
     tested_libvlc = set()
     playback_attempts = {}
     audio_output_verified = []
+    catalogue_tracks = {}
+    filtered_searches = []
     playback_sources = {"Audius", "Jamendo", "Internet Archive", "Wikimedia Commons"}
     with output.open("w", encoding="utf-8") as stream:
         query_context = {"query": ""}
@@ -460,6 +462,23 @@ def main() -> int:
                 started = time.monotonic()
                 try:
                     tracks = provider.search(query, limit=5)
+                    for found_track in tracks:
+                        found_id = str(found_track.track_id or "").strip()
+                        identity = (
+                            name,
+                            found_id or (
+                                str(found_track.artist or "").casefold(),
+                                str(found_track.title or "").casefold(),
+                            ),
+                        )
+                        catalogue_tracks.setdefault(identity, {
+                            "provider": name,
+                            "track_id": found_id,
+                            "title": found_track.title,
+                            "artist": found_track.artist,
+                            "source_url": found_track.source_url,
+                            "license_url": found_track.license_url,
+                        })
                     emit(
                         stream,
                         type="search",
@@ -529,6 +548,9 @@ def main() -> int:
                                         "artist": track.artist,
                                         "source_url": track.source_url,
                                         "audio_device": record["windows_audio_output"].get("audio_device", ""),
+                                        "pause_confirmed": bool(record["windows_audio_output"].get("pause_confirmed")),
+                                        "resume_confirmed": bool(record["windows_audio_output"].get("resume_confirmed")),
+                                        "switch_confirmed": bool(record["windows_audio_output"].get("switch_confirmed")),
                                     })
                         emit(stream, **record)
                 except Exception as exc:
@@ -557,6 +579,29 @@ def main() -> int:
                 started = time.monotonic()
                 try:
                     tracks = provider.search("", limit=10, filters=filters, offset=0)
+                    filter_record = {
+                        "provider": name,
+                        "filters": dict(filters),
+                        "result_count": len(tracks),
+                    }
+                    filtered_searches.append(filter_record)
+                    for found_track in tracks:
+                        found_id = str(found_track.track_id or "").strip()
+                        identity = (
+                            name,
+                            found_id or (
+                                str(found_track.artist or "").casefold(),
+                                str(found_track.title or "").casefold(),
+                            ),
+                        )
+                        catalogue_tracks.setdefault(identity, {
+                            "provider": name,
+                            "track_id": found_id,
+                            "title": found_track.title,
+                            "artist": found_track.artist,
+                            "source_url": found_track.source_url,
+                            "license_url": found_track.license_url,
+                        })
                     emit(
                         stream,
                         type="filtered_search",
@@ -589,15 +634,42 @@ def main() -> int:
                         error=f"{type(exc).__name__}: {exc}",
                     )
         query_context["filters"] = {}
+        verified_providers = sorted({
+            item["provider"] for item in audio_output_verified
+        })
+        genre_searches = [
+            item for item in filtered_searches
+            if "genre" in item["filters"] and item["result_count"] > 0
+        ]
+        mood_searches = [
+            item for item in filtered_searches
+            if "mood" in item["filters"] and item["result_count"] > 0
+        ]
+        control_gates = {
+            "pause_confirmed": any(item["pause_confirmed"] for item in audio_output_verified),
+            "resume_confirmed": any(item["resume_confirmed"] for item in audio_output_verified),
+            "next_track_switch_confirmed": any(item["switch_confirmed"] for item in audio_output_verified),
+        }
+        acceptance_gates = {
+            "ten_unique_real_catalogue_tracks": len(catalogue_tracks) >= 10,
+            "five_tracks_with_non_silent_windows_pcm": len(audio_output_verified) >= 5,
+            "at_least_two_playback_sources": len(verified_providers) >= 2,
+            "genre_filter_returned_real_tracks": bool(genre_searches),
+            "mood_filter_returned_real_tracks": bool(mood_searches),
+            **control_gates,
+            "human_listening_confirmation": "not available from CI loopback capture",
+        }
         emit(
             stream,
             type="summary",
             libvlc_dummy_providers_tested=sorted(tested_libvlc),
+            catalogue_unique_track_count=len(catalogue_tracks),
+            catalogue_unique_tracks=list(catalogue_tracks.values()),
             windows_audio_output_verified_count=len(audio_output_verified),
-            windows_audio_output_verified_providers=sorted({
-                item["provider"] for item in audio_output_verified
-            }),
+            windows_audio_output_verified_providers=verified_providers,
             windows_audio_output_verified_tracks=audio_output_verified,
+            live_filtered_searches=filtered_searches,
+            acceptance_gates=acceptance_gates,
         )
     print(f"Live Online Music audit written to {output}")
     return 0
