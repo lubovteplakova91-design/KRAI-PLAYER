@@ -22,3 +22,21 @@ class RadioSearchWorker(QThread):
             self.results_ready.emit([station.as_dict() for station in results], "")
         except Exception as exc:
             self.results_ready.emit([], str(exc))
+
+
+class RadioClickWorker(QThread):
+    """Send a station click counter update without blocking the playback UI."""
+
+    completed = Signal(str, bool, str)
+
+    def __init__(self, provider, station_uuid: str, parent=None):
+        super().__init__(parent)
+        self.provider = provider
+        self.station_uuid = str(station_uuid or "").strip()
+
+    def run(self):
+        try:
+            self.provider.record_station_click(self.station_uuid)
+            self.completed.emit(self.station_uuid, True, "")
+        except Exception as exc:
+            self.completed.emit(self.station_uuid, False, str(exc))
