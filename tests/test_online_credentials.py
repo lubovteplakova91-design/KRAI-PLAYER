@@ -31,7 +31,8 @@ def test_online_credentials_are_stored_in_platform_keyring_not_app_settings():
 
     assert store.get("lastfm_api_key") == "secret-value"
     assert store.load() == {"lastfm_api_key": "secret-value"}
-    assert "secret-value" not in repr(store.load())
+    assert backend.values[(store.SERVICE, "lastfm_api_key")] == "secret-value"
+    assert not hasattr(store, "settings")
     store.delete("lastfm_api_key")
     assert store.get("lastfm_api_key") == ""
 

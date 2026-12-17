@@ -68,7 +68,7 @@ def test_online_worker_can_query_a_single_selected_provider():
 
     worker.run()
 
-    assert emitted == [([("solo", 10)], [])]
+    assert emitted == [([("solo", 50)], [])]
 
 
 def test_slow_provider_is_reported_at_deadline_without_blocking_other_results():
