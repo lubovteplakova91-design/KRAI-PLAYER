@@ -42,6 +42,16 @@ def _channel_categories(channel):
     return [str(value).strip() for value in values if str(value).strip()]
 
 
+def _sustained_playback_confirmed(duration_seconds, requested_seconds=5.0):
+    """Reject short/ended streams; the acceptance floor is always five seconds."""
+    try:
+        duration = float(duration_seconds)
+        required = max(5.0, float(requested_seconds))
+    except (TypeError, ValueError):
+        return False
+    return duration >= required
+
+
 def select_test_channels(channels, limit=10):
     """Choose distinct HTTPS channels while spreading picks across categories."""
     candidates = []
@@ -173,7 +183,9 @@ def probe_channel(channel, vlc_dir, app, widget, test_pause_resume=False, second
                 chunks.append(recorder.record(numframes=8192))
             result["playing_duration_seconds"] = round(time.monotonic() - playing_started, 2)
             result["playback_duration_confirmed"] = (
-                result["playing_duration_seconds"] >= minimum_playback_seconds
+                _sustained_playback_confirmed(
+                    result["playing_duration_seconds"], minimum_playback_seconds
+                )
                 and player.get_state() == vlc.State.Playing
             )
             if not result["playback_duration_confirmed"]:
