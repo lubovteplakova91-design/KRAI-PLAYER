@@ -2627,6 +2627,112 @@ class KraiMainWindow(QMainWindow):
         self._refresh_iptv_sources()
         return page
 
+
+    def _refresh_iptv_sources(self):
+        if not hasattr(self, "iptv_sources_list"):
+            return
+        selected_id = ""
+        current = self.iptv_sources_list.currentItem()
+        if current is not None:
+            selected_id = str((current.data(Qt.UserRole) or {}).get("id") or "")
+        self.iptv_sources_list.clear()
+        for source in sorted(self.iptv_library.sources(), key=lambda item: int(item.get("priority", 0))):
+            state = "включён" if source.get("enabled", True) else "отключён"
+            item = QListWidgetItem(f"{source.get('name') or 'Источник'} · {state}")
+            item.setData(Qt.UserRole, source)
+            item.setToolTip(str(source.get("url") or ""))
+            self.iptv_sources_list.addItem(item)
+            if str(source.get("id") or "") == selected_id:
+                self.iptv_sources_list.setCurrentItem(item)
+
+    def add_iptv_source(self):
+        name, ok = QInputDialog.getText(self, "Добавить IPTV-источник", "Название источника:")
+        if not ok or not name.strip():
+            return
+        url, ok = QInputDialog.getText(self, "Добавить IPTV-источник", "HTTP/HTTPS URL M3U/M3U8:")
+        if not ok or not url.strip():
+            return
+        try:
+            self.iptv_library.add_source(name.strip(), url.strip())
+            self._refresh_iptv_sources()
+            self.iptv_playlist_url.setText(url.strip())
+            self._start_iptv_import("playlist", url.strip())
+        except Exception as exc:
+            self.iptv_status_lbl.setText("Источник не добавлен: " + str(exc))
+
+    def rename_iptv_source(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        name, ok = QInputDialog.getText(
+            self, "Переименовать источник", "Новое название:",
+            text=str(source.get("name") or "")
+        )
+        if ok and name.strip():
+            self.iptv_library.update_source(str(source.get("id")), name=name.strip())
+            self._refresh_iptv_sources()
+
+    def remove_iptv_source(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        if self.iptv_library.remove_source(str(source.get("id"))):
+            self.iptv_channels = self.iptv_library.channels()
+            self._refresh_iptv_sources()
+            self._refresh_iptv_lists()
+            self.iptv_status_lbl.setText("Источник и его каналы удалены; файлы и другие источники не затронуты.")
+
+    def load_selected_iptv_source(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        if source.get("kind") == "local":
+            try:
+                from ..core.iptv import load_m3u_file
+                channels = load_m3u_file(str(source.get("url") or ""))
+                self.iptv_library.replace_source_channels(source, channels)
+                self.iptv_channels = self.iptv_library.channels()
+                self._refresh_iptv_lists()
+                self.iptv_status_lbl.setText(f"Локальный источник обновлён: {len(channels)} каналов.")
+            except Exception as exc:
+                self.iptv_status_lbl.setText("Ошибка локального источника: " + str(exc))
+            return
+        self.iptv_pending_source_id = str(source.get("id") or "")
+        self._start_iptv_import("playlist", str(source.get("url") or ""))
+
+    def _on_iptv_auto_start_changed(self, enabled):
+        self.db.set_setting("iptv_auto_start_last", "1" if enabled else "0")
+        if enabled and not self.iptv_remember_last_checkbox.isChecked():
+            self.iptv_remember_last_checkbox.setChecked(True)
+
+    def _restore_last_iptv_channel(self):
+        if self._shutdown_requested or self.db.get_setting("iptv_auto_start_last", "0") != "1":
+            return
+        try:
+            saved = json.loads(self.db.get_setting("iptv_last_channel", "{}"))
+        except (TypeError, ValueError):
+            saved = {}
+        url = str(saved.get("url") or "")
+        channel = next((item for item in self.iptv_channels if str(item.get("url") or "") == url), None)
+        if channel:
+            self.switch_page("iptv")
+            self._play_iptv_channel(channel)
+        else:
+            self.iptv_status_lbl.setText("Последний канал не найден в сохранённых плейлистах.")
+
+    def load_iptv_russian_catalog(self):
+        from ..core.iptv import RUSSIAN_CATALOG_URL
+        self.iptv_playlist_url.setText(RUSSIAN_CATALOG_URL)
+        self._start_iptv_import("russian_catalog", RUSSIAN_CATALOG_URL)
+
+    def load_iptv_russian_language_catalog(self):
+        from ..core.iptv import RUSSIAN_LANGUAGE_CATALOG_URL
+        self.iptv_playlist_url.setText(RUSSIAN_LANGUAGE_CATALOG_URL)
+        self._start_iptv_import("playlist", RUSSIAN_LANGUAGE_CATALOG_URL)
+
     def _iptv_current_list(self):
         index = self.iptv_tabs.currentIndex()
         return self.iptv_favorites_list if index == 1 else self.iptv_history_list if index == 2 else self.iptv_channel_list
