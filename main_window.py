@@ -17,8 +17,11 @@ from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasin
 from PySide6.QtGui import QColor, QIcon, QPixmap, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QDesktopServices
 try:
     from PySide6.QtWebEngineWidgets import QWebEngineView
+    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 except ImportError:
     QWebEngineView = None
+    QWebEnginePage = None
+    QWebEngineProfile = None
 
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -1481,8 +1484,31 @@ class KraiMainWindow(QMainWindow):
             layout.addWidget(notice, 1)
             self.zaycev_browser = None
         else:
+            # Keep the official site's own login/session state between launches.
+            # This profile is isolated from the rest of KRAI and does not alter
+            # cookies, headers, or authentication for any other website.
+            profile_root = os.path.join(
+                os.getenv("APPDATA") or os.path.expanduser("~"),
+                "KRAI PLAYER",
+                "ZaycevWebProfile",
+            )
+            os.makedirs(profile_root, exist_ok=True)
+            self.zaycev_profile = QWebEngineProfile("KRAI-ZAYCEV", self)
+            self.zaycev_profile.setPersistentStoragePath(
+                os.path.join(profile_root, "storage")
+            )
+            self.zaycev_profile.setCachePath(os.path.join(profile_root, "cache"))
+            self.zaycev_profile.setPersistentCookiesPolicy(
+                QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
+            )
+            self.zaycev_profile.setHttpCacheType(
+                QWebEngineProfile.HttpCacheType.DiskHttpCache
+            )
+
             self.zaycev_browser = QWebEngineView(page)
             self.zaycev_browser.setObjectName("ZaycevOfficialBrowser")
+            official_page = QWebEnginePage(self.zaycev_profile, self.zaycev_browser)
+            self.zaycev_browser.setPage(official_page)
             self.zaycev_browser.setUrl(QUrl("https://zaycev.net/"))
             layout.addWidget(self.zaycev_browser, 1)
             self.zaycev_back_btn.clicked.connect(self.zaycev_browser.back)
@@ -2530,6 +2556,11 @@ class KraiMainWindow(QMainWindow):
         # The global transport strip belongs to music playback, not the video library.
         self.transport_bar.setVisible(key not in ("video", "zaycev"))
         self.page_header_lbl.setText(titles[key])
+        # The ZAYCEV page has its own search controls; keep KRAI's local
+        # library search visible and unchanged on all other sections.
+        self.search_input.setVisible(key != "zaycev")
+        self.sort_combo.setVisible(key != "zaycev")
+        self.scan_status_lbl.setVisible(key != "zaycev")
         for k, btn in self.nav_buttons.items():
             btn.setProperty("active", "true" if k == key else "false")
             btn.style().unpolish(btn)
