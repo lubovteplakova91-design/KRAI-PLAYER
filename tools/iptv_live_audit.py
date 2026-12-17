@@ -99,6 +99,8 @@ def probe_channel(channel, vlc_dir, app, widget, test_pause_resume=False, second
         "stream_host": urlparse(str(channel.get("url") or "")).hostname or "",
         "category": _channel_categories(channel),
         "libvlc_playing": False,
+        "playing_duration_seconds": 0.0,
+        "playback_duration_confirmed": False,
         "video_output": False,
         "video_frame_confirmed": False,
         "audio_loopback_detected": False,
@@ -158,12 +160,27 @@ def probe_channel(channel, vlc_dir, app, widget, test_pause_resume=False, second
                 result["reason"] = "LibVLC did not reach Playing"
                 return result
 
-            # Collect real output PCM while giving the decoder time to produce frames.
+            # Require a continuous Playing interval, not a transient startup state.
+            # The audio capture itself supplies regular sampling while the duration
+            # timer is running; a stream that ends early cannot pass this gate.
+            minimum_playback_seconds = max(5.0, float(seconds))
+            playing_started = time.monotonic()
             chunks = []
-            deadline = time.monotonic() + max(3.0, float(seconds))
-            while time.monotonic() < deadline and player.get_state() == vlc.State.Playing:
+            while time.monotonic() - playing_started < minimum_playback_seconds:
                 app.processEvents()
+                if player.get_state() != vlc.State.Playing:
+                    break
                 chunks.append(recorder.record(numframes=8192))
+            result["playing_duration_seconds"] = round(time.monotonic() - playing_started, 2)
+            result["playback_duration_confirmed"] = (
+                result["playing_duration_seconds"] >= minimum_playback_seconds
+                and player.get_state() == vlc.State.Playing
+            )
+            if not result["playback_duration_confirmed"]:
+                result["reason"] = (
+                    "LibVLC playback ended before the required continuous "
+                    f"{minimum_playback_seconds:.1f} seconds"
+                )
             baseline_rms = _rms(np, baseline)
             signal_rms = _rms(np, chunks)
             peak = max(
@@ -219,6 +236,7 @@ def probe_channel(channel, vlc_dir, app, widget, test_pause_resume=False, second
 
         result["verified"] = bool(
             result["libvlc_playing"]
+            and result["playback_duration_confirmed"]
             and result["video_frame_confirmed"]
             and result["audio_loopback_detected"]
         )
@@ -343,14 +361,49 @@ def main():
             "pause_and_resume_confirmed": bool(records and records[0].get("pause_confirmed") and records[0].get("resume_confirmed")),
             "human_audible_confirmation": "manual Windows 11 listening test required",
         },
+        "verified_channels": [
+            {
+                "name": item.get("channel", ""),
+                "stream_host": item.get("stream_host", ""),
+                "categories": item.get("category", []),
+                "playing_duration_seconds": item.get("playing_duration_seconds", 0.0),
+                "video_frame_confirmed": item.get("video_frame_confirmed", False),
+                "audio_loopback_detected": item.get("audio_loopback_detected", False),
+            }
+            for item in verified
+        ],
         "legal_note": "The public iptv-org list is discovery metadata only. Live tests require an explicitly supplied authorized playlist; no DRM, login, paywall or geo restriction is bypassed.",
     }
+    required_gates = (
+        "at_least_20_authorized_channels_found",
+        "at_least_10_channels_with_decoded_video_and_loopback_audio",
+        "at_least_5_categories_with_verified_channels",
+        "pause_and_resume_confirmed",
+    )
+    failed_gates = [name for name in required_gates if not summary["acceptance_gates"][name]]
+    if args.epg_url and not summary["acceptance_gates"]["epg_has_channel_matches"]:
+        failed_gates.append("epg_has_channel_matches")
+    if not args.authorized_playlist:
+        summary["acceptance_status"] = "skipped_no_authorized_playlist"
+        summary["failed_gates"] = []
+    elif failed_gates:
+        summary["acceptance_status"] = "failed"
+        summary["failed_gates"] = failed_gates
+    elif not args.epg_url:
+        summary["acceptance_status"] = "partial_epg_source_not_configured"
+        summary["failed_gates"] = []
+    else:
+        summary["acceptance_status"] = "automated_gates_passed_manual_audible_check_pending"
+        summary["failed_gates"] = []
     with output.open("w", encoding="utf-8") as stream:
         emit(stream, type="environment", platform=sys.platform, python=sys.version.split()[0])
         for record in records:
             emit(stream, type="channel", **record)
         emit(stream, type="summary", **summary)
     print(f"IPTV live audit written to {output}")
+    if summary["acceptance_status"] == "failed":
+        print("IPTV live acceptance failed: " + ", ".join(failed_gates), file=sys.stderr)
+        return 2
     return 0
 
 
