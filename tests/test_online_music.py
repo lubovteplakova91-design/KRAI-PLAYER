@@ -489,3 +489,83 @@ def test_lastfm_genre_tag_recommendations_do_not_invent_streams(monkeypatch):
     assert len(tracks) == 1
     assert tracks[0].stream_url == ""
     assert "Last.fm" in tracks[0].attribution
+
+
+
+def test_ccmixter_search_uses_public_api_and_only_https_cc_by_streams(monkeypatch):
+    provider = online.CCMixterProvider()
+    seen = []
+
+    xml = """<?xml version="1.0"?>
+    <rss version="2.0"
+         xmlns:dc="http://purl.org/dc/elements/1.1/"
+         xmlns:cc="http://creativecommons.org/ns#"
+         xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+      <channel>
+        <item>
+          <title>Allowed Track</title>
+          <link>https://ccmixter.org/files/artist/123</link>
+          <guid>track-123</guid>
+          <dc:creator>Test Artist</dc:creator>
+          <cc:license>https://creativecommons.org/licenses/by/4.0/</cc:license>
+          <itunes:duration>2:05</itunes:duration>
+          <enclosure url="https://ccmixter.org/content/artist/123.mp3" type="audio/mpeg"/>
+        </item>
+        <item>
+          <title>Non-commercial Track</title>
+          <link>https://ccmixter.org/files/artist/456</link>
+          <guid>track-456</guid>
+          <dc:creator>Test Artist</dc:creator>
+          <cc:license>https://creativecommons.org/licenses/by-nc/4.0/</cc:license>
+          <enclosure url="https://ccmixter.org/content/artist/456.mp3" type="audio/mpeg"/>
+        </item>
+        <item>
+          <title>Insecure Stream</title>
+          <link>https://ccmixter.org/files/artist/789</link>
+          <guid>track-789</guid>
+          <dc:creator>Test Artist</dc:creator>
+          <cc:license>https://creativecommons.org/licenses/by/4.0/</cc:license>
+          <enclosure url="http://ccmixter.org/content/artist/789.mp3" type="audio/mpeg"/>
+        </item>
+      </channel>
+    </rss>"""
+
+    def fake_xml_request(url, timeout=12):
+        seen.append(url)
+        return online.ET.fromstring(xml)
+
+    monkeypatch.setattr(online, "_xml_request", fake_xml_request)
+    tracks = provider.search("ambient", limit=10)
+
+    assert len(tracks) == 1
+    assert tracks[0].track_id == "track-123"
+    assert tracks[0].artist == "Test Artist"
+    assert tracks[0].duration_ms == 125_000
+    assert tracks[0].stream_url.endswith("123.mp3")
+    assert tracks[0].license_url.endswith("/by/4.0/")
+    assert "CC BY" in tracks[0].attribution
+    from urllib.parse import parse_qs, urlparse
+    params = parse_qs(urlparse(seen[0]).query)
+    assert params["f"] == ["rss"]
+    assert params["search"] == ["ambient"]
+    assert params["lic"] == ["by"]
+
+
+def test_ccmixter_rejects_missing_per_item_license(monkeypatch):
+    provider = online.CCMixterProvider()
+    xml = """<rss><channel><item>
+      <title>No license</title>
+      <link>https://ccmixter.org/files/artist/1</link>
+      <guid>1</guid>
+      <enclosure url="https://ccmixter.org/content/artist/1.mp3" type="audio/mpeg"/>
+    </item></channel></rss>"""
+    monkeypatch.setattr(
+        online, "_xml_request", lambda *args, **kwargs: online.ET.fromstring(xml)
+    )
+    assert provider.search("test") == []
+
+
+def test_ccmixter_is_registered_as_an_independent_provider():
+    providers = online.create_online_providers({})
+    assert "ccMixter" in providers
+    assert isinstance(providers["ccMixter"], online.CCMixterProvider)

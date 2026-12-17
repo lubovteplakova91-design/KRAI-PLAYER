@@ -121,6 +121,7 @@ def test_queue_navigation_skips_metadata_only_online_rows():
         play_queue=[current, metadata, next_online],
         queue_index=0,
         shuffle_enabled=False,
+        _is_radio_playback=lambda: False,
         _find_queue_index_for_current_media=lambda: 0,
         play_online_track=lambda item, queue=None: calls.append(("online", item)),
         play_media_item=lambda item, queue=None, prompt_resume=False: calls.append(("local", item)),
