@@ -276,6 +276,26 @@ def parse_xmltv(text: str) -> tuple[dict[str, dict], list[EPGProgramme]]:
     return channels, programmes
 
 
+def load_xmltv_file(path: str) -> tuple[dict[str, dict], list[EPGProgramme]]:
+    file_path = Path(path).expanduser()
+    if not file_path.is_file():
+        raise IPTVError("XMLTV-файл не найден.")
+    max_bytes = 15 * 1024 * 1024
+    try:
+        payload = file_path.read_bytes()
+        if len(payload) > max_bytes:
+            raise IPTVError("XMLTV-файл превышает лимит 15 МБ.")
+        if file_path.suffix.casefold() == ".gz":
+            with gzip.GzipFile(fileobj=io.BytesIO(payload)) as archive:
+                payload = archive.read(max_bytes + 1)
+            if len(payload) > max_bytes:
+                raise IPTVError("Распакованный XMLTV превышает лимит 15 МБ.")
+        content = payload.decode("utf-8-sig", errors="replace")
+    except OSError as exc:
+        raise IPTVError(f"Не удалось прочитать XMLTV-файл: {exc}") from exc
+    return parse_xmltv(content)
+
+
 def load_xmltv_url(url: str, timeout: float = 12.0) -> tuple[dict[str, dict], list[EPGProgramme]]:
     return parse_xmltv(fetch_text(url, max_bytes=MAX_XMLTV_BYTES, timeout=timeout))
 
