@@ -12,9 +12,35 @@ def _app():
     return app or QApplication([])
 
 
+def _music_list():
+    playlist = QListWidget()
+    playlist.setObjectName("MusicPlaylist")
+    playlist.setSelectionMode(QListWidget.SingleSelection)
+    playlist.setSelectionBehavior(QListWidget.SelectRows)
+    playlist.setStyleSheet("""
+        QListWidget#MusicPlaylist::item {
+            color: #D7DEE8;
+            border: 1px solid transparent;
+            border-radius: 8px;
+            padding: 9px 11px;
+        }
+        QListWidget#MusicPlaylist::item:hover {
+            background: rgba(117, 151, 177, 0.22);
+            border: 1px solid rgba(164, 193, 214, 0.30);
+        }
+        QListWidget#MusicPlaylist::item:selected {
+            background: rgba(104, 132, 155, 0.58);
+            border: 1px solid rgba(205, 220, 232, 0.68);
+            color: #FFFFFF;
+        }
+    """)
+    playlist.setItemDelegate(PlayingTrackIndicatorDelegate(playlist))
+    return playlist
+
+
 def test_playing_marker_does_not_replace_manual_music_selection(tmp_path):
     _app()
-    playlist = QListWidget()
+    playlist = _music_list()
     first_path = str(tmp_path / "first.mp3")
     second_path = str(tmp_path / "second.mp3")
     first = QListWidgetItem("First")
@@ -32,9 +58,73 @@ def test_playing_marker_does_not_replace_manual_music_selection(tmp_path):
     KraiMainWindow._sync_music_list_current_track(owner)
 
     assert playlist.currentItem() is second
-    assert first.background().color() == QColor("#344B5C")
+    assert second.isSelected()
+    assert first.isSelected() is False
+    assert first.background().color() == PlayingTrackIndicatorDelegate.PLAYING_BACKGROUND
     assert first.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is True
-    assert second.background().color() == QColor(0, 0, 0, 0)
+    assert second.background().color().alpha() == 0
+    playlist.deleteLater()
+
+
+def test_playing_delegate_paints_full_row_not_a_narrow_side_bar():
+    app = _app()
+    playlist = _music_list()
+    delegate = playlist.itemDelegate()
+    item = QListWidgetItem("")
+    item.setData(delegate.PLAYING_ROLE, True)
+    item.setBackground(delegate.PLAYING_BACKGROUND)
+    playlist.addItem(item)
+
+    option = QStyleOptionViewItem()
+    option.initFrom(playlist)
+    option.widget = playlist
+    option.rect = QRect(0, 0, 220, 48)
+    # Force both visual states that previously competed with the playback
+    # marker; the playback state must win without changing QListWidget selection.
+    option.state |= option.state.__class__.State_Selected
+    option.state |= option.state.__class__.State_MouseOver
+
+    image = QImage(220, 48, QImage.Format_ARGB32)
+    image.fill(QColor("#000000"))
+    painter = QPainter(image)
+    delegate.paint(painter, option, playlist.model().index(0, 0))
+    painter.end()
+
+    expected = delegate.PLAYING_BACKGROUND
+    for point in ((20, 24), (70, 24), (110, 24), (160, 24), (200, 24)):
+        assert image.pixelColor(*point) == expected, (
+            f"playing row was not filled at {point}: {image.pixelColor(*point).name()}"
+        )
+    # No white indicator bar is painted on the left edge.
+    assert image.pixelColor(4, 24) != QColor("#FFFFFF")
+    playlist.deleteLater()
+
+
+def test_playing_marker_moves_to_next_track_and_previous_row_loses_fill():
+    _app()
+    playlist = _music_list()
+    first = QListWidgetItem("First")
+    first.setData(Qt.UserRole, {"file_path": "C:/music/first.mp3"})
+    second = QListWidgetItem("Second")
+    second.setData(Qt.UserRole, {"file_path": "C:/music/second.mp3"})
+    playlist.addItem(first)
+    playlist.addItem(second)
+    owner = SimpleNamespace(
+        engine=SimpleNamespace(current_path="C:/music/first.mp3"),
+        music_list=playlist,
+    )
+
+    KraiMainWindow._sync_music_list_current_track(owner)
+    assert first.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is True
+    assert first.background().color() == PlayingTrackIndicatorDelegate.PLAYING_BACKGROUND
+    assert second.background().color().alpha() == 0
+
+    owner.engine.current_path = "C:/music/second.mp3"
+    KraiMainWindow._sync_music_list_current_track(owner)
+    assert first.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is False
+    assert first.background().color().alpha() == 0
+    assert second.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is True
+    assert second.background().color() == PlayingTrackIndicatorDelegate.PLAYING_BACKGROUND
     playlist.deleteLater()
 
 
@@ -99,63 +189,3 @@ def test_online_search_refresh_restores_marker_for_already_playing_stream():
     assert results.count() == 1
     assert results.item(0).background().color() == QColor("#344B5C")
     results.deleteLater()
-
-
-
-def test_playing_marker_delegate_paints_white_bar_without_affecting_inactive_rows():
-    app = _app()
-    playlist = QListWidget()
-    delegate = PlayingTrackIndicatorDelegate(playlist)
-    playlist.setItemDelegate(delegate)
-    item = QListWidgetItem("Playing track")
-    item.setData(delegate.PLAYING_ROLE, True)
-    playlist.addItem(item)
-
-    option = QStyleOptionViewItem()
-    option.initFrom(playlist)
-    option.widget = playlist
-    option.rect = QRect(0, 0, 180, 44)
-
-    image = QImage(180, 44, QImage.Format_ARGB32)
-    image.fill(QColor("#344B5C"))
-    painter = QPainter(image)
-    delegate.paint(painter, option, playlist.model().index(0, 0))
-    painter.end()
-    assert image.pixelColor(3, 22) == QColor("#FFFFFF")
-    assert image.pixelColor(12, 22) != QColor("#FFFFFF")
-
-    item.setData(delegate.PLAYING_ROLE, False)
-    inactive = QImage(180, 44, QImage.Format_ARGB32)
-    inactive.fill(QColor("#344B5C"))
-    painter = QPainter(inactive)
-    delegate.paint(painter, option, playlist.model().index(0, 0))
-    painter.end()
-    assert inactive.pixelColor(3, 22) != QColor("#FFFFFF")
-    playlist.deleteLater()
-
-
-def test_playing_marker_moves_to_the_next_track_after_switch():
-    _app()
-    playlist = QListWidget()
-    first = QListWidgetItem("First")
-    first.setData(Qt.UserRole, {"file_path": "C:/music/first.mp3"})
-    second = QListWidgetItem("Second")
-    second.setData(Qt.UserRole, {"file_path": "C:/music/second.mp3"})
-    playlist.addItem(first)
-    playlist.addItem(second)
-    owner = SimpleNamespace(
-        engine=SimpleNamespace(current_path="C:/music/first.mp3"),
-        music_list=playlist,
-    )
-
-    KraiMainWindow._sync_music_list_current_track(owner)
-    assert first.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is True
-    assert second.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is False
-
-    owner.engine.current_path = "C:/music/second.mp3"
-    KraiMainWindow._sync_music_list_current_track(owner)
-    assert first.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is False
-    assert first.background().color() == QColor(0, 0, 0, 0)
-    assert second.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is True
-    assert second.background().color() == QColor("#344B5C")
-    playlist.deleteLater()
