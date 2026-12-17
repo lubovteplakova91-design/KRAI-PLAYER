@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import Qt, QRect
 from PySide6.QtGui import QColor, QImage, QPainter
-from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QStyleOptionViewItem
+from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QStyle, QStyleOptionViewItem
 
 from krai_player.ui.main_window import KraiMainWindow, PlayingTrackIndicatorDelegate
 
@@ -81,8 +81,8 @@ def test_playing_delegate_paints_full_row_not_a_narrow_side_bar():
     option.rect = QRect(0, 0, 220, 48)
     # Force both visual states that previously competed with the playback
     # marker; the playback state must win without changing QListWidget selection.
-    option.state |= option.state.__class__.State_Selected
-    option.state |= option.state.__class__.State_MouseOver
+    option.state |= QStyle.StateFlag.State_Selected
+    option.state |= QStyle.StateFlag.State_MouseOver
 
     image = QImage(220, 48, QImage.Format_ARGB32)
     image.fill(QColor("#000000"))
