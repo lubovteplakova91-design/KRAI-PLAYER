@@ -36,9 +36,39 @@ def emit(stream, **record):
     stream.flush()
 
 
-def install_request_trace(stream):
-    """Trace API/redirect status without logging query strings or auth headers."""
+def install_request_trace(stream, query_context):
+    """Trace API/redirect status and payload counts without secrets or response bodies."""
     original = online_music.urlopen
+    original_json = online_music._json_request
+
+    def traced_json(url, headers=None, data=None, timeout=12):
+        payload = original_json(url, headers=headers, data=data, timeout=timeout)
+        parts = urlsplit(url)
+        raw_count = None
+        stream_fields = []
+        if parts.path.endswith("/advancedsearch.php"):
+            raw_count = len(payload.get("response", {}).get("docs", []))
+        elif "/metadata/" in parts.path:
+            raw_count = len(payload.get("files", []))
+        elif parts.path.endswith("/tracks/search"):
+            raw_count = len(payload.get("data", []))
+        elif parts.path.rstrip("/").endswith("/tracks"):
+            raw_count = len(payload) if isinstance(payload, list) else len(payload.get("results", []))
+        elif parts.path.endswith("/streams") and isinstance(payload, dict):
+            stream_fields = sorted(key for key, value in payload.items()
+                                   if key.endswith("_url") and value)
+        emit(
+            stream,
+            type="provider_payload",
+            query=query_context.get("query", ""),
+            host=parts.hostname or "",
+            path=parts.path,
+            raw_count=raw_count,
+            stream_fields=stream_fields,
+        )
+        return payload
+
+    online_music._json_request = traced_json
 
     def traced(request, timeout=12):
         raw_url = request.full_url if hasattr(request, "full_url") else str(request)
@@ -175,7 +205,8 @@ def main() -> int:
     providers = create_online_providers()
     tested_libvlc = set()
     with output.open("w", encoding="utf-8") as stream:
-        install_request_trace(stream)
+        query_context = {"query": ""}
+        install_request_trace(stream, query_context)
         emit(
             stream,
             type="environment",
@@ -192,6 +223,7 @@ def main() -> int:
             queries=list(QUERIES),
         )
         for query in QUERIES:
+            query_context["query"] = query
             for name, provider in providers.items():
                 started = time.monotonic()
                 try:
