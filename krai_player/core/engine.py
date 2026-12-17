@@ -119,6 +119,9 @@ class KraiPlaybackEngine(QObject):
         self._eq_bands: list[float] = [0.0] * 10
         self._spectrum_worker: AudioSpectrumWorker | None = None
         self._spectrum_error_reported = False
+        self._spectrum_wanted = False
+        self._spectrum_restart_requested = False
+        self._spectrum_shutdown_requested = False
         self._volume = DEFAULT_VOLUME
         self._muted = False
         self._crossfade_player = None
@@ -932,67 +935,97 @@ class KraiPlaybackEngine(QObject):
         self.seek_ms(cur + delta_ms)
 
     def _start_audio_spectrum(self):
+        """Start or schedule loopback capture without blocking the GUI thread."""
+        if self._spectrum_shutdown_requested:
+            return False
+
         worker = self._spectrum_worker
         if worker is not None:
             try:
-                if worker.isRunning() and not worker.isInterruptionRequested():
-                    return
-                if worker.isRunning() and not worker.wait(2500):
-                    self.error_occurred.emit(
-                        "WASAPI capture did not stop before restart; visualizer remains idle."
-                    )
-                    return
+                running = worker.isRunning()
+                interrupted = worker.isInterruptionRequested() if running else True
             except RuntimeError:
-                pass
-            self._spectrum_worker = None
+                running = False
+                interrupted = False
 
+            if running:
+                if interrupted:
+                    # Keep the old QThread alive until its finished signal arrives.
+                    # The finished handler starts at most one replacement worker.
+                    self._spectrum_restart_requested = True
+                return not interrupted
+
+            # QThread has exited but its queued finished callback may not have
+            # been delivered yet. Let that callback release it and restart.
+            self._spectrum_restart_requested = True
+            return False
+
+        self._spectrum_restart_requested = False
         worker = AudioSpectrumWorker(self)
         worker.spectrum_ready.connect(self.spectrum_updated.emit)
         worker.capture_error.connect(self._on_spectrum_capture_error)
         worker.finished.connect(self._on_audio_spectrum_worker_finished)
         self._spectrum_worker = worker
         worker.start()
+        return True
 
-    def _on_audio_spectrum_worker_finished(self):
-        worker = self.sender()
-        if worker is None:
+    def _cleanup_audio_spectrum_worker(self, worker):
+        """Release one finished worker and honor a pending restart exactly once."""
+        if worker is None or self._spectrum_worker is not worker:
             return
-        if self._spectrum_worker is worker:
-            self._spectrum_worker = None
+
+        self._spectrum_worker = None
         try:
             worker.deleteLater()
         except RuntimeError:
             pass
 
-    def _stop_audio_spectrum(self):
+        restart_requested = self._spectrum_restart_requested
+        self._spectrum_restart_requested = False
+        if (
+            restart_requested
+            and self._spectrum_wanted
+            and not self._spectrum_shutdown_requested
+        ):
+            self._start_audio_spectrum()
+
+    def _on_audio_spectrum_worker_finished(self):
+        self._cleanup_audio_spectrum_worker(self.sender())
+
+    def _stop_audio_spectrum(self, wait: bool = False):
+        """Request capture shutdown; never wait in ordinary playback/UI transitions."""
+        self._spectrum_restart_requested = False
         worker = self._spectrum_worker
         if worker is None:
             return True
         try:
             if worker.isRunning():
                 worker.stop_capture()
+                if not wait:
+                    return False
                 if not worker.wait(2500):
                     self.error_occurred.emit(
                         "WASAPI capture did not stop within 2.5 seconds."
                     )
                     return False
         except RuntimeError:
-            pass
-        if self._spectrum_worker is worker:
-            self._spectrum_worker = None
-        try:
-            worker.deleteLater()
-        except RuntimeError:
-            pass
+            if self._spectrum_worker is worker:
+                self._spectrum_worker = None
+            return True
+
+        self._cleanup_audio_spectrum_worker(worker)
         return True
 
     def _set_audio_spectrum_active(self, active: bool):
-        # WASAPI is a system loopback source; capture only while unmuted audio is playing.
+        # WASAPI loopback lifecycle is asynchronous so a driver/recorder shutdown
+        # can never stall the Qt event thread during pause or page transitions.
         should_run = bool(
             active
             and self.current_media_info.get("media_type") == "audio"
             and not self.is_muted()
+            and not self._spectrum_shutdown_requested
         )
+        self._spectrum_wanted = should_run
         if should_run:
             self._start_audio_spectrum()
         else:
@@ -1482,7 +1515,12 @@ class KraiPlaybackEngine(QObject):
     def release(self):
         self.poll_timer.stop()
         self._cancel_crossfade()
-        self._stop_audio_spectrum()
+        self._spectrum_shutdown_requested = True
+        self._spectrum_wanted = False
+        self._spectrum_restart_requested = False
+        # Application shutdown coordinates the worker through closeEvent; this
+        # bounded wait is a final safety net for direct engine release callers.
+        self._stop_audio_spectrum(wait=True)
         if self.player:
             self.player.stop()
             self.player.release()
