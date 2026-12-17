@@ -6629,12 +6629,12 @@ class KraiMainWindow(QMainWindow):
         provider_key = getattr(self, "_online_provider_key", "all")
         if provider_key != "all" and provider_key not in enabled_providers:
             return
-        self._online_page = int(getattr(self, "_online_page_index", 0)) + 1
+        self._online_page_index = int(getattr(self, "_online_page_index", 0)) + 1
         self.online_search_button.setEnabled(False)
         self.online_cancel_button.setEnabled(True)
         self.online_next_page_button.setEnabled(False)
         self.online_status_lbl.setText(
-            f"Загружаем страницу {self._online_page + 1} из поддерживаемых каталогов…"
+            f"Загружаем страницу {self._online_page_index + 1} из поддерживаемых каталогов…"
         )
         worker = OnlineSearchWorker(
             enabled_providers,
