@@ -51,6 +51,11 @@ def _time_window(position, duration, *, remaining=False, media_type="video"):
         get_position_ms=lambda: position,
         get_duration_ms=lambda: duration,
     )
+    fullscreen_total = Label()
+    fullscreen_total.setText(
+        f"{duration // 60000:02d}:{(duration // 1000) % 60:02d}"
+        if duration > 0 else "—:—"
+    )
     return SimpleNamespace(
         engine=engine,
         db=db,
@@ -64,7 +69,7 @@ def _time_window(position, duration, *, remaining=False, media_type="video"):
         video_cur_time_lbl=Label(),
         video_remaining_time_lbl=Label(),
         fullscreen_cur_time_lbl=Label(),
-        fullscreen_tot_time_lbl=Label(),
+        fullscreen_tot_time_lbl=fullscreen_total,
         _ab_repeat_a_ms=None,
         _ab_repeat_b_ms=None,
         _ab_repeat_seek_in_progress=False,
@@ -116,7 +121,7 @@ def test_elapsed_remaining_toggle_is_shared_with_fullscreen_controls():
     assert window.db.values["time_display_mode"] == "remaining"
     assert window.cur_time_lbl.text == "−01:00"
     assert window.fullscreen_cur_time_lbl.text == "−01:00"
-    assert window.fullscreen_tot_time_lbl.text == ""
+    assert window.fullscreen_tot_time_lbl.text == "01:30"
 
 
 def test_remaining_mode_uses_real_duration_for_fullscreen_total_label():
