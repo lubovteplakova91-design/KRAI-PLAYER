@@ -6600,7 +6600,7 @@ class KraiMainWindow(QMainWindow):
         self._online_query = query
         self._online_provider_key = provider_key
         self._online_search_filters = dict(search_filters)
-        self._online_page = 0
+        self._online_page_index = 0
         self.online_next_page_button.setEnabled(False)
         worker = OnlineSearchWorker(
             enabled_providers, provider_key, query, self,
@@ -6629,7 +6629,7 @@ class KraiMainWindow(QMainWindow):
         provider_key = getattr(self, "_online_provider_key", "all")
         if provider_key != "all" and provider_key not in enabled_providers:
             return
-        self._online_page = int(getattr(self, "_online_page", 0)) + 1
+        self._online_page = int(getattr(self, "_online_page_index", 0)) + 1
         self.online_search_button.setEnabled(False)
         self.online_cancel_button.setEnabled(True)
         self.online_next_page_button.setEnabled(False)
@@ -6642,7 +6642,7 @@ class KraiMainWindow(QMainWindow):
             getattr(self, "_online_query", ""),
             self,
             filters=getattr(self, "_online_search_filters", {}),
-            page=self._online_page,
+            page=self._online_page_index,
         )
         worker.results_ready.connect(self._on_online_results_ready)
         worker.finished.connect(self._on_online_search_finished)
@@ -6658,7 +6658,7 @@ class KraiMainWindow(QMainWindow):
         ]
         previous_tracks = (
             list(getattr(self, "online_tracks", []) or [])
-            if int(getattr(self, "_online_page", 0)) > 0 else []
+            if int(getattr(self, "_online_page_index", 0)) > 0 else []
         )
         self.online_tracks = _deduplicate_online_tracks(
             previous_tracks + incoming_tracks
