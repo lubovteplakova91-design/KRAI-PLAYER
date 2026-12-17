@@ -48,7 +48,16 @@ def _channel_identity(channel):
     channel_id = str(channel.get("tvg_id") or "").split("@", 1)[0].strip().casefold()
     if channel_id:
         return "id:" + channel_id
-    name = unicodedata.normalize("NFKC", str(channel.get("name") or "")).casefold()
+    name = unicodedata.normalize("NFKC", str(channel.get("name") or "")).casefold().strip()
+    if name.endswith(")"):
+        base, separator, suffix = name.rpartition("(")
+        suffix = suffix[:-1].strip()
+        quality_suffix = (
+            suffix in {"sd", "hd", "fhd", "uhd"}
+            or (suffix[:-1].isdigit() and suffix[-1:] in {"p", "i"})
+        )
+        if separator and quality_suffix:
+            name = base.strip()
     name = "".join(char for char in name if char.isalnum())
     if name:
         return "name:" + name
