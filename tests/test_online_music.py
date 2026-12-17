@@ -427,3 +427,65 @@ def test_cross_catalog_dedup_does_not_merge_distinct_album_versions():
     ]
 
     assert len(_deduplicate_online_tracks(records)) == 2
+
+
+def test_lastfm_similar_tracks_are_real_metadata_only_recommendations(monkeypatch):
+    provider = online.LastFmProvider(api_key="test-key")
+    seen = []
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        seen.append(url)
+        return {"similartracks": {"track": [{
+            "name": "Похожая композиция", "artist": {"name": "Другой артист"},
+            "match": "0.87", "url": "https://www.last.fm/music/other/_/similar",
+        }]}}
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    tracks = provider.similar_tracks("Seed Artist", "Seed Track", limit=12)
+    assert len(tracks) == 1
+    assert tracks[0].title == "Похожая композиция"
+    assert tracks[0].artist == "Другой артист"
+    assert tracks[0].stream_url == ""
+    assert "track.getSimilar" in seen[0]
+    assert "artist=Seed+Artist" in seen[0]
+
+
+def test_lastfm_similar_artists_and_top_albums_are_metadata_only(monkeypatch):
+    provider = online.LastFmProvider(api_key="test-key")
+    methods = []
+
+    def fake_call(method, **params):
+        methods.append((method, params))
+        if method == "artist.getSimilar":
+            return {"similarartists": {"artist": [{
+                "name": "Similar Artist", "match": "0.72",
+                "url": "https://www.last.fm/music/Similar+Artist",
+            }]}}
+        if method == "artist.getTopAlbums":
+            return {"topalbums": {"album": [{
+                "name": "Album", "artist": {"name": "Seed Artist"},
+                "url": "https://www.last.fm/music/Seed+Artist/Album",
+            }]}}
+        raise AssertionError(method)
+
+    monkeypatch.setattr(provider, "_call_api", fake_call)
+    artists = provider.similar_artists("Seed Artist", limit=5)
+    albums = provider.top_albums("Seed Artist", limit=5)
+    assert artists[0]["name"] == "Similar Artist"
+    assert artists[0]["playback_status"] == "metadata_only"
+    assert albums[0]["name"] == "Album"
+    assert albums[0]["playback_status"] == "metadata_only"
+    assert [entry[0] for entry in methods] == ["artist.getSimilar", "artist.getTopAlbums"]
+
+
+def test_lastfm_genre_tag_recommendations_do_not_invent_streams(monkeypatch):
+    provider = online.LastFmProvider(api_key="test-key")
+    monkeypatch.setattr(provider, "_call_api", lambda method, **params: {
+        "tracks": {"track": [{
+            "name": "Tagged track", "artist": {"name": "Tagged artist"},
+            "url": "https://www.last.fm/music/Tagged+artist/_/Tagged+track",
+        }]}
+    })
+    tracks = provider.tag_top_tracks("dark ambient", limit=10)
+    assert len(tracks) == 1
+    assert tracks[0].stream_url == ""
+    assert "Last.fm" in tracks[0].attribution
