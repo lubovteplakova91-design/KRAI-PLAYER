@@ -3068,12 +3068,30 @@ class KraiMainWindow(QMainWindow):
             item for item in self.iptv_channels
             if not item.get("source_id") or str(item.get("source_id")) in enabled_source_ids
         ]
+        source_priority = {
+            str(source.get("id")): int(source.get("priority", 0))
+            for source in self.iptv_library.sources()
+        }
         channels.sort(key=lambda c: (
             0 if str(c.get("country", "")).casefold() in ("ru", "russia", "россия")
                  or str(c.get("language", "")).casefold() in ("ru", "rus", "russian", "русский") else 1,
+            source_priority.get(str(c.get("source_id") or ""), 9999),
             str(c.get("name", "")).casefold(),
         ))
-        groups = sorted({str(c.get("group") or "Без категории") for c in channels}, key=str.casefold)
+        unique_channels = []
+        seen_urls = set()
+        for channel in channels:
+            url_key = str(channel.get("url") or "").casefold()
+            if not url_key or url_key in seen_urls:
+                continue
+            seen_urls.add(url_key)
+            unique_channels.append(channel)
+        channels = unique_channels
+        groups = sorted(
+            {str(c.get("group") or "Без категории") for c in channels}
+            | {str(category) for c in channels for category in (c.get("categories") or []) if category},
+            key=str.casefold,
+        )
         self.iptv_group_combo.blockSignals(True)
         self.iptv_group_combo.clear()
         self.iptv_group_combo.addItem("Все категории", "")
@@ -3095,10 +3113,14 @@ class KraiMainWindow(QMainWindow):
         country = str(self.iptv_country_combo.currentData() or "")
         filtered = []
         for channel in channels:
-            haystack = " ".join(str(channel.get(k) or "") for k in ("name", "country", "language", "group", "tvg_id")).casefold()
+            haystack = " ".join(
+                [str(channel.get(k) or "") for k in ("name", "country", "language", "group", "tvg_id")]
+                + [str(value) for value in (channel.get("categories") or [])]
+            ).casefold()
             if query and query not in haystack:
                 continue
-            if group and str(channel.get("group") or "Без категории") != group:
+            channel_categories = set(channel.get("categories") or [])
+            if group and group != str(channel.get("group") or "Без категории") and group not in channel_categories:
                 continue
             if country and str(channel.get("country") or "").upper() != country:
                 continue
