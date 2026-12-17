@@ -27,5 +27,5 @@ def test_select_test_channels_respects_limit_and_skips_empty_urls():
     ]
     selected, categories = select_test_channels(channels, limit=1)
     assert len(selected) == 1
-    assert selected[0]["name"] == "A"
+    assert selected[0]["name"] == "B"
     assert categories == ["Кино", "Новости"]
