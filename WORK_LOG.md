@@ -55,3 +55,15 @@
 - Source inspection found the \`.issig\` argument used two backslashes before \`s\` in a PowerShell string. The corrected build script now uses a single-quoted pattern with one backslash; a regression test extracts and checks the exact pattern against a sample \`file-hash\` record.
 - #293 is independently confirmed successful, but its artifact is tied to older SHA \`2d2e453...\`; it is not the latest candidate.
 - The repair itself does not establish product acceptance. The next Windows build must pass before any installer claim for this candidate; real playback and physical Windows 11 behavior remain unverified.
+
+
+## Update — Video / Music / Fullscreen UI regression work (2026-12-17)
+
+- Branch: audit-repair-20261217; PR #5 remains open and unmerged. No changes to KRAI-PLAYER (base/main).
+- Code inspection found that _video_queue_actions_layout was never saved, although the resize handler expected it. This meant queue action buttons did not receive the responsive direction update.
+- Code inspection also found first-show timing weakness: both video action layouts were recalculated only in the main-window resize handler, not after QStackedWidget first exposed VideoPage.
+- Production fix in krai_player/ui/main_window.py: store the queue action layout; centralize responsive direction updates; schedule nested VideoPage layout activation after first show and page return; force a guarded LibVLC bind to the active surface HWND after the page geometry is applied.
+- Structural separation test added to confirm the visualizer/equalizer/music playlist are descendants of MusicPage and not VideoPage. Native video and overlay lifecycle tests remain in tests/test_video_output_lifecycle.py.
+- Commit 0e5a93d66697c5592975d7486e63ffc2d9ff91dc: production code plus tests. Its first PR-check run exposed 3 test-fixture omissions (two fake page-switch owners lacked the new scheduling method; the page-builder harness lacked a fake engine). No production runtime failure was reported by those failures.
+- Commit 448cdcd858aaf656844ad2e0fe6388ea01d1ecc8: fixed those test harnesses and asserted the post-return layout sync. CI must pass on this exact SHA before claiming automated acceptance.
+- Windows 11 physical monitor/frame/Z-order/seek acceptance is not available from offscreen CI. It remains outstanding and will not be marked done based on mocked LibVLC or runner startup.

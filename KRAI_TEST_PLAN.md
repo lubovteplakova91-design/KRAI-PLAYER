@@ -229,3 +229,35 @@ Added `tests/test_shortcuts.py`:
 - N/P do not steal typed characters from QLineEdit, QTextEdit or QPlainTextEdit.
 
 Evidence level for these new checks will be L2 (shortcut unit tests), L3 (frozen EXE startup) and L5 (runner-local install/launch/uninstall simulation) only after the current candidate workflow completes successfully. The runner simulation is not a clean physical Windows 11 PC and does not replace L4 hardware/manual tests.
+
+
+## MAN-VID-UI-REG-01 — Video / Music / Fullscreen UI regression
+
+Covers PRJ-006, PRJ-009, UI-011, UI-014–UI-016 and VID-049–VID-063. This suite is mandatory after any change to QStackedWidget, VideoSurface, fullscreen ownership, window geometry, or music-page widget parenting.
+
+### Required scenarios
+
+1. Cold launch → Video; verify page index, VideoSurface geometry, actual HWND and the two video action rows on first show.
+2. Cold launch → Music → Video; verify the music widgets remain in the Music page and LibVLC is rebound to the visible VideoSurface.
+3. Video → Music → Video; repeat 20 cycles, retaining the native parent and forcing a same-HWND LibVLC rebind after each return.
+4. Video → Fullscreen → Music → Video; verify fullscreen controller/controls are torn down before Music is shown, then verify a fresh Video bind after return.
+5. Video → Fullscreen → Exit → Fullscreen; repeat at least 20 cycles and compare surface/page rectangles and HWND identity.
+6. Video → Video library / playback queue interaction → Video; verify toolbars and list-panel visibility do not leave the page in an intermediate layout.
+7. Video → next/previous episode → Fullscreen; verify media replacement does not invalidate the fullscreen target or hide controls.
+8. Minimize and restore while fullscreen; verify controller and lower transport overlay are restored, timers restart once, and the panel returns to the bottom of the owner window.
+9. Alternate Music/Video repeatedly at compact and wide window sizes; verify both video action rows reflow from the final panel width and the music splitter never reparents into Video.
+10. Close and restart the application; verify startup selects Video, the Video layout is complete on first display, and no visualizer/equalizer widget is a descendant of VideoPage.
+
+### Automated acceptance coverage
+
+- tests/test_video_output_lifecycle.py: native surface identity, generation/path guards, forced rebind, page round-trips, 20 fullscreen cycles, episode replacement, controls overlay positioning/auto-hide/restore, and first-show layout sync.
+- tests/test_video_output_lifecycle.py: builder-level ownership check confirms NeonVisualizerWidget, EQ and MusicPlaylist remain inside MusicPage and are absent from VideoPage.
+- CI runs with QT_QPA_PLATFORM=offscreen. These tests verify Qt layout/visibility contracts and mocked LibVLC bind calls, not actual visible frames or Z-order on physical Windows.
+
+### Required Windows 11 x64 manual acceptance (L4/L5)
+
+Use a real video with moving frames and a visible bottom transport overlay. Capture a screen recording for scenarios 1–10. Record Windows version/build, display resolution, scaling/DPI, monitor count, exact app SHA, installed LibVLC version and logs containing main HWND, VideoSurface HWND, LibVLC-bound HWND, page/surface rectangles, screen/DPR and has_vout.
+
+**PASS:** all ten sequences complete without needing a corrective tab switch; the same visible surface owns LibVLC output; the bottom panel stays aligned, responds to the bottom mouse hot-zone, all buttons and seek work, and the overlay auto-hides/reappears. Music EQ/visualizer remain Music-only. Install, launch and uninstall the exact candidate installer successfully.
+
+**Evidence rule:** offscreen CI and a runner-local install/start/uninstall are L2/L3/L5 runner evidence only. They do not satisfy L4 physical Windows 11 frame rendering, audio output, real Z-order, DPI or interaction acceptance. Do not mark related IDs DONE/VERIFIED until the manual evidence is attached to the exact SHA.

@@ -613,3 +613,18 @@ The detailed 286-ID matrix remains in this tracker. Existing snapshot counts are
 
 ### Обязательная ручная приёмка Windows 11 x64
 Проверить реальное устройство вывода и системный микшер: KRAI slider, числовое значение, Windows master slider и слышимый выход; затем повторить изменения через Windows Settings/Quick Settings, аппаратные Volume Up/Down/Mute клавиши, смену default playback device, mute/unmute, запуск/остановку треков и переходы main/fullscreen/mini. Записать Windows build, устройство/драйвер, LibVLC 3.0.21, исходное и конечное значения и видео/логи. До получения этих доказательств все AUD-018–AUD-030 остаются PARTIAL/BROKEN/UNVERIFIED; никаких VERIFIED/DONE по громкости.
+
+
+## Candidate delta — Video / Music / Fullscreen UI regression (2026-12-17)
+
+Baseline status columns above are intentionally preserved. The new implementation work is candidate-branch evidence only and does not retroactively change baseline acceptance.
+
+- A concrete layout defect was found: _video_queue_actions_layout was read by KraiMainWindow.resizeEvent but was never assigned when the queue actions row was created. The queue row therefore did not participate in the responsive button reflow.
+- Both video action rows were recalculated only by the main-window resize event. First display of a QStackedWidget page does not guarantee a matching QMainWindow.resizeEvent; the first page show could retain a stale row direction. A page-show/page-return sync now activates the nested layouts and recalculates directions using actual panel widths.
+- Video return previously queued the generic HWND rebind path with force=False. LibVLC can discard its per-media vout while the native child HWND number remains unchanged. The post-layout Video-page sync now reattaches with force=True, guarded by current page/path and the existing HWND lifecycle checks.
+- Added structural page ownership coverage for the visualizer/equalizer/music playlist versus VideoPage. Static source/layout inspection shows the visualizer host and EQ belong to MusicPage; no independent production path was found that deliberately places them over VideoPage. A Windows runtime screenshot is still required to rule out a platform-specific native Z-order/compositing defect.
+- Fullscreen transport overlay implementation already positions the tool window on controller move/resize/show/screen changes, raises it above the native video child, auto-hides at idle, and restores after owner hide/show. Existing tests exercise these contracts; the new Video-page sync ensures the windowed page and native surface are settled after a tab return.
+- Candidate files: krai_player/ui/main_window.py, tests/test_video_output_lifecycle.py.
+- Relevant IDs: VID-049–VID-061 (HWND, layout, DPI, rebind and runtime evidence); VID-063 (overlay separation); UI-011, UI-014, UI-015, UI-016; PRJ-006, PRJ-009.
+- Commit 0e5a93d introduced the production layout/rebind synchronization and initial regression tests. Commit 448cdcd repaired the tests' SimpleNamespace fixtures to model the new page-sync method. CI result for 0e5a93d was 150 passed / 3 failed due incomplete fixtures; the corrected commit's run is pending.
+- No L4 physical Windows 11 acceptance has been performed. All affected requirements remain PARTIAL/UNVERIFIED as appropriate until runtime proof exists.
