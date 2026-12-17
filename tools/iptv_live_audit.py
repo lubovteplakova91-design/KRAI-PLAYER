@@ -53,7 +53,7 @@ def _sustained_playback_confirmed(duration_seconds, requested_seconds=5.0):
     return duration >= required
 
 
-def select_test_channels(channels, limit=10):
+def select_test_channels(channels, limit=20):
     """Choose distinct HTTPS channels while spreading picks across categories."""
     candidates = []
     seen = set()
@@ -282,7 +282,7 @@ def main():
     parser.add_argument("--epg-url", default=os.environ.get("KRAI_IPTV_EPG_URL", ""))
     parser.add_argument("--output", default="iptv-live-audit.jsonl")
     parser.add_argument("--vlc-dir", default="")
-    parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--seconds", type=float, default=5.0)
     args = parser.parse_args()
     output = Path(args.output)
