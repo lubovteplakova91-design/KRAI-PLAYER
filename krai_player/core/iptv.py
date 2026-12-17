@@ -126,14 +126,17 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
         seen.add(key)
         attrs = pending["attrs"]
         title = pending["title"] or attrs.get("tvg-name") or urlparse(url).netloc
+        source_path = urlparse(source).path.casefold()
+        inferred_country = "RU" if "/countries/ru.m3u" in source_path else ""
+        inferred_language = "rus" if "/languages/rus.m3u" in source_path else ""
         channels.append(IPTVChannel(
             name=title[:300],
             url=url,
             tvg_id=str(attrs.get("tvg-id") or "")[:200],
             logo=(urljoin(source, attrs.get("tvg-logo", "")) if attrs.get("tvg-logo") else ""),
             group=str(attrs.get("group-title") or "Без категории")[:120],
-            country=str(attrs.get("tvg-country") or "")[:80],
-            language=str(attrs.get("tvg-language") or "")[:80],
+            country=str(attrs.get("tvg-country") or inferred_country)[:80],
+            language=str(attrs.get("tvg-language") or inferred_language)[:80],
             source=source,
         ))
         pending = None
@@ -262,6 +265,71 @@ class IPTVLibrary:
     def __init__(self, database, history_limit: int = 200):
         self.db = database
         self.history_limit = max(1, int(history_limit))
+
+    def sources(self) -> list[dict]:
+        try:
+            value = json.loads(self.db.get_setting("iptv_sources", "[]"))
+            return value if isinstance(value, list) else []
+        except (TypeError, ValueError):
+            return []
+
+    def add_source(self, name: str, url: str, kind: str = "m3u") -> dict:
+        safe_url = _safe_http_url(url)
+        values = self.sources()
+        if any(str(item.get("url") or "").casefold() == safe_url.casefold() for item in values):
+            raise IPTVError("Этот IPTV-источник уже добавлен.")
+        source = {
+            "id": str(abs(hash(safe_url))),
+            "name": str(name or safe_url)[:160],
+            "url": safe_url,
+            "kind": "xmltv" if kind == "xmltv" else "m3u",
+            "enabled": True,
+            "priority": len(values),
+        }
+        values.append(source)
+        self.db.set_setting("iptv_sources", json.dumps(values, ensure_ascii=False))
+        return source
+
+    def remove_source(self, source_id: str) -> bool:
+        values = self.sources()
+        source = next((item for item in values if str(item.get("id")) == str(source_id)), None)
+        if source is None:
+            return False
+        values = [item for item in values if str(item.get("id")) != str(source_id)]
+        self.db.set_setting("iptv_sources", json.dumps(values, ensure_ascii=False))
+        removed_urls = {str(item.get("url")) for item in self.channels() if str(item.get("source_id") or "") == str(source_id)}
+        channels = [item for item in self.channels() if str(item.get("source_id") or "") != str(source_id)]
+        self.replace_channels(channels)
+        favorites = [url for url in self.favorites() if url not in removed_urls]
+        self.db.set_setting("iptv_favorites", json.dumps(favorites, ensure_ascii=False))
+        return True
+
+    def replace_source_channels(self, source: dict, channels: Iterable[IPTVChannel | dict]) -> int:
+        source_id = str(source.get("id") or "")
+        existing = [item for item in self.channels() if str(item.get("source_id") or "") != source_id]
+        incoming = []
+        for value in channels:
+            item = value.as_dict() if isinstance(value, IPTVChannel) else dict(value)
+            item["source_id"] = source_id
+            item["source"] = str(source.get("url") or item.get("source") or "")
+            incoming.append(item)
+        self.replace_channels(existing + incoming)
+        return len(incoming)
+
+    def update_source(self, source_id: str, **changes) -> bool:
+        allowed = {"name", "enabled", "priority"}
+        values = self.sources()
+        found = False
+        for item in values:
+            if str(item.get("id")) == str(source_id):
+                for key, value in changes.items():
+                    if key in allowed:
+                        item[key] = str(value)[:160] if key == "name" else value
+                found = True
+                break
+        if found:
+            self.db.set_setting("iptv_sources", json.dumps(values, ensure_ascii=False))
+        return found
 
     def channels(self) -> list[dict]:
         try:
