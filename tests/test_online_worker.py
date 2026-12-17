@@ -194,9 +194,10 @@ def test_online_worker_cancellation_returns_completed_provider_results():
     )
     emitted = []
     worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+    worker.start()
     cancel = Timer(0.08, worker.requestInterruption)
     cancel.start()
-    worker.run()
+    assert worker.wait(2000)
     cancel.join()
 
     assert emitted
