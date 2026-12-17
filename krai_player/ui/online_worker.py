@@ -40,7 +40,7 @@ class OnlineSearchWorker(QThread):
 
         def search_provider(index, name, provider):
             try:
-                completed.put((index, provider.search(self.query, limit=10), None))
+                completed.put((index, provider.search(self.query, limit=50), None))
             except Exception as exc:
                 completed.put((index, [], f"{name}: {exc}"))
 

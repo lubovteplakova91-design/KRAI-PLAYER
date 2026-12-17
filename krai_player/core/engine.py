@@ -1278,14 +1278,19 @@ class KraiPlaybackEngine(QObject):
                 self._set_audio_spectrum_active(True)
                 self.state_changed.emit("playing")
 
-            if dur > 0 and cur >= 0:
+            # Position is useful even before LibVLC knows the media length.
+            # Previously the UI received no position_changed signal until dur > 0,
+            # leaving the elapsed-time label stuck at 00:00 for streams/files whose
+            # duration is unknown or reported late.
+            if cur > 0 or dur > 0:
                 # Keep the fallback anchor tied to real VLC readings. When
                 # VLC's clock is stuck at zero, let monotonic time advance it.
                 if not used_clock_fallback and cur > 0:
                     self._reset_position_fallback_clock(cur)
                 self._last_media_position_ms = max(0, int(cur))
-                self._last_media_duration_ms = max(0, int(dur))
-                self.position_changed.emit(cur, dur)
+                if dur > 0:
+                    self._last_media_duration_ms = max(0, int(dur))
+                self.position_changed.emit(cur, max(0, int(dur)))
 
         elif state == self.vlc.State.Paused:
             self._pending_start_paused = False

@@ -132,3 +132,30 @@ def test_playing_marker_delegate_paints_white_bar_without_affecting_inactive_row
     painter.end()
     assert inactive.pixelColor(3, 22) != QColor("#FFFFFF")
     playlist.deleteLater()
+
+
+def test_playing_marker_moves_to_the_next_track_after_switch():
+    _app()
+    playlist = QListWidget()
+    first = QListWidgetItem("First")
+    first.setData(Qt.UserRole, {"file_path": "C:/music/first.mp3"})
+    second = QListWidgetItem("Second")
+    second.setData(Qt.UserRole, {"file_path": "C:/music/second.mp3"})
+    playlist.addItem(first)
+    playlist.addItem(second)
+    owner = SimpleNamespace(
+        engine=SimpleNamespace(current_path="C:/music/first.mp3"),
+        music_list=playlist,
+    )
+
+    KraiMainWindow._sync_music_list_current_track(owner)
+    assert first.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is True
+    assert second.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is False
+
+    owner.engine.current_path = "C:/music/second.mp3"
+    KraiMainWindow._sync_music_list_current_track(owner)
+    assert first.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is False
+    assert first.background().color() == QColor(0, 0, 0, 0)
+    assert second.data(PlayingTrackIndicatorDelegate.PLAYING_ROLE) is True
+    assert second.background().color() == QColor("#344B5C")
+    playlist.deleteLater()
