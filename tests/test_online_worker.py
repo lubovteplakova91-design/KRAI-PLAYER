@@ -10,9 +10,9 @@ class Provider:
         self.result = result
         self.error = error
 
-    def search(self, query, limit=10):
+    def search(self, query, limit=50):
         assert query == "test query"
-        assert limit == 10
+        assert limit == 50
         self.barrier.wait(timeout=3)
         if self.error:
             raise RuntimeError(self.error)
@@ -55,7 +55,7 @@ def test_online_worker_reports_provider_errors_without_losing_other_results():
 
 def test_online_worker_can_query_a_single_selected_provider():
     class SingleProvider:
-        def search(self, query, limit=10):
+        def search(self, query, limit=50):
             return [(query, limit)]
 
     worker = OnlineSearchWorker(
@@ -75,12 +75,12 @@ def test_slow_provider_is_reported_at_deadline_without_blocking_other_results():
     from time import sleep
 
     class SlowProvider:
-        def search(self, query, limit=10):
+        def search(self, query, limit=50):
             sleep(0.25)
             return ["too-late"]
 
     class FastProvider:
-        def search(self, query, limit=10):
+        def search(self, query, limit=50):
             return ["fast-result"]
 
     worker = OnlineSearchWorker(

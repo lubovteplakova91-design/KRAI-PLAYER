@@ -298,9 +298,11 @@ def _music_splitter_orientation(available_width: int):
 def _online_provider_status_label(provider_name: str, provider) -> str:
     """Describe whether a provider needs user credentials without implying live availability."""
     name = str(provider_name or "").strip()
-    if name == "Internet Archive":
+    if name in {"Internet Archive", "MusicBrainz", "Apple iTunes"}:
         return f"{name} · ключ не требуется"
-    if name == "Audius":
+    if name == "Last.fm":
+        configured = bool(getattr(provider, "api_key", ""))
+    elif name == "Audius":
         return f"{name} · публичный API (ключ опционален)"
     if name == "Jamendo":
         configured = bool(getattr(provider, "client_id", ""))
@@ -332,6 +334,8 @@ def _online_track_display_label(track: dict) -> str:
     availability = (
         "ссылка получена · доступ не проверен"
         if stream_url.startswith("https://")
+        else "только метаданные · поток не предоставляется"
+        if track.get("source_url")
         else "поток недоступен"
     )
     return f"{title} — {artist} · {provider} · {duration} · {availability}"
@@ -2166,8 +2170,10 @@ class KraiMainWindow(QMainWindow):
 
         actions = QHBoxLayout()
         self.online_play_button = QPushButton("▶ Воспроизвести")
+        self.online_play_button.setEnabled(False)
         self.online_play_button.clicked.connect(self.play_selected_online_track)
         self.online_queue_button = QPushButton("+ В очередь")
+        self.online_queue_button.setEnabled(False)
         self.online_queue_button.clicked.connect(self.queue_selected_online_track)
         self.online_source_button = QPushButton("Источник и лицензия")
         self.online_source_button.setEnabled(False)
@@ -5316,6 +5322,11 @@ class KraiMainWindow(QMainWindow):
             str(track.get("attribution") or track.get("license_url") or "")
             if track else ""
         )
+        has_stream = bool(
+            track and str(track.get("stream_url") or "").startswith("https://")
+        )
+        self.online_play_button.setEnabled(has_stream)
+        self.online_queue_button.setEnabled(has_stream)
         self.online_source_button.setEnabled(bool(track and track.get("source_url")))
 
     def open_online_source(self):

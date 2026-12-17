@@ -310,3 +310,81 @@ def test_internet_archive_search_supports_partial_title_prefix(monkeypatch):
     assert "title:Rhaps*" in query
     assert "creator:Rhaps*" in query
     assert "album:Rhaps*" in query
+
+
+def test_lastfm_search_returns_metadata_without_fabricating_a_stream(monkeypatch):
+    provider = online.LastFmProvider(api_key="test-key")
+    seen = []
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        seen.append(url)
+        return {"results": {"trackmatches": {"track": [{
+            "name": "Песня", "artist": "Исполнитель", "mbid": "mbid-1",
+            "duration": "183000", "url": "https://www.last.fm/music/artist/_/song",
+            "image": [{"size": "large", "#text": "https://img.example/cover.jpg"}],
+        }]}}}
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    tracks = provider.search("Песня", limit=50)
+    assert len(tracks) == 1
+    assert tracks[0].title == "Песня"
+    assert tracks[0].artist == "Исполнитель"
+    assert tracks[0].duration_ms == 183000
+    assert tracks[0].artwork_url == "https://img.example/cover.jpg"
+    assert tracks[0].stream_url == ""
+    assert tracks[0].as_dict()["playback_status"] == "metadata_only"
+    assert "api_key=test-key" in seen[0]
+
+
+def test_musicbrainz_search_returns_recording_metadata_without_audio(monkeypatch):
+    provider = online.MusicBrainzProvider()
+    seen = []
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        seen.append((url, headers))
+        return {"recordings": [{
+            "id": "recording-1", "title": "Ночная дорога", "length": 210000,
+            "artist-credit": [{"name": "Группа", "artist": {"name": "Группа"}}],
+            "releases": [{"id": "release-1", "title": "Альбом"}],
+        }]}
+
+    monkeypatch.setattr(online, "_musicbrainz_request", fake_request)
+    tracks = provider.search("Ночная дорога", limit=50)
+    assert len(tracks) == 1
+    assert tracks[0].artist == "Группа"
+    assert tracks[0].album == "Альбом"
+    assert tracks[0].duration_ms == 210000
+    assert tracks[0].stream_url == ""
+    assert tracks[0].source_url.endswith("/recording/recording-1")
+    assert "limit=50" in seen[0][0]
+
+
+def test_apple_itunes_search_keeps_promotional_preview_out_of_stream_url(monkeypatch):
+    provider = online.AppleItunesProvider(country="RU")
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        assert "country=RU" in url
+        assert "limit=50" in url
+        return {"resultCount": 1, "results": [{
+            "trackId": 123, "trackName": "Русская песня", "artistName": "Артист",
+            "collectionName": "Альбом", "trackTimeMillis": 201000,
+            "artworkUrl100": "https://img.example/apple.jpg",
+            "trackViewUrl": "https://music.apple.com/ru/album/123",
+            "previewUrl": "https://audio.example/preview.m4a",
+        }]}
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    tracks = provider.search("Русская песня", limit=50)
+    assert len(tracks) == 1
+    assert tracks[0].title == "Русская песня"
+    assert tracks[0].album == "Альбом"
+    assert tracks[0].duration_ms == 201000
+    assert tracks[0].artwork_url == "https://img.example/apple.jpg"
+    assert tracks[0].preview_url == "https://audio.example/preview.m4a"
+    assert tracks[0].stream_url == ""
+    assert tracks[0].as_dict()["playback_status"] == "metadata_only"
+
+
+def test_lastfm_requires_api_key():
+    with pytest.raises(online.OnlineProviderError, match="LASTFM_API_KEY"):
+        online.LastFmProvider(api_key="").search("test")

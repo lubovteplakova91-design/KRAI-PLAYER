@@ -11,6 +11,7 @@ import os
 import time
 from dataclasses import dataclass
 from typing import Any
+from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -32,6 +33,8 @@ class OnlineTrack:
     source_url: str
     license_url: str
     attribution: str
+    album: str = ""
+    preview_url: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -45,6 +48,13 @@ class OnlineTrack:
             "source_url": self.source_url,
             "license_url": self.license_url,
             "attribution": self.attribution,
+            "album": self.album,
+            "preview_url": self.preview_url,
+            "has_stream_url": _https_url(self.stream_url),
+            "playback_status": (
+                "stream_url_resolved" if _https_url(self.stream_url)
+                else "metadata_only"
+            ),
             "media_type": "audio",
             "is_online": True,
         }
@@ -52,7 +62,9 @@ class OnlineTrack:
 
 def _json_request(url: str, headers: dict[str, str] | None = None,
                   data: bytes | None = None, timeout: int = 12) -> Any:
-    request_headers = {"User-Agent": "KRAI-PLAYER/1.0 (online music client)"}
+    request_headers = {
+        "User-Agent": "KRAI-PLAYER/1.0 (+https://github.com/lubovteplakova91-design/KRAI-PLAYER)"
+    }
     if headers:
         request_headers.update(headers)
     request = Request(url, headers=request_headers, data=data)
@@ -452,6 +464,209 @@ class SoundCloudProvider:
         return results
 
 
+
+class LastFmProvider:
+    """Metadata-only track search; Last.fm does not provide playable audio streams."""
+
+    name = "Last.fm"
+
+    def __init__(self, api_key: str | None = None):
+        self.api_key = api_key or os.environ.get("KRAI_LASTFM_API_KEY", "")
+
+    def search(self, query: str, limit: int = 50) -> list[OnlineTrack]:
+        if not self.api_key:
+            raise OnlineProviderError("Last.fm requires KRAI_LASTFM_API_KEY.")
+        params = {
+            "method": "track.search",
+            "track": str(query or "").strip(),
+            "api_key": self.api_key,
+            "format": "json",
+            "limit": max(1, min(50, int(limit))),
+            "page": "1",
+        }
+        data = _json_request("https://ws.audioscrobbler.com/2.0/?" + urlencode(params))
+        if isinstance(data, dict) and data.get("error"):
+            raise OnlineProviderError(
+                f"Last.fm API error {data.get('error')}: {data.get('message', 'unknown error')}"
+            )
+        matches = (
+            data.get("results", {}).get("trackmatches", {}).get("track", [])
+            if isinstance(data, dict) else []
+        )
+        if isinstance(matches, dict):
+            matches = [matches]
+        results = []
+        for item in matches if isinstance(matches, list) else []:
+            title = str(item.get("name") or "").strip()
+            artist = str(item.get("artist") or "").strip()
+            if not title or not artist:
+                continue
+            images = item.get("image") or []
+            artwork = ""
+            for preferred in ("extralarge", "large", "medium", "small"):
+                artwork = next(
+                    (str(image.get("#text") or "") for image in images
+                     if image.get("size") == preferred and image.get("#text")),
+                    "",
+                )
+                if artwork:
+                    break
+            duration = 0
+            try:
+                duration = max(0, int(item.get("duration") or 0))
+            except (TypeError, ValueError):
+                pass
+            source_url = str(item.get("url") or "")
+            results.append(OnlineTrack(
+                provider=self.name,
+                track_id=str(item.get("mbid") or f"{artist}:{title}"),
+                title=title,
+                artist=artist,
+                duration_ms=duration,
+                artwork_url=artwork,
+                stream_url="",
+                source_url=source_url,
+                license_url="",
+                attribution="Метаданные Last.fm · аудиопоток не предоставляется",
+            ))
+        return results
+
+
+_musicbrainz_lock = Lock()
+_musicbrainz_last_request = 0.0
+
+
+def _musicbrainz_request(url: str) -> Any:
+    """Respect MusicBrainz' global one-request-per-second client guideline."""
+    global _musicbrainz_last_request
+    with _musicbrainz_lock:
+        delay = 1.0 - (time.monotonic() - _musicbrainz_last_request)
+        if delay > 0:
+            time.sleep(delay)
+        try:
+            return _json_request(url, headers={"Accept": "application/json"})
+        finally:
+            _musicbrainz_last_request = time.monotonic()
+
+
+class MusicBrainzProvider:
+    """Metadata-only recording search; MusicBrainz does not host audio streams."""
+
+    name = "MusicBrainz"
+    API_BASE = "https://musicbrainz.org/ws/2"
+
+    def search(self, query: str, limit: int = 50) -> list[OnlineTrack]:
+        query = str(query or "").strip()
+        if not query:
+            return []
+        params = {
+            "query": query,
+            "fmt": "json",
+            "limit": max(1, min(100, int(limit))),
+            "offset": "0",
+        }
+        data = _musicbrainz_request(
+            self.API_BASE + "/recording/?" + urlencode(params)
+        )
+        recordings = data.get("recordings", []) if isinstance(data, dict) else []
+        results = []
+        for item in recordings if isinstance(recordings, list) else []:
+            title = str(item.get("title") or "").strip()
+            artist_names = []
+            for credit in item.get("artist-credit", []) or []:
+                if isinstance(credit, str):
+                    artist_names.append(credit)
+                elif isinstance(credit, dict):
+                    artist = credit.get("artist") or {}
+                    name = credit.get("name") or artist.get("name")
+                    if name:
+                        artist_names.append(str(name))
+            artist = ", ".join(artist_names) or "Unknown artist"
+            if not title:
+                continue
+            try:
+                duration = max(0, int(item.get("length") or 0))
+            except (TypeError, ValueError):
+                duration = 0
+            recording_id = str(item.get("id") or f"{artist}:{title}")
+            releases = item.get("releases") or []
+            album = str(releases[0].get("title") or "") if releases else ""
+            release_id = str(releases[0].get("id") or "") if releases else ""
+            artwork = (
+                f"https://coverartarchive.org/release/{quote(release_id, safe='')}/front-250"
+                if release_id else ""
+            )
+            results.append(OnlineTrack(
+                provider=self.name,
+                track_id=recording_id,
+                title=title,
+                artist=artist,
+                duration_ms=duration,
+                artwork_url=artwork,
+                stream_url="",
+                source_url=f"https://musicbrainz.org/recording/{quote(recording_id, safe='')}",
+                license_url="",
+                attribution="Метаданные MusicBrainz · аудиопоток не предоставляется",
+                album=album,
+            ))
+        return results
+
+
+class AppleItunesProvider:
+    """Metadata search; Apple preview clips are never exposed as playable streams."""
+
+    name = "Apple iTunes"
+    API_BASE = "https://itunes.apple.com/search"
+
+    def __init__(self, country: str | None = None):
+        self.country = str(
+            country or os.environ.get("KRAI_ITUNES_COUNTRY", "RU")
+        ).upper()
+
+    def search(self, query: str, limit: int = 50) -> list[OnlineTrack]:
+        query = str(query or "").strip()
+        if not query:
+            return []
+        params = {
+            "term": query,
+            "entity": "song",
+            "limit": max(1, min(200, int(limit))),
+            "country": self.country,
+        }
+        data = _json_request(self.API_BASE + "?" + urlencode(params))
+        items = data.get("results", []) if isinstance(data, dict) else []
+        results = []
+        for item in items if isinstance(items, list) else []:
+            title = str(item.get("trackName") or "").strip()
+            artist = str(item.get("artistName") or "").strip()
+            track_id = str(item.get("trackId") or "")
+            if not title or not artist or not track_id:
+                continue
+            try:
+                duration = max(0, int(item.get("trackTimeMillis") or 0))
+            except (TypeError, ValueError):
+                duration = 0
+            artwork = str(item.get("artworkUrl100") or "")
+            # Apple permits previews for promotion near a store badge, not as
+            # a substitute for an in-app on-demand music service.
+            preview = str(item.get("previewUrl") or "")
+            results.append(OnlineTrack(
+                provider=self.name,
+                track_id=track_id,
+                title=title,
+                artist=artist,
+                duration_ms=duration,
+                artwork_url=artwork,
+                stream_url="",
+                source_url=str(item.get("trackViewUrl") or ""),
+                license_url="",
+                attribution="Каталожные данные Apple · preview не используется для воспроизведения",
+                album=str(item.get("collectionName") or ""),
+                preview_url=preview,
+            ))
+        return results
+
+
 def create_online_providers() -> dict[str, object]:
     # SoundCloud remains visible but its API is disabled by default: its terms
     # prohibit multi-source on-demand aggregation without separate written approval.
@@ -460,4 +675,7 @@ def create_online_providers() -> dict[str, object]:
         "Jamendo": JamendoProvider(),
         "SoundCloud": SoundCloudProvider(),
         "Audius": AudiusProvider(),
+        "MusicBrainz": MusicBrainzProvider(),
+        "Last.fm": LastFmProvider(),
+        "Apple iTunes": AppleItunesProvider(),
     }
