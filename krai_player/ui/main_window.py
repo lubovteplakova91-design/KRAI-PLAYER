@@ -5476,7 +5476,7 @@ class KraiMainWindow(QMainWindow):
             # window. Close that host before selecting another page so no
             # music-owned native widget can survive above VideoPage.
             self.exit_visualizer_fullscreen()
-        if key != self._current_page_key and (self._is_fullscreen or self._iptv_fullscreen):
+        if key != self._current_page_key and (getattr(self, "_is_fullscreen", False) or getattr(self, "_iptv_fullscreen", False)):
             # Leaving the Video page while fullscreen must tear down the
             # topmost controller, restore the normal/maximized main window and
             # reinstate the saved layout before another page becomes active.
