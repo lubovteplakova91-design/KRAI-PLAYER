@@ -135,7 +135,7 @@ def test_live_audit_rejects_non_png_and_accepts_png_with_dimensions(tmp_path):
 
     valid = tmp_path / "snapshot.png"
     header = (
-        b"\\x89PNG\\r\\n\\x1a\\n"
+        b"\x89PNG\r\n\x1a\n"
         + struct.pack(">I", 13)
         + b"IHDR"
         + struct.pack(">II", 1920, 1080)
@@ -145,7 +145,7 @@ def test_live_audit_rejects_non_png_and_accepts_png_with_dimensions(tmp_path):
 
     zero_size = tmp_path / "zero.png"
     zero_size.write_bytes(
-        b"\\x89PNG\\r\\n\\x1a\\n"
+        b"\x89PNG\r\n\x1a\n"
         + struct.pack(">I", 13)
         + b"IHDR"
         + struct.pack(">II", 0, 1080)
