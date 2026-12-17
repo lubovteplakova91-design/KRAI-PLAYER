@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+import uuid
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -138,6 +139,14 @@ class RadioBrowserProvider:
             votes=votes,
             last_check_ok=True,
         )
+
+    def record_station_click(self, station_uuid: str) -> Any:
+        """Increment Radio Browser's station click counter after playback starts."""
+        try:
+            normalized_uuid = str(uuid.UUID(str(station_uuid).strip()))
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError("Radio Browser station UUID is invalid.") from exc
+        return self._request(f"url/{normalized_uuid}")
 
     def search_stations(
         self, name: str = "", country: str = "", language: str = "",
