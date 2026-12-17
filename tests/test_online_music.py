@@ -200,7 +200,7 @@ def test_libvlc_engine_uses_remote_location_for_online_track(monkeypatch):
 
 
 def test_soundcloud_falls_back_to_aac_96_when_aac_160_is_unavailable(monkeypatch):
-    provider = online.SoundCloudProvider(client_id="id", client_secret="secret")
+    provider = online.SoundCloudProvider(client_id="id", client_secret="secret", aggregation_approved=True)
 
     def fake_request(url, headers=None, data=None, timeout=12):
         if "oauth/token" in url:
