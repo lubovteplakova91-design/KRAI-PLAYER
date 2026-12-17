@@ -4656,12 +4656,12 @@ class KraiMainWindow(QMainWindow):
 
     def switch_page(self, key: str, restore_playback: bool = True):
         mapping = {
-            "video": 0, "music": 1, "online": 2, "radio": 3, "settings": 4,
+            "video": 0, "music": 1, "online": 2, "radio": 3, "iptv": 4, "settings": 5,
         }
         titles = {
             "video": "Видео", "music": "Музыка",
             "online": "Онлайн музыка", "radio": "Онлайн радио",
-            "settings": "Настройки",
+            "iptv": "IPTV", "settings": "Настройки",
         }
         if key not in mapping:
             key = "video"
@@ -4681,7 +4681,7 @@ class KraiMainWindow(QMainWindow):
                 int(getattr(self, "_video_page_layout_sync_generation", 0)) + 1
             )
 
-        target_tab = "video" if key == "video" else ("music" if key in ("music", "online", "radio") else None)
+        target_tab = "video" if key in ("video", "iptv") else ("music" if key in ("music", "online", "radio") else None)
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         current_type = media_info.get("media_type")
         current_tab = "music" if current_type == "audio" else ("video" if current_type == "video" else None)
@@ -4695,8 +4695,8 @@ class KraiMainWindow(QMainWindow):
         if key == "music":
             self._populate_playlists_list()
         self.transport_bar.setVisible(key != "video")
-        self.search_input.setVisible(key not in ("online", "radio"))
-        self.sort_combo.setVisible(key not in ("online", "radio"))
+        self.search_input.setVisible(key not in ("online", "radio", "iptv"))
+        self.sort_combo.setVisible(key not in ("online", "radio", "iptv"))
         self.page_header_lbl.setText(titles[key])
         for k, btn in self.nav_buttons.items():
             btn.setProperty("active", "true" if k == key else "false")
@@ -4707,7 +4707,34 @@ class KraiMainWindow(QMainWindow):
             self._restore_tab_playback_state(target_tab)
 
         if key == "video":
-            self._schedule_video_page_layout_sync()
+            if (getattr(self.engine, "current_media_info", {}) or {}).get("provider") == "IPTV":
+                QTimer.singleShot(0, self._bind_iptv_output_to_video_page)
+            else:
+                self._schedule_video_page_layout_sync()
+        elif key == "iptv":
+            QTimer.singleShot(0, self._bind_iptv_video_output)
+
+    def _bind_iptv_video_output(self):
+        if self._current_page_key != "iptv":
+            return False
+        try:
+            self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
+            self.iptv_video_surface.show()
+            return self.engine.set_video_output(int(self.iptv_video_surface.winId()), force=True)
+        except Exception:
+            logger.exception("Could not bind LibVLC to IPTV video surface")
+            return False
+
+    def _bind_iptv_output_to_video_page(self):
+        if self._current_page_key != "video":
+            return False
+        try:
+            self.video_surface.setAttribute(Qt.WA_NativeWindow, True)
+            self.video_surface.show()
+            return self.engine.set_video_output(int(self.video_surface.winId()), force=True)
+        except Exception:
+            logger.exception("Could not restore the Video page output after IPTV")
+            return False
 
     def refresh_all_views(self):
         search = self.search_input.text()
