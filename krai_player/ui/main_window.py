@@ -1325,6 +1325,28 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
         message_id = int(msg.message)
         video_window = getattr(self._owner, "_fullscreen_window", None)
 
+        # Handle volume hardware keys at the application native-filter level,
+        # before LibVLC's child HWND or Windows' default app-command routing can
+        # change the system endpoint as well. This keeps KRAI volume independent
+        # and guarantees a single two-percent LibVLC adjustment.
+        volume_command = None
+        if message_id == 0x0319:  # WM_APPCOMMAND
+            volume_command = _decode_native_media_command(
+                message_id, msg.wParam, msg.lParam
+            )
+            if volume_command in ("mute", KEYBOARD_VOLUME_STEP, -KEYBOARD_VOLUME_STEP):
+                self._owner.handle_media_key(volume_command)
+                return True, 0
+        elif message_id in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
+            volume_command = _decode_native_media_command(
+                message_id, msg.wParam, msg.lParam
+            )
+            if volume_command in ("mute", KEYBOARD_VOLUME_STEP, -KEYBOARD_VOLUME_STEP):
+                # Ignore OS key-repeat so one physical press is one two-percent step.
+                if not (int(msg.lParam) & (1 << 30)):
+                    self._owner.handle_media_key(volume_command)
+                return True, 0
+
         # VLC can own the native HWND and consume mouse messages before the
         # QWidget handler. Catch the double-click globally while the Video page
         # is active, then defer the fullscreen toggle until dispatch completes.
@@ -6293,6 +6315,13 @@ class KraiMainWindow(QMainWindow):
                 QTimer.singleShot(0, self._bind_iptv_output_to_video_page)
             else:
                 self._schedule_video_page_layout_sync()
+            restored_info = getattr(self.engine, "current_media_info", {}) or {}
+            if restored_info.get("media_type") == "video":
+                # Refresh the windowed clock from LibVLC immediately on return.
+                self.on_engine_position_changed(
+                    self.engine.get_position_ms(),
+                    self.engine.get_duration_ms(),
+                )
         elif key == "iptv":
             QTimer.singleShot(0, self._bind_iptv_video_output)
 
@@ -6469,10 +6498,10 @@ class KraiMainWindow(QMainWindow):
             if active:
                 active_row = row
 
-            # This background belongs only to the actual playing file.
-            # Mouse selection and hover are painted separately by QListWidget.
+            # The delegate paints the full playing-row surface. Keep the
+            # item brush transparent so Qt's selection/hover QSS cannot replace it.
             row.setData(PlayingTrackIndicatorDelegate.PLAYING_ROLE, active)
-            row.setBackground(QColor("#344B5C") if active else QColor(0, 0, 0, 0))
+            row.setBackground(QColor(0, 0, 0, 0))
             row.setForeground(QColor("#FFFFFF") if active else QColor("#D7DEE8"))
             font = row.font()
             font.setBold(active)
@@ -7135,6 +7164,7 @@ class KraiMainWindow(QMainWindow):
 
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         is_video = media_info.get("media_type") == "video"
+        is_video_page = is_video or getattr(self, "_current_page_key", "") == "video"
         if not self._is_seeking and dur_ms > 0:
             value = max(0, min(1000, int((cur_ms / dur_ms) * 1000)))
             self.seek_slider.setValue(value)
@@ -7147,7 +7177,10 @@ class KraiMainWindow(QMainWindow):
         video_seek = getattr(self, "video_seek_slider", None)
         if video_seek is not None:
             video_seek.setEnabled(is_video and dur_ms > 0)
-        if is_video:
+        if is_video_page:
+            # The windowed Video-page clock is updated from this LibVLC
+            # position signal even while page/media metadata is transient.
+            # Seek remains disabled unless LibVLC identifies a video stream.
             self._update_video_seek_labels(cur_ms, dur_ms)
 
         self.cur_time_lbl.setText(
@@ -7557,10 +7590,12 @@ class KraiMainWindow(QMainWindow):
         if command == "mute":
             self.toggle_mute()
             self._show_fullscreen_volume_osd()
-            return self.vol_slider.value()
+            slider = getattr(self, "vol_slider", None)
+            return slider.value() if slider is not None else getattr(self, "_volume_percent", DEFAULT_VOLUME)
+        slider = getattr(self, "vol_slider", None)
         current_value = (
-            self.vol_slider.value()
-            if getattr(self, "vol_slider", None) is not None
+            slider.value()
+            if slider is not None
             else getattr(self, "_volume_percent", DEFAULT_VOLUME)
         )
         return self._apply_volume_percent(
@@ -7573,8 +7608,13 @@ class KraiMainWindow(QMainWindow):
         if not window and getattr(self, "_visualizer_fullscreen", False):
             window = getattr(self, "_visualizer_fullscreen_window", None)
         if window:
+            slider = getattr(self, "vol_slider", None)
+            value = (
+                slider.value() if slider is not None
+                else getattr(self, "_volume_percent", DEFAULT_VOLUME)
+            )
             window.show_volume_indicator(
-                self.vol_slider.value(),
+                value,
                 muted=self.engine.is_muted(),
             )
 
