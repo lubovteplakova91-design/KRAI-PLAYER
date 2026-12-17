@@ -7145,6 +7145,16 @@ class KraiMainWindow(QMainWindow):
             self.fullscreen_tot_time_lbl.setText(
                 format_ms(initial_duration) if initial_duration > 0 else "—:—"
             )
+        visualizer_time = getattr(self, "visualizer_fullscreen_cur_time_lbl", None)
+        if visualizer_time is not None:
+            visualizer_time.setText(
+                format_track_position(0, initial_duration, self._show_remaining_time)
+            )
+            self.visualizer_fullscreen_tot_time_lbl.setText(
+                format_ms(initial_duration) if initial_duration > 0 else "—:—"
+            )
+            self.visualizer_fullscreen_seek_slider.setEnabled(initial_duration > 0)
+            self.visualizer_fullscreen_seek_slider.setValue(0)
         self.music_title_lbl.setText(info.get("title", ""))
         self.music_title_lbl.setToolTip(info.get("title", ""))
         self.music_artist_lbl.setText(audio_details)
