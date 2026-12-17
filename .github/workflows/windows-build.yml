@@ -75,6 +75,14 @@ jobs:
             if ($null -eq $previousQt) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
             else { $env:QT_QPA_PLATFORM = $previousQt }
           }
+          # Live provider/API diagnostics run inside the Windows build environment.
+          # The script reads at most two bytes from each stream URL and never downloads tracks.
+          $env:KRAI_JAMENDO_CLIENT_ID = "${{ secrets.KRAI_JAMENDO_CLIENT_ID }}"
+          $env:KRAI_SOUNDCLOUD_CLIENT_ID = "${{ secrets.KRAI_SOUNDCLOUD_CLIENT_ID }}"
+          $env:KRAI_SOUNDCLOUD_CLIENT_SECRET = "${{ secrets.KRAI_SOUNDCLOUD_CLIENT_SECRET }}"
+          $env:KRAI_AUDIUS_API_KEY = "${{ secrets.KRAI_AUDIUS_API_KEY }}"
+          python tools/online_music_live_audit.py --output release/online-music-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
+          if ($LASTEXITCODE -ne 0) { throw "Online music live audit script failed." }
           $uninstaller = Join-Path $installDir "unins000.exe"
           if (!(Test-Path $uninstaller)) { throw "Inno Setup uninstaller is missing." }
           $remove = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
@@ -86,5 +94,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: KRAI-PLAYER-windows-x64-installer
-          path: release/KRAI_Setup.exe
+          path: |
+            release/KRAI_Setup.exe
+            release/online-music-live-audit.jsonl
           if-no-files-found: error
