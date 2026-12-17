@@ -275,7 +275,12 @@ def main():
         except Exception as exc:
             playlist_error = f"{type(exc).__name__}: {exc}"
 
-    selected, categories = select_test_channels(authorized_channels, max(1, min(args.limit, 20)))
+    russian_channels = [
+        item for item in authorized_channels
+        if str(item.get("country") or "").upper() in ("RU", "RUS", "RUSSIA")
+        or str(item.get("language") or "").casefold() in ("ru", "rus", "russian", "русский")
+    ]
+    selected, categories = select_test_channels(russian_channels, max(1, min(args.limit, 20)))
     epg_result = {"configured": bool(args.epg_url), "channels": 0, "programmes": 0, "matched_channels": 0}
     if args.epg_url:
         try:
@@ -323,14 +328,15 @@ def main():
         "public_catalog_error": catalog_error,
         "authorized_playlist_configured": bool(args.authorized_playlist),
         "authorized_playlist_error": playlist_error,
-        "authorized_playlist_channels": len(authorized_channels),
+        "authorized_playlist_entries": len(authorized_channels),
+        "authorized_russian_channels": len(russian_channels),
         "authorized_playlist_categories": categories,
         "selected_streams": len(selected),
         "verified_video_and_audio_channels": len(verified),
         "verified_categories": sorted(verified_categories),
         "epg": epg_result,
         "acceptance_gates": {
-            "at_least_20_authorized_channels_found": len(authorized_channels) >= 20,
+            "at_least_20_authorized_channels_found": len(russian_channels) >= 20,
             "at_least_10_channels_with_decoded_video_and_loopback_audio": len(verified) >= 10,
             "at_least_5_categories_with_verified_channels": len(verified_categories) >= 5,
             "epg_has_channel_matches": epg_result["matched_channels"] > 0,
