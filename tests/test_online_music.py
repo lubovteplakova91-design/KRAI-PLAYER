@@ -788,3 +788,61 @@ def test_musicbrainz_request_uses_timeout_and_retry_after_policy(monkeypatch):
         8,
         1,
     )]
+
+
+def test_audius_search_passes_native_genre_mood_and_offset(monkeypatch):
+    provider = online.AudiusProvider()
+    captured = {}
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        captured["url"] = url
+        return {"data": []}
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    assert provider.search(
+        "", limit=25,
+        filters={"genre": "Rock", "mood": "Грустная музыка"},
+        offset=50,
+    ) == []
+
+    from urllib.parse import parse_qs, urlparse
+    params = parse_qs(urlparse(captured["url"]).query)
+    assert params["genre"] == ["Rock"]
+    assert params["mood"] == ["Melancholy"]
+    assert params["offset"] == ["50"]
+    assert params["limit"] == ["25"]
+
+
+def test_audius_rejects_genres_without_a_native_api_mapping(monkeypatch):
+    provider = online.AudiusProvider()
+    calls = []
+    monkeypatch.setattr(
+        online, "_json_request", lambda *args, **kwargs: calls.append(args) or {"data": []}
+    )
+    with pytest.raises(online.OnlineProviderError, match="не поддерживает жанровую категорию"):
+        provider.search("", filters={"genre": "Неизвестный жанр"})
+    assert calls == []
+
+
+def test_jamendo_search_passes_native_genre_mood_and_offset(monkeypatch):
+    provider = online.JamendoProvider(client_id="test-client")
+    captured = {}
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        captured["url"] = url
+        return {"results": []}
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    assert provider.search(
+        "", limit=25,
+        filters={"genre": "Rock", "mood": "Спокойная"},
+        offset=50,
+    ) == []
+
+    from urllib.parse import parse_qs, urlparse
+    params = parse_qs(urlparse(captured["url"]).query)
+    assert params["tags"] == ["rock"]
+    assert params["fuzzytags"] == ["calm"]
+    assert params["offset"] == ["50"]
+    assert params["limit"] == ["25"]
+    assert params["audioformat"] == ["mp32"]
