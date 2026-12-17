@@ -66,7 +66,9 @@ class RadioBrowserProvider:
     """Search the public Radio Browser directory without credentials."""
 
     name = "Radio Browser"
-    API_BASE = "https://all.api.radio-browser.info"
+    # The Radio Browser API reference documents de1 as a usable mirror; keep
+    # the base injectable so the app can adopt DNS-discovered mirrors later.
+    API_BASE = "https://de1.api.radio-browser.info"
 
     def __init__(self, timeout: float = 12.0, api_base: str | None = None):
         self.timeout = max(1.0, float(timeout))
@@ -108,7 +110,10 @@ class RadioBrowserProvider:
         # stations have not migrated their public streams to HTTPS.
         if not station_uuid or not name or not _http_url(stream_url):
             return None
-        if int(item.get("lastcheckok") or 0) != 1:
+        try:
+            if int(item.get("lastcheckok") or 0) != 1:
+                return None
+        except (TypeError, ValueError):
             return None
         try:
             bitrate = max(0, int(item.get("bitrate") or 0))
