@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
     QScrollArea, QGridLayout, QListWidget, QListWidgetItem, QInputDialog,
-    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit, QStyledItemDelegate
+    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit, QStyledItemDelegate, QTabWidget
 )
 from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
@@ -30,9 +30,11 @@ from ..core.engine import KraiPlaybackEngine, EQ_PRESETS
 from ..core.constants import DEFAULT_VOLUME, KEYBOARD_VOLUME_STEP
 from ..core.online_music import create_online_providers
 from ..core.online_credentials import OnlineCredentialStore
+from ..core.radio_browser import RadioBrowserProvider
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
 from .online_worker import OnlineSearchWorker
+from .radio_worker import RadioSearchWorker
 
 logger = logging.getLogger(__name__)
 
@@ -1389,6 +1391,10 @@ class KraiMainWindow(QMainWindow):
         self.online_providers = create_online_providers(
             self.online_credential_store.load()
         )
+        self.radio_provider = RadioBrowserProvider()
+        self.radio_worker: RadioSearchWorker | None = None
+        self.radio_stations: list[dict] = []
+        self.current_radio_station: dict | None = None
         self.online_provider_enabled = {}
         for provider_name, provider in self.online_providers.items():
             default_enabled = not (
@@ -1408,6 +1414,8 @@ class KraiMainWindow(QMainWindow):
         self._online_artwork_manager = QNetworkAccessManager(self)
         self._online_artwork_manager.setTransferTimeout(8000)
         self._online_artwork_replies = {}
+        self._radio_artwork_replies = {}
+        self._radio_check_worker = None
         self._shutdown_requested = False
         self._ab_repeat_a_ms = None
         self._ab_repeat_b_ms = None
@@ -1558,8 +1566,8 @@ class KraiMainWindow(QMainWindow):
         for key, text in [
             ("video", "🎬   Видео"),
             ("music", "🎵   Музыка"),
-            ("playlists", "📚   Плейлисты"),
-            ("online", "🌐   Онлайн-музыка"),
+            ("online", "🌐   Онлайн музыка"),
+            ("radio", "📻   Онлайн радио"),
             ("settings", "⚙   Настройки"),
         ]:
             btn = QPushButton(text)
@@ -1630,10 +1638,9 @@ class KraiMainWindow(QMainWindow):
         self.pages.setObjectName("MainPageStack")
         self.pages.addWidget(self._build_video_page())
         self.pages.addWidget(self._build_music_page())
-        self.pages.addWidget(self._build_settings_page())
         self.pages.addWidget(self._build_online_page())
-        # Keep the existing page indices stable for Video, Music, Settings and Online.
-        self.pages.addWidget(self._build_playlists_page())
+        self.pages.addWidget(self._build_radio_page())
+        self.pages.addWidget(self._build_settings_page())
         right_col.addWidget(self.pages, 1)
 
         body.addLayout(right_col, 1)
@@ -1923,7 +1930,7 @@ class KraiMainWindow(QMainWindow):
         lay.addLayout(lists_row, 2)
         return page
 
-    def _build_music_page(self) -> QWidget:
+    def _build_music_content_page(self) -> QWidget:
         page = QScrollArea()
         page.setObjectName("MusicPageScrollArea")
         page.setWidgetResizable(True)
@@ -2184,6 +2191,15 @@ class KraiMainWindow(QMainWindow):
         self._music_page_content = content
         return page
 
+    def _build_music_page(self) -> QWidget:
+        """Keep local music and saved playlists inside the single Music tab."""
+        tabs = QTabWidget()
+        tabs.setObjectName("MusicLibraryTabs")
+        tabs.setDocumentMode(True)
+        tabs.addTab(self._build_music_content_page(), "Музыкальная библиотека")
+        tabs.addTab(self._build_playlists_page(), "Плейлисты")
+        return tabs
+
     def _build_playlists_page(self) -> QWidget:
         page = QWidget()
         lay = QHBoxLayout(page)
@@ -2287,6 +2303,243 @@ class KraiMainWindow(QMainWindow):
         layout.addLayout(actions)
         self._online_page = page
         return page
+
+    def _build_radio_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("OnlineRadioPage")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(10)
+
+        filters = QGridLayout()
+        self.radio_search_input = QLineEdit()
+        self.radio_search_input.setPlaceholderText("Название радиостанции…")
+        self.radio_search_input.returnPressed.connect(self.start_radio_search)
+        self.radio_country_input = QLineEdit()
+        self.radio_country_input.setPlaceholderText("Страна (например, Norway)")
+        self.radio_language_input = QLineEdit()
+        self.radio_language_input.setPlaceholderText("Язык")
+        self.radio_tag_input = QLineEdit()
+        self.radio_tag_input.setPlaceholderText("Жанр / тег (jazz, rock, chanson)")
+        filters.addWidget(self.radio_search_input, 0, 0, 1, 2)
+        filters.addWidget(self.radio_country_input, 1, 0)
+        filters.addWidget(self.radio_language_input, 1, 1)
+        filters.addWidget(self.radio_tag_input, 2, 0)
+        self.radio_search_button = QPushButton("Найти станции")
+        self.radio_search_button.setProperty("class", "NeonPrimary")
+        self.radio_search_button.clicked.connect(self.start_radio_search)
+        filters.addWidget(self.radio_search_button, 2, 1)
+        layout.addLayout(filters)
+
+        self.radio_status_lbl = QLabel(
+            "Каталог Radio Browser. Отображаются станции, помеченные каталогом как доступные; "
+            "проверка каталога не гарантирует непрерывность вещания."
+        )
+        self.radio_status_lbl.setWordWrap(True)
+        self.radio_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 11px;")
+        layout.addWidget(self.radio_status_lbl)
+
+        self.radio_results_list = QListWidget()
+        self.radio_results_list.setObjectName("RadioStationResults")
+        self.radio_results_list.setIconSize(QSize(48, 48))
+        self.radio_results_list.itemDoubleClicked.connect(
+            lambda _item: self.play_selected_radio_station()
+        )
+        self.radio_results_list.currentItemChanged.connect(
+            lambda _current, _previous: self._on_radio_selection_changed()
+        )
+        layout.addWidget(self.radio_results_list, 1)
+
+        self.radio_details_lbl = QLabel("Выберите радиостанцию")
+        self.radio_details_lbl.setWordWrap(True)
+        self.radio_details_lbl.setStyleSheet("color: #AEBBC6; font-size: 10px;")
+        layout.addWidget(self.radio_details_lbl)
+
+        actions = QHBoxLayout()
+        self.radio_play_button = QPushButton("▶ Слушать")
+        self.radio_play_button.setEnabled(False)
+        self.radio_play_button.clicked.connect(self.play_selected_radio_station)
+        self.radio_open_button = QPushButton("Открыть сайт станции")
+        self.radio_open_button.setEnabled(False)
+        self.radio_open_button.clicked.connect(self.open_selected_radio_homepage)
+        self.radio_check_button = QPushButton("Проверить каталог")
+        self.radio_check_button.clicked.connect(self.check_radio_connection)
+        actions.addWidget(self.radio_play_button)
+        actions.addWidget(self.radio_open_button)
+        actions.addWidget(self.radio_check_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        return page
+
+    def start_radio_search(self):
+        if self._shutdown_requested:
+            return
+        if self.radio_worker is not None and self.radio_worker.isRunning():
+            self.radio_worker.requestInterruption()
+            self.radio_worker.wait(1500)
+            if self.radio_worker.isRunning():
+                self.radio_status_lbl.setText("Предыдущий поиск ещё завершается.")
+                return
+        self.radio_search_button.setEnabled(False)
+        self.radio_status_lbl.setText("Ищем станции в Radio Browser…")
+        worker = RadioSearchWorker(
+            self.radio_provider,
+            name=self.radio_search_input.text().strip(),
+            country=self.radio_country_input.text().strip(),
+            language=self.radio_language_input.text().strip(),
+            tag=self.radio_tag_input.text().strip(),
+            parent=self,
+        )
+        worker.results_ready.connect(self._on_radio_results_ready)
+        worker.finished.connect(self._on_radio_search_finished)
+        self.radio_worker = worker
+        worker.start()
+
+    def _on_radio_results_ready(self, stations: list, error: str):
+        if self._shutdown_requested:
+            return
+        self.radio_stations = list(stations or [])
+        self.radio_results_list.clear()
+        for station in self.radio_stations:
+            name = str(station.get("title") or "Без названия")
+            country = str(station.get("country") or "Страна не указана")
+            tags = str(station.get("tags") or "")
+            label = f"{name}  ·  {country}" + (f"  ·  {tags}" if tags else "")
+            item = QListWidgetItem(label)
+            item.setToolTip(label)
+            item.setData(Qt.UserRole, station)
+            self.radio_results_list.addItem(item)
+            icon_url = str(station.get("artwork_url") or "")
+            if icon_url.startswith(("https://", "http://")):
+                self._load_radio_artwork(item, icon_url)
+        self.radio_status_lbl.setText(
+            f"Найдено станций: {len(self.radio_stations)}" +
+            (f"\nОшибка: {error}" if error else "")
+        )
+        if self.radio_stations:
+            self.radio_results_list.setCurrentRow(0)
+
+    def _load_radio_artwork(self, item: QListWidgetItem, url: str):
+        request = QNetworkRequest(QUrl(url))
+        request.setRawHeader(b"User-Agent", b"KRAI-PLAYER/1.0")
+        request.setTransferTimeout(6000)
+        reply = self._online_artwork_manager.get(request)
+        reply.setReadBufferSize(2 * 1024 * 1024)
+        state = {"item": item, "data": bytearray()}
+        self._radio_artwork_replies[reply] = state
+        reply.readyRead.connect(
+            lambda current=reply: self._consume_radio_artwork(current)
+        )
+        reply.finished.connect(
+            lambda current=reply: self._finish_radio_artwork(current)
+        )
+
+    def _consume_radio_artwork(self, reply):
+        state = self._radio_artwork_replies.get(reply)
+        if state is None:
+            return
+        state["data"].extend(bytes(reply.readAll()))
+        if len(state["data"]) > 2 * 1024 * 1024:
+            reply.abort()
+
+    def _finish_radio_artwork(self, reply):
+        state = self._radio_artwork_replies.pop(reply, None)
+        try:
+            if state is None or reply.error():
+                return
+            state["data"].extend(bytes(reply.readAll()))
+            pixmap = QPixmap()
+            if pixmap.loadFromData(bytes(state["data"])):
+                item = state["item"]
+                if item.listWidget() is self.radio_results_list:
+                    item.setIcon(QIcon(pixmap.scaled(
+                        48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation
+                    )))
+        except RuntimeError:
+            logger.debug("Discarding radio favicon for a removed station row")
+        finally:
+            reply.deleteLater()
+
+    def _on_radio_search_finished(self):
+        self.radio_search_button.setEnabled(True)
+        self.radio_worker = None
+
+    def _selected_radio_station(self) -> dict | None:
+        item = self.radio_results_list.currentItem()
+        return item.data(Qt.UserRole) if item is not None else None
+
+    def _on_radio_selection_changed(self):
+        station = self._selected_radio_station()
+        self.radio_play_button.setEnabled(bool(
+            station and str(station.get("stream_url") or "").startswith(("http://", "https://"))
+        ))
+        homepage = str((station or {}).get("source_url") or "")
+        self.radio_open_button.setEnabled(homepage.startswith(("http://", "https://")))
+        if not station:
+            self.radio_details_lbl.setText("Выберите радиостанцию")
+            return
+        details = [
+            str(station.get("title") or "Без названия"),
+            "Страна: " + str(station.get("country") or "не указана"),
+            "Язык: " + str(station.get("language") or "не указан"),
+            "Жанры: " + str(station.get("tags") or "не указаны"),
+            "Формат: " + str(station.get("codec") or "неизвестен"),
+            "Битрейт: " + (str(station.get("bitrate")) + " кбит/с" if station.get("bitrate") else "неизвестен"),
+        ]
+        self.radio_details_lbl.setText(" · ".join(details))
+
+    def play_selected_radio_station(self):
+        station = self._selected_radio_station()
+        if not station:
+            return
+        stream_url = str(station.get("stream_url") or "").strip()
+        if not stream_url.startswith(("http://", "https://")):
+            NeonToast(self, "У станции отсутствует корректный HTTP(S)-поток", is_error=True)
+            return
+        # Reuse the one application-wide LibVLC engine; no provider-specific
+        # player or media backend is created.
+        self.switch_page("radio", restore_playback=False)
+        self._tab_playback_state["music"] = None
+        self._last_saved_pos = 0
+        self.current_radio_station = dict(station)
+        media_info = {
+            "title": str(station.get("title") or "Internet radio"),
+            "artist": str(station.get("country") or "Radio Browser"),
+            "album": str(station.get("tags") or "Интернет-радио"),
+            "media_type": "audio",
+            "is_online": True,
+            "provider": "Radio Browser",
+            "track_id": str(station.get("station_uuid") or ""),
+            "source_url": str(station.get("source_url") or ""),
+            "stream_url": stream_url,
+            "duration_ms": 0,
+        }
+        self.play_queue = [dict(media_info, file_path=stream_url)]
+        self.queue_index = 0
+        self.engine.load_and_play(stream_url, media_info, resume_ms=0)
+        self.radio_status_lbl.setText(
+            "Подключаемся к потоку через LibVLC: " + media_info["title"]
+        )
+
+    def open_selected_radio_homepage(self):
+        station = self._selected_radio_station()
+        url = str((station or {}).get("source_url") or "")
+        if url.startswith(("http://", "https://")):
+            QDesktopServices.openUrl(QUrl(url))
+
+    def check_radio_connection(self):
+        self.radio_check_button.setEnabled(False)
+        self.radio_status_lbl.setText("Проверяем доступность каталога Radio Browser…")
+        worker = RadioSearchWorker(self.radio_provider, parent=self)
+        worker.results_ready.connect(
+            lambda stations, error: self.radio_status_lbl.setText(
+                f"Radio Browser доступен. Пример станций: {len(stations)}"
+                if not error else "Radio Browser: " + error
+            )
+        )
+        worker.finished.connect(lambda: self.radio_check_button.setEnabled(True))
+        self._radio_check_worker = worker
+        worker.start()
 
     def _build_settings_page(self) -> QWidget:
         page = QScrollArea()
@@ -3726,13 +3979,12 @@ class KraiMainWindow(QMainWindow):
 
     def switch_page(self, key: str, restore_playback: bool = True):
         mapping = {
-            "video": 0, "music": 1, "settings": 2, "online": 3,
-            "playlists": 4,
+            "video": 0, "music": 1, "online": 2, "radio": 3, "settings": 4,
         }
         titles = {
             "video": "Видео", "music": "Музыка",
-            "settings": "Настройки", "online": "Онлайн-музыка",
-            "playlists": "Плейлисты",
+            "online": "Онлайн музыка", "radio": "Онлайн радио",
+            "settings": "Настройки",
         }
         if key not in mapping:
             key = "video"
@@ -3752,7 +4004,7 @@ class KraiMainWindow(QMainWindow):
                 int(getattr(self, "_video_page_layout_sync_generation", 0)) + 1
             )
 
-        target_tab = "video" if key == "video" else ("music" if key in ("music", "online") else None)
+        target_tab = "video" if key == "video" else ("music" if key in ("music", "online", "radio") else None)
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         current_type = media_info.get("media_type")
         current_tab = "music" if current_type == "audio" else ("video" if current_type == "video" else None)
@@ -3763,11 +4015,11 @@ class KraiMainWindow(QMainWindow):
         self._current_page_key = key
         if key == "music" and self._music_view_dirty:
             self._populate_music_list()
-        if key == "playlists":
+        if key == "music":
             self._populate_playlists_list()
         self.transport_bar.setVisible(key != "video")
-        self.search_input.setVisible(key not in ("online", "playlists"))
-        self.sort_combo.setVisible(key not in ("online", "playlists"))
+        self.search_input.setVisible(key not in ("online", "radio"))
+        self.sort_combo.setVisible(key not in ("online", "radio"))
         self.page_header_lbl.setText(titles[key])
         for k, btn in self.nav_buttons.items():
             btn.setProperty("active", "true" if k == key else "false")
