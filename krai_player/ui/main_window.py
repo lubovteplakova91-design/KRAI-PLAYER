@@ -2730,11 +2730,23 @@ class KraiMainWindow(QMainWindow):
         self.iptv_playlist_refresh_timer.timeout.connect(self._refresh_iptv_sources_auto)
         self._on_iptv_playlist_interval_changed(self.iptv_playlist_refresh_combo.currentIndex())
         actions = QHBoxLayout()
+        self.iptv_previous_button = QPushButton("◀ Предыдущий")
+        self.iptv_previous_button.clicked.connect(lambda: self._step_iptv_channel(-1))
         self.iptv_play_button = QPushButton("▶ Смотреть канал")
         self.iptv_play_button.clicked.connect(self.play_selected_iptv_channel)
+        self.iptv_pause_button = QPushButton("Пауза / Продолжить")
+        self.iptv_pause_button.clicked.connect(self.engine.toggle_play_pause)
+        self.iptv_stop_button = QPushButton("Стоп")
+        self.iptv_stop_button.clicked.connect(self.engine.stop)
+        self.iptv_next_button = QPushButton("Следующий ▶")
+        self.iptv_next_button.clicked.connect(lambda: self._step_iptv_channel(1))
         self.iptv_favorite_button = QPushButton("☆ В избранное")
         self.iptv_favorite_button.clicked.connect(self.toggle_iptv_favorite)
+        actions.addWidget(self.iptv_previous_button)
         actions.addWidget(self.iptv_play_button)
+        actions.addWidget(self.iptv_pause_button)
+        actions.addWidget(self.iptv_stop_button)
+        actions.addWidget(self.iptv_next_button)
         actions.addWidget(self.iptv_favorite_button)
         actions.addStretch()
         layout.addLayout(actions)
@@ -3532,6 +3544,7 @@ class KraiMainWindow(QMainWindow):
         close.clicked.connect(self.exit_fullscreen)
         row.addWidget(close)
         window.set_controls_overlay(panel)
+        self._iptv_fullscreen_controls = panel
         window.show()
         window.start_mouse_tracking()
         self.raise_()
@@ -3547,6 +3560,11 @@ class KraiMainWindow(QMainWindow):
             window.hide()
             window.deleteLater()
         self._iptv_fullscreen_window = None
+        controls = getattr(self, "_iptv_fullscreen_controls", None)
+        if controls is not None:
+            controls.hide()
+            controls.deleteLater()
+        self._iptv_fullscreen_controls = None
         saved = getattr(self, "_iptv_fullscreen_saved", None) or {}
         self._right_col_layout.setContentsMargins(*saved.get("right_margins", (20, 16, 20, 12)))
         self._right_col_layout.setSpacing(saved.get("right_spacing", 14))
@@ -3570,14 +3588,21 @@ class KraiMainWindow(QMainWindow):
         self.activateWindow()
 
     def _step_iptv_channel(self, direction):
-        if not self.iptv_channels:
+        enabled_ids = {str(item.get("id")) for item in self.iptv_library.sources() if item.get("enabled", True)}
+        channels = [item for item in self.iptv_channels if not item.get("source_id") or str(item.get("source_id")) in enabled_ids]
+        if not channels:
             return
         current_url = str((self.iptv_current_channel or {}).get("url") or self.engine.current_path)
-        index = next((i for i, item in enumerate(self.iptv_channels) if str(item.get("url") or "") == current_url), -1)
-        next_index = (index + int(direction)) % len(self.iptv_channels)
-        channel = self.iptv_channels[next_index]
+        index = next((i for i, item in enumerate(channels) if str(item.get("url") or "") == current_url), -1)
+        next_index = (index + int(direction)) % len(channels)
+        channel = channels[next_index]
         self._play_iptv_channel(channel)
-        self.iptv_channel_list.setCurrentRow(next_index)
+        for row in range(self.iptv_channel_list.count()):
+            item = self.iptv_channel_list.item(row)
+            data = item.data(Qt.UserRole) or {}
+            if str(data.get("url") or "") == str(channel.get("url") or ""):
+                self.iptv_channel_list.setCurrentRow(row)
+                break
 
     def _radio_current_list(self):
         index = self.radio_tabs.currentIndex()
