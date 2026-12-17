@@ -1,7 +1,9 @@
 name: Windows build
 
 # Keep the audit branch focused on the newest commit so stale builds do not
-# block current validation. The stable release branch remains serialized.
+# block current validation. This run validates the exact non-blocking visualizer patch
+# with compile, full pytest suite, frozen application and offline installer checks.
+# The stable release branch remains serialized.
 concurrency:
   group: krai-windows-release-${{ github.ref }}
   cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' || github.ref == 'refs/heads/audit-visualizer-nonblocking-20261218-v3' }}
