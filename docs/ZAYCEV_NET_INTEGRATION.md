@@ -48,6 +48,22 @@ The official About page says online listening is available without registration.
 
 Source-level integration has been committed to a feature branch. Real playback must still be verified in the Windows 11 packaged build, because this environment cannot launch the target desktop application, complete any site login/CAPTCHA, or confirm audio output on the user's machine. Do not describe real playback as tested until that manual acceptance test succeeds.
 
+## Additional API research (2026-12-17)
+
+A search also surfaced a legacy, non-officially documented API description: a 2016/2017 reverse-engineering article about the Android client lists `api.zaycev.net/external/*` methods for search, track metadata, and play, and a third-party Go wrapper documents the same interface. These are reverse-engineered community materials, not current ZAYCEV.NET developer documentation or a third-party licence. They describe token/authentication and encoded track identifiers, and provide no current guarantee of availability, permitted use, rate limits, or authorization for a desktop client. Accordingly, KRAI does not call these endpoints or reuse any play URL from them. The discovery changes the precise finding from “no API exists” to “no current official public API/SDK or third-party streaming authorization was found; a legacy reverse-engineered private/client API is described by third parties.”
+
+References for this distinction:
+- https://habr.com/ru/articles/301838/ (2017 reverse-engineering of the Android client; not official documentation)
+- https://github.com/pixfid/go-zaycevnet (third-party wrapper; not an official ZAYCEV.NET SDK)
+
+## Repository scope gap
+
+The inspected KRAI PLAYER branch currently has sidebar pages for Video, Music, ZAYCEV.NET, and Settings. It does not contain the requested “Онлайн музыка” or “Онлайн радио” sections or a shared online-source result model. The current ZAYCEV page is therefore a separate official-site browser page, not an additional provider inside an existing Online Music search aggregator. It must not be described as satisfying that part of the requested specification. Integrating it into such an aggregator requires that target module/model to exist in the actual project version, plus an officially supported search interface or written authorization for the legacy API.
+
+## Validation clarification
+
+No KRAI-level ZAYCEV search query was executed, no results were imported into a KRAI result model, and no direct LibVLC playback test was run. The public homepage does expose real catalogue entries and metadata in its own UI, but those are not counted as KRAI search results. The embedded browser route has not yet been built/launched on Windows 11, so embedded playback remains unverified. No automated ZAYCEV integration test suite or successful Windows x64 build is claimed by this branch.
+
 ## Sources
 
 - https://zaycev.net/spages/about.shtml
