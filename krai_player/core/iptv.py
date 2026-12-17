@@ -490,17 +490,61 @@ class IPTVLibrary:
 
     def replace_source_channels(self, source: dict, channels: Iterable[IPTVChannel | dict]) -> int:
         source_id = str(source.get("id") or "")
-        # Playlist updates invalidate prior user attestation; new URLs require review.
-        self.update_source(source_id, rights_confirmed_by_user=False)
-        existing = [item for item in self.channels() if str(item.get("source_id") or "") != source_id]
+        saved_channels = self.channels()
+        previous = [
+            item for item in saved_channels
+            if str(item.get("source_id") or "") == source_id
+        ]
+        previous_by_url = {
+            str(item.get("url") or "").casefold(): item
+            for item in previous if item.get("url")
+        }
         incoming = []
         for value in channels:
             item = value.as_dict() if isinstance(value, IPTVChannel) else dict(value)
             item["source_id"] = source_id
             item["source"] = str(source.get("url") or item.get("source") or "")
-            item["rights_confirmed_by_user"] = False
-            item["rights_status"] = "Права не подтверждены"
             incoming.append(item)
+
+        previous_urls = set(previous_by_url)
+        incoming_urls = {
+            str(item.get("url") or "").casefold()
+            for item in incoming if item.get("url")
+        }
+        playlist_changed = previous_urls != incoming_urls
+        if playlist_changed:
+            # A changed set of stream URLs requires the operator to re-attest
+            # source rights. A routine refresh with the same URLs does not.
+            self.update_source(source_id, rights_confirmed_by_user=False)
+
+        preserved_fields = (
+            "availability_status", "last_error", "video_frame_confirmed",
+            "video_frame_size", "audio_loopback_status",
+            "playback_duration_confirmed", "playing_duration_seconds",
+        )
+        for item in incoming:
+            url_key = str(item.get("url") or "").casefold()
+            old = previous_by_url.get(url_key)
+            if old is not None:
+                for key in preserved_fields:
+                    if key in old:
+                        item[key] = old[key]
+            if playlist_changed:
+                item["rights_confirmed_by_user"] = False
+                item["rights_status"] = "Права не подтверждены"
+            else:
+                item["rights_confirmed_by_user"] = bool(
+                    old and old.get("rights_confirmed_by_user", False)
+                )
+                item["rights_status"] = (
+                    str(old.get("rights_status") or "Права не подтверждены")
+                    if old else "Права не подтверждены"
+                )
+
+        existing = [
+            item for item in saved_channels
+            if str(item.get("source_id") or "") != source_id
+        ]
         self.replace_channels(existing + incoming)
         return len(incoming)
 
