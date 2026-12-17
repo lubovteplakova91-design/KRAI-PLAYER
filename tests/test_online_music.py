@@ -236,6 +236,8 @@ def test_soundcloud_falls_back_to_aac_96_when_aac_160_is_unavailable(monkeypatch
 
 
 def test_soundcloud_api_is_disabled_without_separate_written_approval():
-    provider = online.SoundCloudProvider(client_id="id", client_secret="secret")
+    provider = online.SoundCloudProvider(
+        client_id="id", client_secret="secret", aggregation_approved=False
+    )
     with pytest.raises(online.OnlineProviderError, match="written approval"):
         provider.search("test")
