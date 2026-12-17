@@ -117,13 +117,23 @@ class InternetArchiveProvider:
         if not query:
             return []
         limit = max(1, min(50, int(limit)))
-        escaped = query.replace('"', "\\\"")
-        # Search title, artist/creator and album so album-name queries and
-        # partial user searches are not silently excluded by a title-only path.
-        search_query = (
-            f'mediatype:audio AND (title:"{escaped}" '
-            f'OR creator:"{escaped}" OR album:"{escaped}")'
+        # Escape Lucene operators so user input cannot alter the API query.
+        escaped = "".join(
+            ("\\" + char) if char in '+-&|!(){}[]^"~*?:\\/' else char
+            for char in query
         )
+        exact_query = (
+            f'title:"{escaped}" OR creator:"{escaped}" OR album:"{escaped}"'
+        )
+        # A single token is also searched as a prefix, allowing partial-title
+        # queries such as "Rhaps" or "Bohem" without scraping the website.
+        if len(query.split()) == 1 and len(query) >= 3:
+            partial_query = (
+                f'title:{escaped}* OR creator:{escaped}* OR album:{escaped}*'
+            )
+            search_query = f'mediatype:audio AND ({exact_query} OR {partial_query})'
+        else:
+            search_query = f'mediatype:audio AND ({exact_query})'
         params = [
             ("q", search_query),
             ("fl[]", "identifier"),
@@ -210,6 +220,7 @@ class JamendoProvider:
             "limit": max(1, min(50, int(limit))),
             "search": str(query or "").strip(),
             "audioformat": "mp32",
+            "type": "single albumtrack",
             "include": "musicinfo",
         }
         data = _json_request("https://api.jamendo.com/v3.0/tracks/?" + urlencode(params))

@@ -16,8 +16,10 @@ def test_license_allowlist_excludes_nc_nd_and_unknown_licenses():
 
 def test_jamendo_search_returns_only_allowed_streams(monkeypatch):
     provider = online.JamendoProvider(client_id="test-client")
+    request_urls = []
 
     def fake_request(url, headers=None, data=None, timeout=12):
+        request_urls.append(url)
         return {"results": [
             {
                 "id": "1", "name": "Allowed", "artist_name": "Artist",
@@ -37,6 +39,8 @@ def test_jamendo_search_returns_only_allowed_streams(monkeypatch):
     assert results[0].track_id == "1"
     assert results[0].duration_ms == 120_000
     assert results[0].as_dict()["is_online"] is True
+    from urllib.parse import parse_qs, urlparse
+    assert parse_qs(urlparse(request_urls[0]).query)["type"] == ["single albumtrack"]
 
 
 def test_jamendo_requires_registered_client_id():
@@ -289,3 +293,20 @@ def test_online_result_label_distinguishes_unverified_stream_url():
     assert "Audius" in label
     assert "ссылка получена" in label
     assert "доступ не проверен" in label
+
+
+def test_internet_archive_search_supports_partial_title_prefix(monkeypatch):
+    provider = online.InternetArchiveProvider()
+    request_urls = []
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        request_urls.append(url)
+        return {"response": {"docs": []}}
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    assert provider.search("Rhaps") == []
+    from urllib.parse import parse_qs, urlparse
+    query = parse_qs(urlparse(request_urls[0]).query)["q"][0]
+    assert "title:Rhaps*" in query
+    assert "creator:Rhaps*" in query
+    assert "album:Rhaps*" in query
