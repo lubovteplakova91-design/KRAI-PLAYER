@@ -1460,6 +1460,7 @@ class KraiMainWindow(QMainWindow):
         self._online_artwork_manager.setTransferTimeout(8000)
         self._online_artwork_replies = {}
         self._radio_artwork_replies = {}
+        self.iptv_artwork_replies = {}
         self._radio_check_worker = None
         self._shutdown_requested = False
         self._ab_repeat_a_ms = None
@@ -2576,21 +2577,28 @@ class KraiMainWindow(QMainWindow):
         self.iptv_group_combo.addItem("Все категории", "")
         self.iptv_group_combo.currentIndexChanged.connect(self._refresh_iptv_lists)
         filters.addWidget(self.iptv_group_combo)
+        self.iptv_country_combo = QComboBox()
+        self.iptv_country_combo.addItem("Все страны", "")
+        self.iptv_country_combo.currentIndexChanged.connect(self._refresh_iptv_lists)
+        filters.addWidget(self.iptv_country_combo)
         layout.addLayout(filters)
 
         self.iptv_tabs = QTabWidget()
         self.iptv_channel_list = QListWidget()
         self.iptv_channel_list.setObjectName("IPTVChannelList")
+        self.iptv_channel_list.setIconSize(QSize(48, 48))
         self.iptv_channel_list.itemDoubleClicked.connect(lambda _item: self.play_selected_iptv_channel())
         self.iptv_channel_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
         self.iptv_tabs.addTab(self.iptv_channel_list, "Каналы")
         self.iptv_favorites_list = QListWidget()
         self.iptv_favorites_list.setObjectName("IPTVFavoritesList")
+        self.iptv_favorites_list.setIconSize(QSize(48, 48))
         self.iptv_favorites_list.itemDoubleClicked.connect(self._play_iptv_library_item)
         self.iptv_favorites_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
         self.iptv_tabs.addTab(self.iptv_favorites_list, "Избранное")
         self.iptv_history_list = QListWidget()
         self.iptv_history_list.setObjectName("IPTVHistoryList")
+        self.iptv_history_list.setIconSize(QSize(48, 48))
         self.iptv_history_list.itemDoubleClicked.connect(self._play_iptv_library_item)
         self.iptv_history_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
         self.iptv_tabs.addTab(self.iptv_history_list, "История")
@@ -2895,6 +2903,7 @@ class KraiMainWindow(QMainWindow):
         selected_url = str(selected.get("url") or "") if selected else ""
         query = self.iptv_search_input.text().strip().casefold()
         old_group = self.iptv_group_combo.currentData()
+        old_country = self.iptv_country_combo.currentData()
         channels = list(self.iptv_channels)
         channels.sort(key=lambda c: (
             0 if str(c.get("country", "")).casefold() in ("ru", "russia", "россия")
@@ -2910,7 +2919,17 @@ class KraiMainWindow(QMainWindow):
         group_index = self.iptv_group_combo.findData(old_group)
         self.iptv_group_combo.setCurrentIndex(group_index if group_index >= 0 else 0)
         self.iptv_group_combo.blockSignals(False)
+        countries = sorted({str(c.get("country") or "").upper() for c in channels if c.get("country")}, key=str.casefold)
+        self.iptv_country_combo.blockSignals(True)
+        self.iptv_country_combo.clear()
+        self.iptv_country_combo.addItem("Все страны", "")
+        for country in countries:
+            self.iptv_country_combo.addItem(country, country)
+        country_index = self.iptv_country_combo.findData(old_country)
+        self.iptv_country_combo.setCurrentIndex(country_index if country_index >= 0 else 0)
+        self.iptv_country_combo.blockSignals(False)
         group = str(self.iptv_group_combo.currentData() or "")
+        country = str(self.iptv_country_combo.currentData() or "")
         filtered = []
         for channel in channels:
             haystack = " ".join(str(channel.get(k) or "") for k in ("name", "country", "language", "group", "tvg_id")).casefold()
@@ -2918,12 +2937,20 @@ class KraiMainWindow(QMainWindow):
                 continue
             if group and str(channel.get("group") or "Без категории") != group:
                 continue
+            if country and str(channel.get("country") or "").upper() != country:
+                continue
             filtered.append(channel)
         self.iptv_channel_list.clear()
         for channel in filtered:
-            item = QListWidgetItem(f"{channel.get('name') or 'Без названия'} · {channel.get('group') or 'Без категории'}")
+            status = str(channel.get("availability_status") or "Не проверен")
+            item = QListWidgetItem(f"{channel.get('name') or 'Без названия'} · {channel.get('country') or '—'} · {channel.get('group') or 'Без категории'} · {status}")
             item.setData(Qt.UserRole, channel)
+            if os.path.exists(self.logo_path):
+                item.setIcon(QIcon(self.logo_path))
             self.iptv_channel_list.addItem(item)
+            logo_url = str(channel.get("logo") or "")
+            if logo_url.startswith("https://"):
+                self._load_iptv_logo(item, logo_url)
             if channel.get("url") == selected_url:
                 self.iptv_channel_list.setCurrentItem(item)
         favorite_urls = set(self.iptv_library.favorites())
