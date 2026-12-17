@@ -1429,6 +1429,8 @@ class KraiMainWindow(QMainWindow):
         self.iptv_audio_monitor = None
         self.iptv_audio_probe_samples = 0
         self.iptv_audio_probe_peak = 0.0
+        self.iptv_audio_probe_generation = 0
+        self.iptv_audio_probe_error = False
         self.radio_worker: RadioSearchWorker | None = None
         self.radio_click_workers: set[RadioClickWorker] = set()
         self.discovery_worker: DiscoveryWorker | None = None
@@ -3202,6 +3204,9 @@ class KraiMainWindow(QMainWindow):
         if worker is not None and worker.isRunning():
             worker.stop_capture()
             worker.wait(1200)
+        self.iptv_audio_probe_generation += 1
+        generation = self.iptv_audio_probe_generation
+        self.iptv_audio_probe_error = False
         self.iptv_audio_probe_samples = 0
         self.iptv_audio_probe_peak = 0.0
         worker = AudioSpectrumWorker(self)
@@ -3210,7 +3215,7 @@ class KraiMainWindow(QMainWindow):
         worker.finished.connect(lambda: worker.deleteLater())
         self.iptv_audio_monitor = worker
         worker.start()
-        QTimer.singleShot(6000, self._finish_iptv_audio_probe)
+        QTimer.singleShot(6000, lambda token=generation: self._finish_iptv_audio_probe(token))
 
     def _on_iptv_audio_spectrum(self, values):
         try:
@@ -3223,11 +3228,14 @@ class KraiMainWindow(QMainWindow):
 
     def _on_iptv_audio_probe_error(self, message):
         logger.info("IPTV WASAPI loopback probe unavailable: %s", message)
+        self.iptv_audio_probe_error = True
         if self.iptv_current_channel:
             self.iptv_current_channel["audio_loopback_status"] = "unavailable"
             self._update_iptv_acceptance_status(self.iptv_current_channel)
 
-    def _finish_iptv_audio_probe(self):
+    def _finish_iptv_audio_probe(self, generation=None):
+        if generation is not None and generation != self.iptv_audio_probe_generation:
+            return
         worker = self.iptv_audio_monitor
         if worker is not None and worker.isRunning():
             worker.stop_capture()
@@ -3237,9 +3245,18 @@ class KraiMainWindow(QMainWindow):
         if not channel:
             return
         channel["audio_loopback_status"] = (
-            "detected" if self.iptv_audio_probe_samples >= 3 else "not_detected"
+            "unavailable" if self.iptv_audio_probe_error
+            else ("detected" if self.iptv_audio_probe_samples >= 3 else "not_detected")
         )
         self._update_iptv_acceptance_status(channel)
+
+    def _stop_iptv_audio_probe(self):
+        self.iptv_audio_probe_generation += 1
+        worker = self.iptv_audio_monitor
+        self.iptv_audio_monitor = None
+        if worker is not None and worker.isRunning():
+            worker.stop_capture()
+            worker.wait(1500)
 
     def _update_iptv_acceptance_status(self, channel):
         frame = bool(channel.get("video_frame_confirmed"))
@@ -3323,6 +3340,7 @@ class KraiMainWindow(QMainWindow):
             QTimer.singleShot(2500, self._probe_iptv_video_frame)
             self._start_iptv_audio_probe()
         elif state == "error":
+            self._stop_iptv_audio_probe()
             channel = self.iptv_current_channel
             if channel:
                 channel["availability_status"] = "Не работает"
@@ -3330,6 +3348,7 @@ class KraiMainWindow(QMainWindow):
             self.iptv_status_lbl.setText("IPTV: LibVLC сообщил ошибку запуска.")
             self._refresh_iptv_lists()
         elif state == "stopped":
+            self._stop_iptv_audio_probe()
             self.iptv_status_lbl.setText("IPTV: воспроизведение остановлено.")
 
 
