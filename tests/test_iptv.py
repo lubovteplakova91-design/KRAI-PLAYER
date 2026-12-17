@@ -199,3 +199,22 @@ def test_fetch_text_decompresses_bounded_gzip_payload(monkeypatch):
 
     monkeypatch.setattr(iptv, "urlopen", lambda *_args, **_kwargs: FakeResponse())
     assert iptv.fetch_text("https://guide.example/guide.xml.gz", max_bytes=1024) == "<tv><channel id='x'/></tv>"
+
+
+def test_local_gzip_xmltv_file_loads_channel_and_programme(tmp_path):
+    import gzip
+    from krai_player.core.iptv import load_xmltv_file
+
+    xml = """<?xml version="1.0"?>
+<tv>
+  <channel id="news.ru"><display-name>News RU</display-name></channel>
+  <programme start="20261217120000 +0000" stop="20261217130000 +0000" channel="news.ru">
+    <title>News at noon</title>
+  </programme>
+</tv>
+"""
+    path = tmp_path / "guide.xml.gz"
+    path.write_bytes(gzip.compress(xml.encode("utf-8")))
+    channels, programmes = load_xmltv_file(str(path))
+    assert channels["news.ru"]["name"] == "News RU"
+    assert programmes[0].title == "News at noon"
