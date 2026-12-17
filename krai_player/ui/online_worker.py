@@ -109,12 +109,14 @@ class OnlineSearchWorker(QThread):
         self.cache_misses = 0
         self.results = []
         self.errors = []
+        self.has_more = False
 
     def run(self):
         results = []
         errors = []
         self.cache_hits = 0
         self.cache_misses = 0
+        self.has_more = False
         selected = (
             list(self.providers.items())
             if self.provider_key == "all"
@@ -197,9 +199,10 @@ class OnlineSearchWorker(QThread):
                     provider_results = [
                         item for item in provider_results if field_matches(item)
                     ]
-                completed.put((index, provider_results, None, cache_hit))
+                has_more = len(provider_results) >= self.limit
+                completed.put((index, provider_results, None, cache_hit, has_more))
             except Exception as exc:
-                completed.put((index, [], f"{name}: {exc}", False))
+                completed.put((index, [], f"{name}: {exc}", False, False))
             finally:
                 _ACTIVE_PROVIDER_CALLS.release()
 
@@ -209,6 +212,7 @@ class OnlineSearchWorker(QThread):
                     index,
                     [],
                     f"{name}: слишком много незавершённых сетевых запросов",
+                    False,
                     False,
                 ))
                 continue
@@ -223,7 +227,7 @@ class OnlineSearchWorker(QThread):
             except Exception as exc:
                 _ACTIVE_PROVIDER_CALLS.release()
                 completed.put((
-                    index, [], f"{name}: не удалось запустить поиск: {exc}", False
+                    index, [], f"{name}: не удалось запустить поиск: {exc}", False, False
                 ))
 
         deadline = monotonic() + self.timeout_seconds
@@ -233,17 +237,18 @@ class OnlineSearchWorker(QThread):
             if remaining <= 0:
                 break
             try:
-                index, provider_results, error, cache_hit = completed.get(
+                index, provider_results, error, cache_hit, has_more = completed.get(
                     timeout=min(0.1, remaining)
                 )
-                received[index] = (provider_results, error, cache_hit)
+                received[index] = (provider_results, error, cache_hit, has_more)
             except Empty:
                 continue
 
         for index, (name, _provider) in enumerate(selected):
             if index in received:
-                provider_results, error, cache_hit = received[index]
+                provider_results, error, cache_hit, has_more = received[index]
                 results.extend(provider_results)
+                self.has_more = self.has_more or has_more
                 if cache_hit:
                     self.cache_hits += 1
                 else:
