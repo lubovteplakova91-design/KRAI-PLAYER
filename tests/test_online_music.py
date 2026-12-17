@@ -244,3 +244,48 @@ def test_soundcloud_api_is_disabled_without_separate_written_approval():
     )
     with pytest.raises(online.OnlineProviderError, match="written approval"):
         provider.search("test")
+
+
+def test_online_queue_next_and_previous_select_online_tracks():
+    from types import SimpleNamespace
+    from krai_player.ui.main_window import KraiMainWindow
+
+    first = {"is_online": True, "provider": "Audius", "track_id": "one"}
+    second = {"is_online": True, "provider": "Internet Archive", "track_id": "two"}
+    queue = [first, second]
+    active_index = [0]
+    played = []
+    host = SimpleNamespace(
+        play_queue=queue,
+        queue_index=0,
+        shuffle_enabled=False,
+        engine=SimpleNamespace(current_media_info={"media_type": "audio"}),
+        _find_queue_index_for_current_media=lambda: active_index[0],
+        play_online_track=lambda item, queue=None: played.append((item, queue)),
+        play_media_item=lambda *args, **kwargs: None,
+    )
+
+    KraiMainWindow.play_next(host)
+    assert played == [(second, queue)]
+    assert host.queue_index == 1
+
+    active_index[0] = 1
+    KraiMainWindow.play_previous(host)
+    assert played[-1] == (first, queue)
+    assert host.queue_index == 0
+
+
+def test_online_result_label_distinguishes_unverified_stream_url():
+    from krai_player.ui.main_window import _online_track_display_label
+
+    label = _online_track_display_label({
+        "title": "Example",
+        "artist": "Artist",
+        "provider": "Audius",
+        "duration_ms": 120000,
+        "stream_url": "https://stream.example/audio",
+    })
+
+    assert "Audius" in label
+    assert "ссылка получена" in label
+    assert "доступ не проверен" in label

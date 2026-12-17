@@ -322,6 +322,23 @@ def _online_provider_status_label(provider_name: str, provider) -> str:
     )
 
 
+def _online_track_display_label(track: dict) -> str:
+    """Show URL resolution honestly; a returned URL is not proof the stream plays."""
+    title = str(track.get("title") or "Untitled")
+    artist = str(track.get("artist") or "Unknown artist")
+    provider = str(track.get("provider") or "")
+    duration = format_ms(track.get("duration_ms", 0))
+    stream_url = str(track.get("stream_url") or "")
+    availability = (
+        "ссылка получена · доступ не проверен"
+        if stream_url.startswith("https://")
+        else "поток недоступен"
+    )
+    return f"{title} — {artist} · {provider} · {duration} · {availability}"
+
+
+
+
 def _natural_sort_key(value: str):
     """Sort episode names naturally (S01E2 before S01E10)."""
     parts = re.split(r"(\d+)", str(value).casefold())
@@ -2123,9 +2140,10 @@ class KraiMainWindow(QMainWindow):
         layout.addLayout(search_row)
 
         self.online_status_lbl = QLabel(
-            "Internet Archive и Audius используют публичные read API. "
-            "Jamendo требует client_id. SoundCloud API отключён для агрегированного "
-            "on-demand поиска без отдельного письменного разрешения платформы."
+            "Показываются только разрешённые API-потоки. Полученная ссылка ещё не "
+            "подтверждает доступность — проверка выполняется при запуске композиции. "
+            "Jamendo требует client_id; SoundCloud отключён без отдельного письменного "
+            "разрешения на агрегированное воспроизведение."
         )
         self.online_status_lbl.setWordWrap(True)
         self.online_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 11px;")
@@ -5220,11 +5238,7 @@ class KraiMainWindow(QMainWindow):
         self.online_tracks = [track.as_dict() for track in results]
         self.online_results_list.clear()
         for track in self.online_tracks:
-            duration = format_ms(track.get("duration_ms", 0))
-            label = (
-                f"{track.get('title', 'Untitled')} — {track.get('artist', 'Unknown artist')} "
-                f"· {track.get('provider', '')} · {duration}"
-            )
+            label = _online_track_display_label(track)
             item = QListWidgetItem(label)
             item.setToolTip(label)
             item.setData(Qt.UserRole, track)
