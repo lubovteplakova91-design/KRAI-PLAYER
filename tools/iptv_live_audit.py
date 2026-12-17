@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import struct
 import sys
 import tempfile
 import time
@@ -75,6 +76,63 @@ def unique_channel_records(channels):
         seen.add(identity)
         result.append(channel)
     return result
+
+
+def enrich_authorized_russian_channels(channels, public_russian_catalog):
+    """Attach RU metadata to operator-authorized streams only by exact tvg-id."""
+    metadata_by_id = {}
+    for record in public_russian_catalog:
+        channel_id = str(record.get("tvg_id") or "").split("@", 1)[0].strip().casefold()
+        if channel_id:
+            metadata_by_id.setdefault(channel_id, record)
+
+    enriched = []
+    for channel in channels:
+        item = dict(channel)
+        raw_id = str(item.get("tvg_id") or "").split("@", 1)[0].strip().casefold()
+        metadata = metadata_by_id.get(raw_id) if raw_id else None
+        country = str(item.get("country") or "").strip().upper()
+        language = str(item.get("language") or "").strip().casefold()
+        explicitly_russian = (
+            country in {"RU", "RUS", "RUSSIA"}
+            or language in {"ru", "rus", "russian", "русский"}
+        )
+        if metadata is not None and not country:
+            item["country"] = str(metadata.get("country") or "RU")
+            if not item.get("categories") and metadata.get("categories"):
+                item["categories"] = list(metadata["categories"])
+            if item.get("group") in (None, "", "Без категории") and metadata.get("group"):
+                item["group"] = metadata["group"]
+            explicitly_russian = True
+        if country and country not in {"RU", "RUS", "RUSSIA"} and not (
+            language in {"ru", "rus", "russian", "русский"}
+        ):
+            continue
+        if explicitly_russian:
+            enriched.append(item)
+    return unique_channel_records(enriched)
+
+
+def _valid_png_snapshot(path):
+    """Check a LibVLC snapshot is a structurally valid PNG with non-zero dimensions."""
+    try:
+        with open(path, "rb") as stream:
+            header = stream.read(24)
+        if len(header) < 24 or header[:8] != b"\\x89PNG\\r\\n\\x1a\\n":
+            return False
+        if header[12:16] != b"IHDR":
+            return False
+        width, height = struct.unpack(">II", header[16:24])
+        return width > 0 and height > 0
+    except (OSError, struct.error):
+        return False
+
+
+def _pause_resume_confirmed(records):
+    return any(
+        item.get("pause_confirmed") and item.get("resume_confirmed")
+        for item in records
+    )
 
 
 def _sustained_playback_confirmed(duration_seconds, requested_seconds=5.0):
@@ -263,9 +321,7 @@ def probe_channel(channel, vlc_dir, app, widget, test_pause_resume=False, second
                         app.processEvents()
                         time.sleep(0.1)
                     result["video_frame_confirmed"] = bool(
-                        snapshot_result == 0
-                        and os.path.isfile(snapshot_path)
-                        and os.path.getsize(snapshot_path) > 0
+                        snapshot_result == 0 and _valid_png_snapshot(snapshot_path)
                     )
             except Exception as exc:
                 result["video_probe_error"] = f"{type(exc).__name__}: {exc}"
@@ -347,11 +403,9 @@ def main():
         except Exception as exc:
             playlist_error = f"{type(exc).__name__}: {exc}"
 
-    russian_channels = unique_channel_records([
-        item for item in authorized_channels
-        if str(item.get("country") or "").upper() in ("RU", "RUS", "RUSSIA")
-        or str(item.get("language") or "").casefold() in ("ru", "rus", "russian", "русский")
-    ])
+    russian_channels = enrich_authorized_russian_channels(
+        authorized_channels, public_catalog
+    )
     public_russian_channels = unique_channel_records(public_catalog)
     selected, categories = select_test_channels(russian_channels, max(1, min(args.limit, 20)))
     epg_result = {"configured": bool(args.epg_url), "channels": 0, "programmes": 0, "matched_channels": 0}
@@ -383,12 +437,26 @@ def main():
         widget.setWindowTitle("KRAI IPTV Live Audit")
         widget.show()
         app.processEvents()
-        for index, channel in enumerate(selected):
+        pause_resume_tested = False
+        for channel in selected:
             result = probe_channel(
                 channel, args.vlc_dir, app, widget,
-                test_pause_resume=(index == 0),
+                test_pause_resume=False,
                 seconds=args.seconds,
             )
+            if result.get("verified") and not pause_resume_tested:
+                # A failed first candidate must not prevent a later working
+                # channel from being used for the real pause/resume check.
+                pause_result = probe_channel(
+                    channel, args.vlc_dir, app, widget,
+                    test_pause_resume=True,
+                    seconds=args.seconds,
+                )
+                result["pause_confirmed"] = bool(pause_result.get("pause_confirmed"))
+                result["resume_confirmed"] = bool(pause_result.get("resume_confirmed"))
+                if pause_result.get("reason"):
+                    result["pause_resume_reason"] = pause_result["reason"]
+                pause_resume_tested = True
             records.append(result)
     except Exception as exc:
         records.append({"verified": False, "reason": f"Audit environment: {type(exc).__name__}: {exc}"})
@@ -420,7 +488,7 @@ def main():
             "at_least_10_distinct_authorized_channels_with_decoded_video_and_loopback_audio": len(verified) >= 10,
             "at_least_5_categories_with_verified_channels": len(verified_categories) >= 5,
             "epg_has_channel_matches": epg_result["matched_channels"] > 0,
-            "pause_and_resume_confirmed": bool(records and records[0].get("pause_confirmed") and records[0].get("resume_confirmed")),
+            "pause_and_resume_confirmed": _pause_resume_confirmed(records),
             "human_audible_confirmation": "manual Windows 11 listening test required",
         },
         "verified_channels": [
@@ -433,6 +501,10 @@ def main():
                 "audio_loopback_detected": item.get("audio_loopback_detected", False),
             }
             for item in verified
+        ],
+        "pause_resume_tested_channels": [
+            item.get("channel", "") for item in records
+            if item.get("pause_confirmed") and item.get("resume_confirmed")
         ],
         "legal_note": "The public iptv-org list is discovery metadata only. Live tests require an explicitly supplied authorized playlist; no DRM, login, paywall or geo restriction is bypassed.",
     }
