@@ -40,7 +40,8 @@ class AudioSpectrumWorker(QThread):
         window = np.hanning(self.BLOCK_SIZE).astype(np.float32)
         frequencies = np.fft.rfftfreq(self.BLOCK_SIZE, d=1.0 / self.SAMPLE_RATE)
         edges = np.geomspace(35.0, 17000.0, self.BAND_COUNT + 1)
-        smooth = np.full(self.BAND_COUNT, 0.015, dtype=np.float32)
+        # Keep the 0.015 visual floor exact; float32 rounds it slightly below the UI contract.
+        smooth = np.full(self.BAND_COUNT, 0.015, dtype=np.float64)
         window_gain = max(float(window.sum()) / 2.0, 1.0)
 
         with loopback.recorder(
