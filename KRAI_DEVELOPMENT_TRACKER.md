@@ -638,3 +638,11 @@ Baseline status columns above are intentionally preserved. The new implementatio
 - Current status: [x] 7; [~] 278; [ ] 0; [!] 1; [N/A] 0; total 286. Confirmed readiness 2.45%.
 - Evidence: PR checks run 50054817138 passed 166 tests; Windows build run 50054817144 passed compileall and 166 tests but installer build/install/upload were still in progress at snapshot. Physical Windows 11 audio/video/endpoint acceptance is not claimed.
 - Radio Browser, Discovery, genre/mood taxonomy, global-result dedupe and keyring storage are recorded separately as features outside the original 286; they do not create or replace source IDs.
+## Radio Browser integrity improvement — 2026-12-17
+
+- Candidate HEAD for this feature: `f21c8bf3784c213d3715ed1628864ba1fbd2200e`.
+- Added `RadioLibrary` backed by the existing settings table: validated favorites and de-duplicated bounded history, restored across process/library instances. Added favorites/history lists and remove/toggle actions to the nested Radio tab.
+- Added `RadioBrowserProvider.record_station_click(station_uuid)` using the documented `/json/url/{stationuuid}` click-counter endpoint; UUID is validated before request.
+- Added `RadioClickWorker` so directory accounting never blocks the UI. The app only dispatches the counter once the shared LibVLC player's `get_state()` reports `vlc.State.Playing`; `media_loaded` alone is treated as insufficient. Failed/stalled streams are not counted. Generation checks cancel stale deferred confirmations after a media change.
+- Tests added: `tests/test_radio_library.py` (4 persistence/history/validation tests) and two click-counter tests in `tests/test_radio_browser.py`. Tests are pending CI at this snapshot; no live API or physical audio output claim.
+- These features are outside original master-specification v2.0 286 IDs; no original ID is added or renumbered.
