@@ -20,12 +20,12 @@ except Exception:
 
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter
+from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
     QScrollArea, QGridLayout, QListWidget, QListWidgetItem, QInputDialog,
-    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit, QStyledItemDelegate, QTabWidget
+    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit, QStyledItemDelegate, QTabWidget, QStyle, QStyleOptionViewItem
 )
 from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
@@ -209,7 +209,7 @@ class WindowsMasterVolume:
 
 
 def _decode_native_media_command(message_code, wparam, lparam):
-    """Map Windows media-key MSG fields to player commands; leave volume to Windows."""
+    """Map Windows media and hardware-volume messages to KRAI commands."""
     message_code = int(message_code)
     wparam = int(wparam)
     lparam = int(lparam)
@@ -217,26 +217,29 @@ def _decode_native_media_command(message_code, wparam, lparam):
     if message_code == 0x0319:  # WM_APPCOMMAND
         command = (lparam >> 16) & 0x07FF  # GET_APPCOMMAND_LPARAM / APPCOMMAND_MASK
         return {
-            11: "next",       # APPCOMMAND_MEDIA_NEXTTRACK
-            12: "previous",   # APPCOMMAND_MEDIA_PREVIOUSTRACK
-            13: "stop",       # APPCOMMAND_MEDIA_STOP
-            14: "toggle",     # APPCOMMAND_MEDIA_PLAY_PAUSE
+            8: "mute",                 # APPCOMMAND_VOLUME_MUTE
+            9: -KEYBOARD_VOLUME_STEP,  # APPCOMMAND_VOLUME_DOWN
+            10: KEYBOARD_VOLUME_STEP,  # APPCOMMAND_VOLUME_UP
+            11: "next",                # APPCOMMAND_MEDIA_NEXTTRACK
+            12: "previous",            # APPCOMMAND_MEDIA_PREVIOUSTRACK
+            13: "stop",                # APPCOMMAND_MEDIA_STOP
+            14: "toggle",              # APPCOMMAND_MEDIA_PLAY_PAUSE
         }.get(command)
 
-    if message_code == 0x0100:  # WM_KEYDOWN
-        # Bit 30 indicates that the key was already down; ignore repeats so
-        # holding a media key cannot skip an arbitrary number of tracks.
+    if message_code in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
+        # Bit 30 indicates that the key was already down; ignore repeats.
         if lparam & (1 << 30):
             return None
         return {
-            0xB0: "next",       # VK_MEDIA_NEXT_TRACK
-            0xB1: "previous",   # VK_MEDIA_PREV_TRACK
-            0xB2: "stop",       # VK_MEDIA_STOP
-            0xB3: "toggle",     # VK_MEDIA_PLAY_PAUSE
+            0xAD: "mute",                 # VK_VOLUME_MUTE
+            0xAE: -KEYBOARD_VOLUME_STEP,  # VK_VOLUME_DOWN
+            0xAF: KEYBOARD_VOLUME_STEP,   # VK_VOLUME_UP
+            0xB0: "next",                 # VK_MEDIA_NEXT_TRACK
+            0xB1: "previous",             # VK_MEDIA_PREV_TRACK
+            0xB2: "stop",                 # VK_MEDIA_STOP
+            0xB3: "toggle",               # VK_MEDIA_PLAY_PAUSE
         }.get(wparam)
 
-    # Windows owns its volume/mute commands. WindowsMasterVolume polls the
-    # actual endpoint and mirrors it into the KRAI controls and LibVLC.
     return None
 
 
@@ -290,6 +293,16 @@ def _iptv_playback_duration_confirmed(duration_seconds, required_seconds=5.0) ->
     except (TypeError, ValueError):
         return False
     return duration >= required
+
+
+def _normalize_volume_percent(value) -> int:
+    """Clamp volume to 0–100 and snap every input method to an even 2% step."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        numeric = float(DEFAULT_VOLUME)
+    numeric = max(0.0, min(100.0, numeric))
+    return max(0, min(100, int(((numeric + 1.0) // 2.0) * 2)))
 
 
 def _normalize_opacity_percent(value) -> int:
@@ -500,23 +513,39 @@ class MusicPlaylistWidget(QListWidget):
 
 
 class PlayingTrackIndicatorDelegate(QStyledItemDelegate):
-    """Paint the playing-track marker independently from selection and hover."""
+    """Paint the complete playing row, independently from manual selection."""
 
     PLAYING_ROLE = Qt.UserRole + 1
+    PLAYING_BACKGROUND = QColor("#344B5C")
+    PLAYING_BORDER = QColor("#7898AD")
 
     def paint(self, painter, option, index):
-        super().paint(painter, option, index)
         if not bool(index.data(self.PLAYING_ROLE)):
+            super().paint(painter, option, index)
             return
+
+        # The playing state must fill the entire item rectangle. Do not rely on
+        # QListWidgetItem.setBackground(): QSS selected/hover rules can replace
+        # that brush and make a narrow decorative marker look like the highlight.
         painter.save()
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#FFFFFF"))
-        marker_height = max(12, option.rect.height() - 16)
-        marker_y = option.rect.y() + (option.rect.height() - marker_height) // 2
-        painter.drawRoundedRect(
-            option.rect.x() + 3, marker_y, 3, marker_height, 1.5, 1.5
-        )
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = option.rect.adjusted(1, 1, -1, -1)
+        painter.setPen(QPen(self.PLAYING_BORDER, 1))
+        painter.setBrush(self.PLAYING_BACKGROUND)
+        painter.drawRoundedRect(rect, 8, 8)
         painter.restore()
+
+        # Keep the icon/text rendering supplied by Qt, but suppress its separate
+        # selected/hover background so it cannot cover the full-row play fill.
+        content_option = QStyleOptionViewItem(option)
+        content_option.state &= ~(
+            QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver
+        )
+        content_option.palette.setColor(QPalette.ColorRole.Text, QColor("#FFFFFF"))
+        content_option.palette.setColor(
+            QPalette.ColorRole.HighlightedText, QColor("#FFFFFF")
+        )
+        super().paint(painter, content_option, index)
 
 
 class IPTVVideoSurface(QWidget):
@@ -754,8 +783,8 @@ def _style_chrome_volume_slider(slider: QSlider):
     """Metallic capsule groove and silver circular thumb for the volume control."""
     slider.setObjectName("ChromeVolumeSlider")
     slider.setRange(0, 100)
-    slider.setSingleStep(1)
-    slider.setPageStep(5)
+    slider.setSingleStep(2)
+    slider.setPageStep(2)
     slider.setTracking(True)
     slider.setInvertedAppearance(False)
     slider.setInvertedControls(False)
@@ -5089,6 +5118,8 @@ class KraiMainWindow(QMainWindow):
 
         self.vol_slider = StableVolumeSlider(Qt.Horizontal)
         self.vol_slider.setRange(0, 100)
+        self.vol_slider.setSingleStep(2)
+        self.vol_slider.setPageStep(2)
         self.vol_slider.setMinimumWidth(64)
         self.vol_slider.setMaximumWidth(110)
         self.vol_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -5433,6 +5464,8 @@ class KraiMainWindow(QMainWindow):
 
         self.visualizer_fullscreen_vol_slider = StableVolumeSlider(Qt.Horizontal)
         self.visualizer_fullscreen_vol_slider.setRange(0, 100)
+        self.visualizer_fullscreen_vol_slider.setSingleStep(2)
+        self.visualizer_fullscreen_vol_slider.setPageStep(2)
         self.visualizer_fullscreen_vol_slider.setFixedWidth(150)
         _style_chrome_volume_slider(self.visualizer_fullscreen_vol_slider)
         self.visualizer_fullscreen_vol_slider.valueChanged.connect(self.on_volume_changed)
@@ -5591,6 +5624,8 @@ class KraiMainWindow(QMainWindow):
 
         self.fullscreen_vol_slider = StableVolumeSlider(Qt.Horizontal)
         self.fullscreen_vol_slider.setRange(0, 100)
+        self.fullscreen_vol_slider.setSingleStep(2)
+        self.fullscreen_vol_slider.setPageStep(2)
         self.fullscreen_vol_slider.setFixedWidth(126)
         _style_chrome_volume_slider(self.fullscreen_vol_slider)
         self.fullscreen_vol_slider.valueChanged.connect(self.on_volume_changed)
