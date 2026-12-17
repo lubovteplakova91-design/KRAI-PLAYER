@@ -102,12 +102,14 @@ def test_iptv_library_persists_favorites_and_bounded_history():
 
 
 def test_russian_catalog_source_metadata_is_explicitly_inferred_from_url():
+    text = """#EXTM3U
+#EXTINF:-1 group-title="Новости",News
+https://cdn.example/live.m3u8
+"""
     channels = parse_m3u(
-        "#EXTM3U\\n#EXTINF:-1 group-title=\\"Новости\\",News\\nhttps://cdn.example/live.m3u8\\n",
-        source="https://iptv-org.github.io/iptv/countries/ru.m3u",
+        text, source="https://iptv-org.github.io/iptv/countries/ru.m3u"
     )
     assert channels[0].country == "RU"
-
 
 def test_iptv_library_manages_multiple_sources_without_overwriting_other_channels():
     db = FakeDB()
