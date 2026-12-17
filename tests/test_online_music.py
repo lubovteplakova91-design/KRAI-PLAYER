@@ -388,3 +388,42 @@ def test_apple_itunes_search_keeps_promotional_preview_out_of_stream_url(monkeyp
 def test_lastfm_requires_api_key():
     with pytest.raises(online.OnlineProviderError, match="LASTFM_API_KEY"):
         online.LastFmProvider(api_key="").search("test")
+
+
+def test_cross_catalog_duplicates_prefer_playable_result_and_keep_sources():
+    from krai_player.ui.main_window import _deduplicate_online_tracks
+
+    records = [
+        {
+            "provider": "Last.fm", "track_id": "meta-1",
+            "title": "Night Road", "artist": "The Group",
+            "album": "Night Road EP", "stream_url": "",
+            "source_url": "https://last.fm/track/1",
+            "playback_status": "metadata_only",
+        },
+        {
+            "provider": "Audius", "track_id": "stream-2",
+            "title": "NIGHT ROAD", "artist": "The Group",
+            "album": "Night Road EP", "stream_url": "https://cdn.example/track",
+            "source_url": "https://audius.co/group/night-road",
+            "playback_status": "stream_url_resolved",
+        },
+    ]
+
+    merged = _deduplicate_online_tracks(records)
+
+    assert len(merged) == 1
+    assert merged[0]["provider"] == "Audius"
+    assert merged[0]["stream_url"] == "https://cdn.example/track"
+    assert merged[0]["alternate_sources"][0]["provider"] == "Last.fm"
+
+
+def test_cross_catalog_dedup_does_not_merge_distinct_album_versions():
+    from krai_player.ui.main_window import _deduplicate_online_tracks
+
+    records = [
+        {"provider": "A", "title": "Song", "artist": "Artist", "album": "Studio", "stream_url": ""},
+        {"provider": "B", "title": "Song", "artist": "Artist", "album": "Live", "stream_url": ""},
+    ]
+
+    assert len(_deduplicate_online_tracks(records)) == 2

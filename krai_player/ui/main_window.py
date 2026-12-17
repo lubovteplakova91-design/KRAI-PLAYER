@@ -3,6 +3,7 @@ import os
 import json
 import random
 import re
+import unicodedata
 import sys
 import platform
 import logging
@@ -325,11 +326,90 @@ def _online_provider_status_label(provider_name: str, provider) -> str:
     )
 
 
+def _normalize_online_identity(value: str) -> str:
+    """Normalize artist/title spelling for conservative cross-catalog matching."""
+    text = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    text = re.sub(r"\\b(feat(?:uring)?|ft)\\.?\\b.*$", "", text)
+    text = re.sub(r"[^\\w]+", " ", text, flags=re.UNICODE)
+    return " ".join(text.split())
+
+
+def _online_source_snapshot(track: dict) -> dict:
+    return {
+        "provider": str(track.get("provider") or ""),
+        "track_id": str(track.get("track_id") or ""),
+        "source_url": str(track.get("source_url") or ""),
+        "license_url": str(track.get("license_url") or ""),
+        "stream_url": str(track.get("stream_url") or ""),
+        "playback_status": str(track.get("playback_status") or ""),
+    }
+
+
+def _deduplicate_online_tracks(tracks: list[dict]) -> list[dict]:
+    """Merge matching title/artist records while retaining each catalog source."""
+    results = []
+    buckets = {}
+    for original in tracks:
+        track = dict(original)
+        key = (
+            _normalize_online_identity(track.get("title", "")),
+            _normalize_online_identity(track.get("artist", "")),
+        )
+        if not all(key):
+            results.append(track)
+            continue
+
+        duplicate_index = None
+        incoming_album = _normalize_online_identity(track.get("album", ""))
+        for index in buckets.get(key, []):
+            existing_album = _normalize_online_identity(results[index].get("album", ""))
+            if incoming_album and existing_album and incoming_album != existing_album:
+                continue
+            duplicate_index = index
+            break
+
+        if duplicate_index is None:
+            buckets.setdefault(key, []).append(len(results))
+            results.append(track)
+            continue
+
+        existing = results[duplicate_index]
+        alternate_sources = list(existing.get("alternate_sources") or [])
+        incoming_source = _online_source_snapshot(track)
+        existing_source = _online_source_snapshot(existing)
+        known = {
+            (source.get("provider"), source.get("track_id"))
+            for source in alternate_sources
+        }
+        primary_key = (existing_source["provider"], existing_source["track_id"])
+        incoming_key = (incoming_source["provider"], incoming_source["track_id"])
+        if incoming_key != primary_key and incoming_key not in known:
+            if (
+                incoming_source["stream_url"].startswith("https://")
+                and not existing_source["stream_url"].startswith("https://")
+            ):
+                alternate_sources.append(existing_source)
+                alternate_sources.extend(track.get("alternate_sources") or [])
+                track["alternate_sources"] = alternate_sources
+                results[duplicate_index] = track
+            else:
+                alternate_sources.append(incoming_source)
+                alternate_sources.extend(track.get("alternate_sources") or [])
+                existing["alternate_sources"] = alternate_sources
+    return results
+
+
 def _online_track_display_label(track: dict) -> str:
     """Show URL resolution honestly; a returned URL is not proof the stream plays."""
     title = str(track.get("title") or "Untitled")
     artist = str(track.get("artist") or "Unknown artist")
-    provider = str(track.get("provider") or "")
+    provider_names = [str(track.get("provider") or "")]
+    provider_names.extend(
+        str(source.get("provider") or "")
+        for source in track.get("alternate_sources", [])
+    )
+    provider = " + ".join(dict.fromkeys(name for name in provider_names if name))
     duration = format_ms(track.get("duration_ms", 0))
     stream_url = str(track.get("stream_url") or "")
     availability = (
@@ -5501,7 +5581,9 @@ class KraiMainWindow(QMainWindow):
     def _on_online_results_ready(self, results: list, errors: list):
         if self._shutdown_requested:
             return
-        self.online_tracks = [track.as_dict() for track in results]
+        self.online_tracks = _deduplicate_online_tracks(
+            [track.as_dict() for track in results]
+        )
         self.online_results_list.clear()
         for track in self.online_tracks:
             label = _online_track_display_label(track)
@@ -5578,10 +5660,19 @@ class KraiMainWindow(QMainWindow):
 
     def _on_online_selection_changed(self):
         track = self._selected_online_track()
-        self.online_attribution_lbl.setText(
-            str(track.get("attribution") or track.get("license_url") or "")
-            if track else ""
-        )
+        attribution = str(
+            track.get("attribution") or track.get("license_url") or ""
+        ) if track else ""
+        alternate_sources = (track or {}).get("alternate_sources") or []
+        if alternate_sources:
+            providers = ", ".join(dict.fromkeys(
+                str(source.get("provider") or "")
+                for source in alternate_sources
+                if source.get("provider")
+            ))
+            if providers:
+                attribution += f"\\nТакже найдено в: {providers}"
+        self.online_attribution_lbl.setText(attribution)
         has_stream = bool(
             track and str(track.get("stream_url") or "").startswith("https://")
         )
