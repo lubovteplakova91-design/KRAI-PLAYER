@@ -2344,9 +2344,14 @@ class KraiMainWindow(QMainWindow):
         self.online_source_button = QPushButton("Источник и лицензия")
         self.online_source_button.setEnabled(False)
         self.online_source_button.clicked.connect(self.open_online_source)
+        self.online_next_page_button = QPushButton("Следующая страница")
+        self.online_next_page_button.setProperty("class", "GlassButton")
+        self.online_next_page_button.setEnabled(False)
+        self.online_next_page_button.clicked.connect(self.load_next_online_page)
         actions.addWidget(self.online_play_button)
         actions.addWidget(self.online_queue_button)
         actions.addWidget(self.online_source_button)
+        actions.addWidget(self.online_next_page_button)
         actions.addStretch()
         layout.addLayout(actions)
         self._online_page = page
@@ -6592,9 +6597,52 @@ class KraiMainWindow(QMainWindow):
             "mood": selected_mood,
             "match_field": str(self.online_search_field_combo.currentData() or "any"),
         }
+        self._online_query = query
+        self._online_provider_key = provider_key
+        self._online_search_filters = dict(search_filters)
+        self._online_page = 0
+        self.online_next_page_button.setEnabled(False)
         worker = OnlineSearchWorker(
             enabled_providers, provider_key, query, self,
             filters=search_filters,
+            page=0,
+        )
+        worker.results_ready.connect(self._on_online_results_ready)
+        worker.finished.connect(self._on_online_search_finished)
+        self.online_worker = worker
+        worker.start()
+
+    def load_next_online_page(self):
+        if self._shutdown_requested:
+            return
+        if self.online_worker is not None and self.online_worker.isRunning():
+            return
+        if not str(getattr(self, "_online_query", "")).strip() and not (
+            getattr(self, "_online_search_filters", {}).get("genre")
+            or getattr(self, "_online_search_filters", {}).get("mood")
+        ):
+            return
+        enabled_providers = {
+            name: provider for name, provider in self.online_providers.items()
+            if self.online_provider_enabled.get(name, True)
+        }
+        provider_key = getattr(self, "_online_provider_key", "all")
+        if provider_key != "all" and provider_key not in enabled_providers:
+            return
+        self._online_page = int(getattr(self, "_online_page", 0)) + 1
+        self.online_search_button.setEnabled(False)
+        self.online_cancel_button.setEnabled(True)
+        self.online_next_page_button.setEnabled(False)
+        self.online_status_lbl.setText(
+            f"Загружаем страницу {self._online_page + 1} из поддерживаемых каталогов…"
+        )
+        worker = OnlineSearchWorker(
+            enabled_providers,
+            provider_key,
+            getattr(self, "_online_query", ""),
+            self,
+            filters=getattr(self, "_online_search_filters", {}),
+            page=self._online_page,
         )
         worker.results_ready.connect(self._on_online_results_ready)
         worker.finished.connect(self._on_online_search_finished)
@@ -6604,8 +6652,16 @@ class KraiMainWindow(QMainWindow):
     def _on_online_results_ready(self, results: list, errors: list):
         if self._shutdown_requested:
             return
+        incoming_tracks = [
+            track.as_dict() if hasattr(track, "as_dict") else dict(track)
+            for track in results
+        ]
+        previous_tracks = (
+            list(getattr(self, "online_tracks", []) or [])
+            if int(getattr(self, "_online_page", 0)) > 0 else []
+        )
         self.online_tracks = _deduplicate_online_tracks(
-            [track.as_dict() for track in results]
+            previous_tracks + incoming_tracks
         )
         self.online_results_list.clear()
         for track in self.online_tracks:
@@ -6620,6 +6676,10 @@ class KraiMainWindow(QMainWindow):
         # Re-apply the playing marker after rebuilding results while an online
         # stream may already be playing from the previous search.
         self._sync_online_list_current_track()
+        worker = getattr(self, "online_worker", None)
+        self.online_next_page_button.setEnabled(
+            bool(worker and getattr(worker, "has_more", False))
+        )
         messages = [f"Найдено: {len(self.online_tracks)}"]
         if errors:
             messages.append("Источники с ошибкой: " + "; ".join(errors))
@@ -6692,6 +6752,9 @@ class KraiMainWindow(QMainWindow):
         cache_hits = int(getattr(worker, "cache_hits", 0) or 0) if worker else 0
         self.online_search_button.setEnabled(True)
         self.online_cancel_button.setEnabled(False)
+        self.online_next_page_button.setEnabled(
+            bool(worker and getattr(worker, "has_more", False))
+        )
         if cache_hits:
             current = self.online_status_lbl.text()
             self.online_status_lbl.setText(
