@@ -120,3 +120,21 @@ def test_iptv_probe_is_in_application_background_worker_close_barrier():
     active = KraiMainWindow._active_background_workers(owner)
 
     assert active == [worker]
+
+
+
+def test_stopping_iptv_probe_ignores_late_spectrum_and_error_signals():
+    worker = FakeProbeWorker(running=True, interrupted=True)
+    spectrum_calls = []
+    error_calls = []
+    owner = SimpleNamespace(
+        iptv_audio_monitor=worker,
+        _on_iptv_audio_spectrum=lambda values: spectrum_calls.append(values),
+        _on_iptv_audio_probe_error=lambda message: error_calls.append(message),
+    )
+
+    KraiMainWindow._on_iptv_audio_spectrum_from_worker(owner, worker, [0.8])
+    KraiMainWindow._on_iptv_audio_probe_error_from_worker(owner, worker, "late error")
+
+    assert spectrum_calls == []
+    assert error_calls == []
