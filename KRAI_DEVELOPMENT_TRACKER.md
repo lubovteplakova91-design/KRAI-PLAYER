@@ -652,3 +652,12 @@ Baseline status columns above are intentionally preserved. The new implementatio
 - Windows build run `50058001968` for the same SHA: compileall and pytest steps passed; standalone/offline installer build step is still running. Do not infer install/launch/uninstall or artifact success until those steps complete.
 - No live Radio Browser API click was issued by CI as a test side-effect. The application will record a click only after an actual LibVLC `Playing` state during user playback. CI live decoder audit uses `--aout=dummy` and cannot verify physical speakers.
 - No original 286 requirement status has been promoted based on this additional, out-of-register radio feature.
+
+## Verification update — local music, artwork, theme and visualizer tests — 2026-12-17
+
+- Code snapshot: `584279e71c530bcbac21b2d0ed26e4d31993995c`.
+- Windows PR checks run `50063391203`: **198 passed in 5.40 s**. Compileall passed; tests ran with `QT_QPA_PLATFORM=offscreen`.
+- DSP issue found by the new synthetic FFT test: a float32 smoothing buffer rounded the visual floor 0.015 slightly below its contract. The fix moved the 32-value smoothing state to float64 and clamps each band into [0.015, 1.0]. The new Windows test run passes this case.
+- Newly promoted IDs after direct assertions: AUD-064, AUD-065, AUD-067, AUD-068, AUD-069, AUD-070, AUD-071, AUD-072, AUD-073, AUD-075, AUD-076, AUD-083, AUD-085, AUD-086, AUD-087, UI-007, VIS-007, VIS-009, VIS-012. Mocked embedded-cover parsing remains [~]; actual user media and physical Windows loopback are still separate checks.
+- Current status totals: [x] 26; [~] 259; [ ] 0; [!] 1; [N/A] 0; total 286. Confirmed readiness 9.09%.
+- Windows build run `50063391122` has passed compileall and all 198 tests; standalone installer build remains in progress. No artifact, install/launch/uninstall result, or live network audit is claimed until upload step succeeds.
