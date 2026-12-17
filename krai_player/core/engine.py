@@ -734,6 +734,14 @@ class KraiPlaybackEngine(QObject):
             if is_remote
             else self.instance.media_new(self.current_path)
         )
+        if self.current_media_info.get("provider") == "IPTV":
+            try:
+                network_cache = int(self.current_media_info.get("network_cache_ms", 1500))
+            except (TypeError, ValueError):
+                network_cache = 1500
+            network_cache = max(500, min(10000, network_cache))
+            media.add_option(f":network-caching={network_cache}")
+            media.add_option(":http-reconnect")
         self.player.set_media(media)
         if target_video_hwnd:
             # Explicitly reapply even when the HWND value is unchanged. The
