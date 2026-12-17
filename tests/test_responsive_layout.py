@@ -31,7 +31,7 @@ def test_music_layout_switches_to_stacked_panels_before_columns_get_cramped():
 
 
 def test_music_page_uses_splitter_and_scroll_area_instead_of_fixed_columns():
-    source = __import__("inspect").getsource(KraiMainWindow._build_music_page)
+    source = __import__("inspect").getsource(KraiMainWindow._build_music_content_page)
     assert "QScrollArea()" in source
     assert "QSplitter(Qt.Horizontal)" in source
     assert "setFixedWidth" not in source
@@ -40,7 +40,7 @@ def test_music_page_uses_splitter_and_scroll_area_instead_of_fixed_columns():
 
 
 def test_equalizer_controls_are_reflowed_and_keep_all_ten_bands():
-    source = __import__("inspect").getsource(KraiMainWindow._build_music_page)
+    source = __import__("inspect").getsource(KraiMainWindow._build_music_content_page)
     assert 'QLabel("Эквалайзер (10 полос)")' in source
     assert 'QPushButton("Сохранить пресет")' in source
     assert 'QPushButton("Удалить пресет")' in source
