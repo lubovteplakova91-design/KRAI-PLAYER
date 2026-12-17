@@ -5182,7 +5182,7 @@ class KraiMainWindow(QMainWindow):
             state == "playing" and media_info.get("media_type") == "audio"
         )
         self.visualizer.set_playback_active(visualizer_active)
-        icon = "pause" if state == "playing" else "play"
+        icon = "pause" if state in ("playing", "opening", "buffering") else "play"
         self.play_pause_btn.set_icon_name(icon)
         if getattr(self, "fullscreen_play_pause_btn", None):
             self.fullscreen_play_pause_btn.set_icon_name(icon)
