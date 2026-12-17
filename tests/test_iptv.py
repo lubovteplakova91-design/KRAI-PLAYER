@@ -165,3 +165,37 @@ def test_local_playlist_source_is_persisted_and_can_be_removed(tmp_path):
     assert source["kind"] == "local"
     assert library.remove_source(source["id"]) is True
     assert library.sources() == []
+
+
+def test_source_content_update_resets_user_rights_attestation():
+    db = FakeDB()
+    library = IPTVLibrary(db)
+    source = library.add_source("Authorized list", "https://lists.example/live.m3u")
+    library.update_source(source["id"], rights_confirmed_by_user=True)
+    library.replace_source_channels(source, [{"name": "Channel", "url": "https://stream.example/live"}])
+    saved_source = library.sources()[0]
+    saved_channel = library.channels()[0]
+    assert saved_source["rights_confirmed_by_user"] is False
+    assert saved_channel["rights_confirmed_by_user"] is False
+    assert saved_channel["rights_status"] == "Права не подтверждены"
+
+
+def test_fetch_text_decompresses_bounded_gzip_payload(monkeypatch):
+    import gzip
+    from krai_player.core import iptv
+
+    payload = gzip.compress(b"<tv><channel id='x'/></tv>")
+
+    class FakeResponse:
+        headers = {"Content-Encoding": "gzip"}
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return False
+        def geturl(self):
+            return "https://guide.example/guide.xml.gz"
+        def read(self, size=-1):
+            return payload[:size]
+
+    monkeypatch.setattr(iptv, "urlopen", lambda *_args, **_kwargs: FakeResponse())
+    assert iptv.fetch_text("https://guide.example/guide.xml.gz", max_bytes=1024) == "<tv><channel id='x'/></tv>"
