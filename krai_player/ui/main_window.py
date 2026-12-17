@@ -20,7 +20,7 @@ except Exception:
 
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter, QPalette, QPen
+from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter, QPalette, QPen, QBrush
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
@@ -538,7 +538,7 @@ class PlayingTrackIndicatorDelegate(QStyledItemDelegate):
         content_option.palette.setColor(
             QPalette.ColorRole.HighlightedText, QColor("#FFFFFF")
         )
-        content_option.backgroundBrush = self.PLAYING_BACKGROUND
+        content_option.backgroundBrush = QBrush(self.PLAYING_BACKGROUND)
         super().paint(painter, content_option, index)
 
         # A subtle outline distinguishes the playback state from a plain
@@ -7171,7 +7171,10 @@ class KraiMainWindow(QMainWindow):
 
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         is_video = media_info.get("media_type") == "video"
-        is_video_page = is_video or getattr(self, "_current_page_key", "") == "video"
+        is_video_page = is_video or (
+            getattr(self, "_current_page_key", "") == "video"
+            and not media_info.get("media_type")
+        )
         if not self._is_seeking and dur_ms > 0:
             value = max(0, min(1000, int((cur_ms / dur_ms) * 1000)))
             self.seek_slider.setValue(value)
