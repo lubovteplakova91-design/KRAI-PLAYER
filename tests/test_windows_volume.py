@@ -1,138 +1,208 @@
 from types import SimpleNamespace
 
+import pytest
+
 from krai_player.core.constants import DEFAULT_VOLUME
-from krai_player.ui.main_window import KraiMainWindow
+from krai_player.ui.main_window import KraiMainWindow, _normalize_volume_percent
 
 
-class FakeTimer:
+class FakeSlider:
+    def __init__(self, value=DEFAULT_VOLUME):
+        self._value = int(value)
+        self.blocked = []
+
+    def value(self):
+        return self._value
+
+    def setValue(self, value):
+        self._value = int(value)
+
+    def blockSignals(self, value):
+        self.blocked.append(bool(value))
+
+
+class FakeLabel:
     def __init__(self):
-        self.stopped = False
+        self.text = ""
 
-    def stop(self):
-        self.stopped = True
+    def setText(self, value):
+        self.text = str(value)
 
 
 class FakeEngine:
-    def __init__(self):
+    def __init__(self, muted=False):
         self.volumes = []
+        self.muted = bool(muted)
+        self.mute_changes = []
 
     def set_volume(self, value):
-        self.volumes.append(value)
+        self.volumes.append(int(value))
+
+    def is_muted(self):
+        return self.muted
+
+    def set_mute(self, value):
+        self.muted = bool(value)
+        self.mute_changes.append(self.muted)
 
 
 class FakeDatabase:
-    def __init__(self, value):
-        self.value = value
+    def __init__(self, value="50"):
+        self.value = str(value)
         self.writes = []
 
     def get_setting(self, key, default=""):
         return self.value if key == "volume" else default
 
     def set_setting(self, key, value):
-        self.writes.append((key, value))
+        self.writes.append((key, str(value)))
+        if key == "volume":
+            self.value = str(value)
 
 
-def make_owner(saved_volume="37"):
+def make_owner(value=80, *, muted=False):
+    sliders = [FakeSlider(value) for _ in range(3)]
+    labels = [FakeLabel() for _ in range(3)]
     owner = SimpleNamespace(
-        _windows_volume=object(),
-        _volume_sync_timer=FakeTimer(),
-        _last_windows_volume=82,
-        db=FakeDatabase(saved_volume),
-        engine=FakeEngine(),
+        vol_slider=sliders[0],
+        fullscreen_vol_slider=sliders[1],
+        visualizer_fullscreen_vol_slider=sliders[2],
+        vol_lbl=labels[0],
+        fullscreen_vol_lbl=labels[1],
+        visualizer_fullscreen_vol_lbl=labels[2],
+        _volume_percent=int(value),
+        _windows_volume=None,
+        engine=FakeEngine(muted=muted),
+        db=FakeDatabase(str(value)),
+        mute_states=[],
+        osd_calls=[],
     )
-    owner._set_volume_widgets = lambda value: setattr(owner, "displayed_volume", value)
+    owner._set_volume_widgets = lambda requested: KraiMainWindow._set_volume_widgets(
+        owner, requested
+    )
+    owner._apply_volume_percent = lambda requested, show_osd=False: (
+        KraiMainWindow._apply_volume_percent(
+            owner, requested, show_osd=show_osd
+        )
+    )
+    owner._sync_mute_buttons = lambda muted_value: owner.mute_states.append(
+        bool(muted_value)
+    )
+    owner._show_fullscreen_volume_osd = lambda: owner.osd_calls.append(
+        (owner.vol_slider.value(), owner.engine.is_muted())
+    )
+    owner.toggle_mute = lambda: KraiMainWindow.toggle_mute(owner)
     return owner
 
 
-def test_windows_volume_failure_falls_back_to_persisted_safe_level():
-    owner = make_owner("37")
+def test_volume_grid_contains_every_even_level_from_100_down_to_zero():
+    assert [_normalize_volume_percent(value) for value in range(100, -1, -2)] == list(
+        range(100, -1, -2)
+    )
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        (101, 100),
+        (100, 100),
+        (99, 100),
+        (98, 98),
+        (97, 98),
+        (95, 96),
+        (93, 94),
+        (1, 2),
+        (0, 0),
+        (-1, 0),
+        ("86", 86),
+        ("bad", DEFAULT_VOLUME),
+    ],
+)
+def test_volume_input_is_clamped_and_snapped_to_two_percent_grid(requested, expected):
+    assert _normalize_volume_percent(requested) == expected
+
+
+def test_dragging_slider_to_odd_value_updates_libvlc_all_controls_and_label():
+    owner = make_owner(100)
+
+    KraiMainWindow.on_volume_changed(owner, 97)
+
+    assert owner.engine.volumes == [98]
+    assert [owner.vol_slider.value(), owner.fullscreen_vol_slider.value(),
+            owner.visualizer_fullscreen_vol_slider.value()] == [98, 98, 98]
+    assert [owner.vol_lbl.text, owner.fullscreen_vol_lbl.text,
+            owner.visualizer_fullscreen_vol_lbl.text] == ["98%", "98%", "98%"]
+    assert owner.db.value == "98"
+
+
+def test_repeated_even_slider_changes_keep_all_volume_surfaces_in_sync():
+    owner = make_owner(100)
+
+    for value in range(100, -1, -2):
+        KraiMainWindow.on_volume_changed(owner, value)
+        assert owner.engine.volumes[-1] == value
+        assert owner.vol_slider.value() == value
+        assert owner.fullscreen_vol_slider.value() == value
+        assert owner.visualizer_fullscreen_vol_slider.value() == value
+        assert owner.vol_lbl.text == f"{value}%"
+        assert owner.fullscreen_vol_lbl.text == f"{value}%"
+        assert owner.visualizer_fullscreen_vol_lbl.text == f"{value}%"
+        assert owner.db.value == str(value)
+
+    assert owner._windows_volume is None
+
+
+def test_volume_up_and_down_hardware_commands_use_the_same_libvlc_path():
+    owner = make_owner(80)
+
+    assert KraiMainWindow.handle_media_key(owner, 2) == 82
+    assert owner.engine.volumes == [82]
+    assert owner.vol_slider.value() == 82
+    assert owner.fullscreen_vol_slider.value() == 82
+    assert owner.visualizer_fullscreen_vol_slider.value() == 82
+    assert owner.vol_lbl.text == "82%"
+
+    assert KraiMainWindow.handle_media_key(owner, -2) == 80
+    assert owner.engine.volumes == [82, 80]
+    assert owner.vol_slider.value() == 80
+    assert owner.db.value == "80"
+    assert owner._windows_volume is None
+
+
+def test_volume_up_unmutes_but_mute_command_toggles_all_mute_state():
+    owner = make_owner(80, muted=True)
+
+    assert KraiMainWindow.handle_media_key(owner, 2) == 82
+    assert owner.engine.muted is False
+    assert owner.mute_states == [False]
+
+    KraiMainWindow.handle_media_key(owner, "mute")
+    assert owner.engine.muted is True
+    assert owner.mute_states[-1] is True
+    assert owner.osd_calls[-1] == (82, True)
+
+
+def test_volume_zero_and_mute_remain_separate_states():
+    owner = make_owner(2)
+
+    KraiMainWindow.on_volume_changed(owner, 0)
+
+    assert owner.engine.volumes == [0]
+    assert owner.vol_slider.value() == 0
+    assert owner.engine.muted is False
+
+
+def test_saved_volume_fallback_restores_libvlc_and_all_visible_controls():
+    owner = make_owner(80)
+    owner._volume_sync_timer = SimpleNamespace(stop=lambda: None)
+    owner.db.value = "37"
 
     value = KraiMainWindow._fallback_to_software_volume(owner)
 
-    assert value == 37
-    assert owner._windows_volume is None
-    assert owner._volume_sync_timer.stopped
-    assert owner.displayed_volume == 37
-    assert owner.engine.volumes == [37]
-    assert owner.db.writes == [("volume", "37")]
-    assert owner._last_windows_volume is None
-
-
-def test_invalid_saved_volume_uses_conservative_default():
-    owner = make_owner("not-a-number")
-
-    value = KraiMainWindow._fallback_to_software_volume(owner)
-
-    assert value == DEFAULT_VOLUME
-    assert owner.engine.volumes == [DEFAULT_VOLUME]
-
-
-def test_windows_volume_poll_error_disables_endpoint_and_does_not_force_100_percent():
-    owner = make_owner("29")
-    class BrokenEndpoint:
-        def get_percent(self):
-            raise OSError("endpoint disconnected")
-
-    owner._windows_volume = BrokenEndpoint()
-    owner._fallback_to_software_volume = lambda: KraiMainWindow._fallback_to_software_volume(owner)
-
-    KraiMainWindow._poll_windows_volume(owner)
-
-    assert owner._windows_volume is None
-    assert owner.engine.volumes == [29]
-    assert owner.displayed_volume == 29
-
-
-class FakeVolumeEndpoint:
-    def __init__(self, value=41, fail_set=False):
-        self.value = value
-        self.fail_set = fail_set
-
-    def refresh_endpoint(self):
-        return self
-
-    def get_muted(self):
-        return False
-
-    def set_muted(self, muted):
-        return bool(muted)
-
-    def set_percent(self, value):
-        if self.fail_set:
-            raise OSError("endpoint disconnected")
-        self.value = value
-
-    def get_percent(self):
-        return self.value
-
-
-class ActiveTimer(FakeTimer):
-    def isActive(self):
-        return True
-
-
-def test_volume_change_persists_actual_windows_endpoint_level():
-    owner = make_owner("15")
-    owner._windows_volume = FakeVolumeEndpoint(value=44)
-    owner._volume_sync_timer = ActiveTimer()
-
-    KraiMainWindow.on_volume_changed(owner, 62)
-
-    assert owner._windows_volume.value == 62
-    assert owner.engine.volumes == [100]
-    assert owner.displayed_volume == 62
-    assert owner.db.writes[-1] == ("volume", "62")
-
-
-def test_volume_change_endpoint_failure_falls_back_and_persists_software_level():
-    owner = make_owner("15")
-    owner._windows_volume = FakeVolumeEndpoint(fail_set=True)
-    owner._volume_sync_timer = ActiveTimer()
-
-    KraiMainWindow.on_volume_changed(owner, 26)
-
-    assert owner._windows_volume is None
-    assert owner._volume_sync_timer.stopped
-    assert owner.engine.volumes == [26]
-    assert owner.displayed_volume == 26
-    assert owner.db.writes[-1] == ("volume", "26")
+    assert value == 38  # persisted integer is normalized to the nearest 2% step
+    assert owner.engine.volumes == [38]
+    assert owner.vol_slider.value() == 38
+    assert owner.fullscreen_vol_slider.value() == 38
+    assert owner.visualizer_fullscreen_vol_slider.value() == 38
+    assert owner.vol_lbl.text == "38%"
+    assert owner.db.value == "38"
