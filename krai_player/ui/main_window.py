@@ -694,7 +694,7 @@ class VideoSurface(QWidget):
         notches = _wheel_notches(self._wheel_delta_accum)
         if notches:
             self._wheel_delta_accum -= notches * 120
-            self._volume_callback(notches * 5)
+            self._volume_callback(notches * KEYBOARD_VOLUME_STEP)
         return True
 
     def nativeEvent(self, eventType, message):
@@ -1049,7 +1049,7 @@ class FullscreenWindow(QWidget):
         notches = _wheel_notches(self._wheel_delta_accum)
         if notches and self._volume_callback:
             self._wheel_delta_accum -= notches * 120
-            self._volume_callback(notches * 5)
+            self._volume_callback(notches * KEYBOARD_VOLUME_STEP)
 
     def set_controls_overlay(self, overlay):
         self._controls_overlay = overlay
@@ -5872,19 +5872,16 @@ class KraiMainWindow(QMainWindow):
         self.setStyleSheet(scaled_qss)
 
     def _init_windows_volume_sync(self):
-        """Mirror the Windows master volume so keyboard volume keys stay in sync."""
+        """Keep KRAI gain local to LibVLC; never add a second Windows gain stage."""
         self._windows_volume = None
+        self._last_windows_volume = None
+        # Retain this attribute for teardown compatibility; no endpoint polling
+        # or writes are performed because the app owns its own master volume.
         self._volume_sync_timer = QTimer(self)
-        self._volume_sync_timer.setInterval(180)
-        self._volume_sync_timer.timeout.connect(self._poll_windows_volume)
-        try:
-            self._windows_volume = WindowsMasterVolume()
-            self._volume_sync_timer.start()
-        except Exception:
-            self._windows_volume = None
 
     def _set_volume_widgets(self, value):
-        value = max(0, min(100, int(value)))
+        value = _normalize_volume_percent(value)
+        self._volume_percent = value
         for slider_name in (
             "vol_slider", "fullscreen_vol_slider",
             "visualizer_fullscreen_vol_slider",
@@ -5892,8 +5889,10 @@ class KraiMainWindow(QMainWindow):
             slider = getattr(self, slider_name, None)
             if slider is not None and slider.value() != value:
                 slider.blockSignals(True)
-                slider.setValue(value)
-                slider.blockSignals(False)
+                try:
+                    slider.setValue(value)
+                finally:
+                    slider.blockSignals(False)
         for label_name in (
             "vol_lbl", "fullscreen_vol_lbl",
             "visualizer_fullscreen_vol_lbl",
@@ -5902,51 +5901,40 @@ class KraiMainWindow(QMainWindow):
             if label is not None:
                 label.setText(f"{value}%")
 
-    def _fallback_to_software_volume(self):
-        """Disable a failed Windows endpoint and restore the persisted safe level."""
-        self._windows_volume = None
-        if getattr(self, "_volume_sync_timer", None) is not None:
-            self._volume_sync_timer.stop()
-        try:
-            value = int(self.db.get_setting("volume", str(DEFAULT_VOLUME)))
-        except (TypeError, ValueError):
-            value = DEFAULT_VOLUME
-        value = max(0, min(100, value))
-        self._set_volume_widgets(value)
+    def _apply_volume_percent(self, value, *, show_osd=False):
+        """Apply one normalized value to LibVLC, every slider/label and settings."""
+        value = _normalize_volume_percent(value)
         self.engine.set_volume(value)
+        if value > 0 and self.engine.is_muted():
+            self.engine.set_mute(False)
+            self._sync_mute_buttons(False)
+        self._set_volume_widgets(value)
+        self.db.set_setting("volume", str(value))
+        if show_osd:
+            self._show_fullscreen_volume_osd()
+        return value
+
+    def _fallback_to_software_volume(self):
+        """Restore the saved LibVLC gain without involving Windows endpoint volume."""
+        self._windows_volume = None
+        timer = getattr(self, "_volume_sync_timer", None)
+        if timer is not None:
+            timer.stop()
+        try:
+            value = self.db.get_setting("volume", str(DEFAULT_VOLUME))
+        except Exception:
+            value = DEFAULT_VOLUME
+        value = _normalize_volume_percent(value)
+        self.engine.set_volume(value)
+        self._set_volume_widgets(value)
         self.db.set_setting("volume", str(value))
         self._last_windows_volume = None
         return value
 
     def _poll_windows_volume(self):
-        if self._windows_volume is None:
-            return
-        try:
-            self._windows_volume.refresh_endpoint()
-            value = self._windows_volume.get_percent()
-            muted = self._windows_volume.get_muted()
-        except Exception:
-            # Do not silently leave the UI pretending that system volume sync
-            # is healthy. Fall back to the last persisted KRAI volume instead
-            # of forcing LibVLC to 100%.
-            self._fallback_to_software_volume()
-            return
-        if self.vol_slider.value() != value:
-            self._set_volume_widgets(value)
-            self.engine.set_volume(100)
-            self.db.set_setting("volume", str(value))
-        # Windows hardware mute keys and Quick Settings are authoritative in
-        # endpoint mode. Mirror external mute changes into LibVLC/UI without
-        # changing the master level or applying a second attenuation stage.
-        if self.engine.is_muted() != muted:
-            self.engine.set_mute(muted)
-            self._sync_mute_buttons(muted)
-        previous = getattr(self, "_last_windows_volume", None)
-        if previous is not None and value != previous:
-            self._last_windows_volume = value
-            self._show_fullscreen_volume_osd()
-        elif previous is None:
-            self._last_windows_volume = value
+        # App volume and Windows master volume are intentionally independent.
+        # WM_APPCOMMAND hardware keys are intercepted and routed to LibVLC.
+        return None
 
     def _restore_saved_settings(self):
         saved_scale = self.db.get_setting("ui_scale", "1.00")
@@ -5954,28 +5942,14 @@ class KraiMainWindow(QMainWindow):
         if scale_index >= 0:
             self.scale_combo.setCurrentIndex(scale_index)
         self.apply_ui_scale()
-        if self._windows_volume is not None:
-            try:
-                vol = self._windows_volume.get_percent()
-            except Exception:
-                vol = self._fallback_to_software_volume()
-            else:
-                self._set_volume_widgets(vol)
-                self.engine.set_volume(100)
-                try:
-                    self.engine.set_mute(self._windows_volume.get_muted())
-                except Exception:
-                    self._fallback_to_software_volume()
-                self._last_windows_volume = vol
-        else:
-            try:
-                stored_volume = int(self.db.get_setting("volume", str(DEFAULT_VOLUME)))
-            except (TypeError, ValueError):
-                stored_volume = DEFAULT_VOLUME
-            vol = max(0, min(100, stored_volume))
-            self._set_volume_widgets(vol)
-            self.engine.set_volume(vol)
-            self.db.set_setting("volume", str(vol))
+        try:
+            stored_volume = self.db.get_setting("volume", str(DEFAULT_VOLUME))
+        except Exception:
+            stored_volume = DEFAULT_VOLUME
+        vol = _normalize_volume_percent(stored_volume)
+        self._set_volume_widgets(vol)
+        self.engine.set_volume(vol)
+        self.db.set_setting("volume", str(vol))
         self._sync_mute_buttons(self.engine.is_muted())
         bands = json.loads(self.db.get_setting("eq_bands", "[0,0,0,0,0,0,0,0,0,0]"))
         preamp = max(-20.0, min(20.0, float(self.db.get_setting("eq_preamp", "0.0"))))
@@ -7584,26 +7558,15 @@ class KraiMainWindow(QMainWindow):
             self.toggle_mute()
             self._show_fullscreen_volume_osd()
             return self.vol_slider.value()
-        value = max(0, min(100, self.vol_slider.value() + int(command)))
-        if value > 0:
-            should_unmute = self.engine.is_muted()
-            if self._windows_volume is not None:
-                try:
-                    self._windows_volume.refresh_endpoint()
-                    should_unmute = should_unmute or self._windows_volume.get_muted()
-                except Exception:
-                    self._fallback_to_software_volume()
-            if should_unmute:
-                if self._windows_volume is not None:
-                    try:
-                        self._windows_volume.set_muted(False)
-                    except Exception:
-                        self._fallback_to_software_volume()
-                self.engine.set_mute(False)
-                self._sync_mute_buttons(False)
-        self.vol_slider.setValue(value)
-        self._show_fullscreen_volume_osd()
-        return self.vol_slider.value()
+        current_value = (
+            self.vol_slider.value()
+            if getattr(self, "vol_slider", None) is not None
+            else getattr(self, "_volume_percent", DEFAULT_VOLUME)
+        )
+        return self._apply_volume_percent(
+            int(current_value) + int(command),
+            show_osd=True,
+        )
 
     def _show_fullscreen_volume_osd(self):
         window = getattr(self, "_fullscreen_window", None)
@@ -7616,47 +7579,20 @@ class KraiMainWindow(QMainWindow):
             )
 
     def on_volume_changed(self, val: int):
-        val = max(0, min(100, int(val)))
-        if self._windows_volume is not None:
-            try:
-                self._windows_volume.refresh_endpoint()
-                self._windows_volume.set_percent(val)
-                if val > 0 and self._windows_volume.get_muted():
-                    self._windows_volume.set_muted(False)
-                    self.engine.set_mute(False)
-                    self._sync_mute_buttons(False)
-                self.engine.set_volume(100)
-                actual = self._windows_volume.get_percent()
-                self._set_volume_widgets(actual)
-                self._last_windows_volume = actual
-                self.db.set_setting("volume", str(actual))
-            except Exception:
-                self._windows_volume = None
-                if self._volume_sync_timer.isActive():
-                    self._volume_sync_timer.stop()
-                self.engine.set_volume(val)
-                self._set_volume_widgets(val)
-                self.db.set_setting("volume", str(val))
-        else:
-            self.engine.set_volume(val)
-            self._set_volume_widgets(val)
-            self.db.set_setting("volume", str(val))
+        self._apply_volume_percent(
+            val,
+            show_osd=bool(
+                getattr(self, "_is_fullscreen", False)
+                or getattr(self, "_visualizer_fullscreen", False)
+            ),
+        )
 
     def toggle_mute(self):
-        if self._windows_volume is not None:
-            try:
-                self._windows_volume.refresh_endpoint()
-                muted = not self._windows_volume.get_muted()
-                self._windows_volume.set_muted(muted)
-                self.engine.set_mute(muted)
-                self._sync_mute_buttons(muted)
-                return
-            except Exception:
-                self._fallback_to_software_volume()
-
         muted = not self.engine.is_muted()
         self.engine.set_mute(muted)
         self._sync_mute_buttons(muted)
+        self._show_fullscreen_volume_osd()
+        return muted
 
     def toggle_shuffle(self):
         self.shuffle_enabled = not self.shuffle_enabled
