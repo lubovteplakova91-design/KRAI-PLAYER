@@ -330,8 +330,8 @@ def _normalize_online_identity(value: str) -> str:
     """Normalize artist/title spelling for conservative cross-catalog matching."""
     text = unicodedata.normalize("NFKD", str(value or "")).casefold()
     text = "".join(char for char in text if not unicodedata.combining(char))
-    text = re.sub(r"\\b(feat(?:uring)?|ft)\\.?\\b.*$", "", text)
-    text = re.sub(r"[^\\w]+", " ", text, flags=re.UNICODE)
+    text = re.sub(r"\b(feat(?:uring)?|ft)\.?\b.*$", "", text)
+    text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
     return " ".join(text.split())
 
 
