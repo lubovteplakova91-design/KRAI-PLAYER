@@ -20,8 +20,16 @@ def clear_online_search_cache():
         _SEARCH_CACHE.clear()
 
 
-def _provider_search_cached(name, provider, query, limit):
-    key = (id(provider), str(name).casefold(), str(query).casefold(), int(limit))
+def _provider_search_cached(name, provider, query, limit, filters=None, offset=0):
+    normalized_filters = tuple(sorted(
+        (str(key), str(value))
+        for key, value in (filters or {}).items()
+        if value not in (None, "", [], ())
+    ))
+    key = (
+        id(provider), str(name).casefold(), str(query).casefold(),
+        int(limit), normalized_filters, max(0, int(offset)),
+    )
     now = monotonic()
     with _SEARCH_CACHE_LOCK:
         cached = _SEARCH_CACHE.get(key)
@@ -33,7 +41,25 @@ def _provider_search_cached(name, provider, query, limit):
 
     # Cache only successful provider calls. Exceptions are reported to the
     # caller and never turn into a sticky outage for the whole TTL.
-    results = list(provider.search(query, limit=limit) or [])
+    if normalized_filters:
+        supported = set(getattr(provider, "search_filter_keys", ()))
+        requested = {key for key, _value in normalized_filters}
+        if not requested.issubset(supported):
+            raise RuntimeError(
+                f"Источник не поддерживает выбранные фильтры: "
+                f"{', '.join(sorted(requested - supported))}"
+            )
+    if int(offset) > 0 and not getattr(provider, "supports_pagination", False):
+        raise RuntimeError("Источник не поддерживает постраничный поиск.")
+    if normalized_filters or int(offset) > 0:
+        results = list(provider.search(
+            query, limit=limit,
+            filters=dict(normalized_filters),
+            offset=offset,
+        ) or [])
+    else:
+        # Legacy metadata providers retain their original search contract.
+        results = list(provider.search(query, limit=limit) or [])
     with _SEARCH_CACHE_LOCK:
         _SEARCH_CACHE[key] = (
             monotonic() + _CACHE_TTL_SECONDS,
@@ -61,6 +87,8 @@ class OnlineSearchWorker(QThread):
         timeout_seconds: float = 25.0,
         limit: int = 50,
         use_cache: bool = True,
+        filters: dict | None = None,
+        page: int = 0,
     ):
         super().__init__(parent)
         self.providers = providers
@@ -69,16 +97,26 @@ class OnlineSearchWorker(QThread):
         self.timeout_seconds = max(0.1, float(timeout_seconds))
         self.limit = max(1, min(200, int(limit)))
         self.use_cache = bool(use_cache)
+        raw_filters = {
+            str(key): str(value).strip()
+            for key, value in (filters or {}).items()
+            if value not in (None, "", [], ())
+        }
+        self.match_field = raw_filters.pop("match_field", "any")
+        self.filters = raw_filters
+        self.page = max(0, int(page))
         self.cache_hits = 0
         self.cache_misses = 0
         self.results = []
         self.errors = []
+        self.has_more = False
 
     def run(self):
         results = []
         errors = []
         self.cache_hits = 0
         self.cache_misses = 0
+        self.has_more = False
         selected = (
             list(self.providers.items())
             if self.provider_key == "all"
@@ -86,6 +124,31 @@ class OnlineSearchWorker(QThread):
             if self.provider_key in self.providers
             else []
         )
+        if self.filters:
+            requested = set(self.filters)
+            filter_errors = []
+            compatible = []
+            for name, provider in selected:
+                supported = set(getattr(provider, "search_filter_keys", ()))
+                if requested.issubset(supported):
+                    compatible.append((name, provider))
+                else:
+                    missing = ", ".join(sorted(requested - supported))
+                    filter_errors.append(
+                        f"{name}: пропущен — источник не поддерживает фильтр ({missing})"
+                    )
+            selected = compatible
+            errors.extend(filter_errors)
+        if self.page > 0:
+            pageable = []
+            for name, provider in selected:
+                if getattr(provider, "supports_pagination", False):
+                    pageable.append((name, provider))
+                else:
+                    errors.append(
+                        f"{name}: пропущен — источник не поддерживает страницы поиска"
+                    )
+            selected = pageable
         if not selected or self.isInterruptionRequested():
             if self.isInterruptionRequested():
                 errors.extend(
@@ -105,16 +168,44 @@ class OnlineSearchWorker(QThread):
             try:
                 if self.use_cache:
                     provider_results, cache_hit = _provider_search_cached(
-                        name, provider, self.query, self.limit
+                        name, provider, self.query, self.limit,
+                        filters=self.filters, offset=self.page * self.limit,
                     )
+                elif self.filters or self.page > 0:
+                    provider_results = list(provider.search(
+                        self.query,
+                        limit=self.limit,
+                        filters=self.filters,
+                        offset=self.page * self.limit,
+                    ) or [])
+                    cache_hit = False
                 else:
                     provider_results = list(
                         provider.search(self.query, limit=self.limit) or []
                     )
                     cache_hit = False
-                completed.put((index, provider_results, None, cache_hit))
+
+                # Pagination is based on the provider's raw page, before the
+                # local artist/title narrowing step.
+                has_more = len(provider_results) >= self.limit
+
+                # Audius/Jamendo search across both artist and title. Let the
+                # explicit field selector narrow the returned rows without
+                # pretending that every source exposes separate search fields.
+                match_field = self.match_field
+                if match_field in {"artist", "title"} and self.query:
+                    needle = self.query.casefold()
+                    def field_matches(track):
+                        data = track.as_dict() if hasattr(track, "as_dict") else track
+                        if not isinstance(data, dict):
+                            return False
+                        return needle in str(data.get(match_field) or "").casefold()
+                    provider_results = [
+                        item for item in provider_results if field_matches(item)
+                    ]
+                completed.put((index, provider_results, None, cache_hit, has_more))
             except Exception as exc:
-                completed.put((index, [], f"{name}: {exc}", False))
+                completed.put((index, [], f"{name}: {exc}", False, False))
             finally:
                 _ACTIVE_PROVIDER_CALLS.release()
 
@@ -124,6 +215,7 @@ class OnlineSearchWorker(QThread):
                     index,
                     [],
                     f"{name}: слишком много незавершённых сетевых запросов",
+                    False,
                     False,
                 ))
                 continue
@@ -138,7 +230,7 @@ class OnlineSearchWorker(QThread):
             except Exception as exc:
                 _ACTIVE_PROVIDER_CALLS.release()
                 completed.put((
-                    index, [], f"{name}: не удалось запустить поиск: {exc}", False
+                    index, [], f"{name}: не удалось запустить поиск: {exc}", False, False
                 ))
 
         deadline = monotonic() + self.timeout_seconds
@@ -148,17 +240,18 @@ class OnlineSearchWorker(QThread):
             if remaining <= 0:
                 break
             try:
-                index, provider_results, error, cache_hit = completed.get(
+                index, provider_results, error, cache_hit, has_more = completed.get(
                     timeout=min(0.1, remaining)
                 )
-                received[index] = (provider_results, error, cache_hit)
+                received[index] = (provider_results, error, cache_hit, has_more)
             except Empty:
                 continue
 
         for index, (name, _provider) in enumerate(selected):
             if index in received:
-                provider_results, error, cache_hit = received[index]
+                provider_results, error, cache_hit, has_more = received[index]
                 results.extend(provider_results)
+                self.has_more = self.has_more or has_more
                 if cache_hit:
                     self.cache_hits += 1
                 else:

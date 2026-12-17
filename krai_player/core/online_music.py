@@ -65,6 +65,63 @@ class OnlineTrack:
         }
 
 
+# Provider-native discovery tags. UI labels remain readable while API values
+# stay exact to each catalogue's documented vocabulary.
+_AUDIUS_GENRES = {
+    "Hip-Hop": "Hip-Hop/Rap", "Русский рэп": "Hip-Hop/Rap",
+    "Trap": "Trap", "Dark Rap": "Hip-Hop/Rap",
+    "Pop": "Pop", "Rock": "Rock", "Alternative": "Alternative",
+    "Electronic": "Electronic", "Deep House": "Deep House",
+    "Techno": "Techno", "Trance": "Trance",
+    "Drum and Bass": "Drum & Bass", "Ambient": "Ambient",
+    "Jazz": "Jazz", "Blues": "Blues", "Metal": "Metal",
+    "Folk": "Folk", "Classical": "Classical", "Reggae": "Reggae",
+    "R&B": "R&B/Soul", "Soul": "R&B/Soul", "Indie": "Alternative",
+    "Lo-Fi": "Lo-Fi", "Soundtracks": "Soundtrack",
+    "Авторская песня": "Folk", "Дворовая песня": "Folk",
+}
+_JAMENDO_GENRES = {
+    "Русский шансон": "chanson", "Дворовая песня": "folk",
+    "Авторская песня": "singer songwriter", "Русский рэп": "hiphop",
+    "Hip-Hop": "hiphop", "Trap": "trap", "Dark Rap": "rap",
+    "Pop": "pop", "Rock": "rock", "Alternative": "alternative",
+    "Electronic": "electronic", "Deep House": "deep house",
+    "Techno": "techno", "Trance": "trance",
+    "Drum and Bass": "drum and bass", "Ambient": "ambient",
+    "Jazz": "jazz", "Blues": "blues", "Metal": "metal",
+    "Folk": "folk", "Classical": "classical", "Reggae": "reggae",
+    "R&B": "r&b", "Soul": "soul", "Indie": "indie",
+    "Lo-Fi": "lo-fi", "Soundtracks": "soundtrack",
+}
+_AUDIUS_MOODS = {
+    "Грустная музыка": "Melancholy",
+    "Романтическая": "Romantic",
+    "Ностальгическая": "Sentimental",
+    "Энергичная": "Energizing",
+    "Танцевальная": "Upbeat",
+    "Спокойная": "Peaceful",
+    "Мрачная": "Brooding",
+    "Агрессивная": "Aggressive",
+    "Мотивирующая": "Empowering",
+    "Расслабляющая": "Easygoing",
+    "Ночная музыка": "Cool",
+}
+_JAMENDO_MOODS = {
+    "Грустная музыка": "sad",
+    "Романтическая": "romantic",
+    "Ностальгическая": "nostalgia",
+    "Энергичная": "energetic",
+    "Танцевальная": "dance",
+    "Спокойная": "calm",
+    "Мрачная": "dark",
+    "Агрессивная": "aggressive",
+    "Мотивирующая": "motivational",
+    "Расслабляющая": "relax",
+    "Ночная музыка": "night",
+    "Музыка для дороги": "road trip",
+}
+
+
 def _json_request(
     url: str,
     headers: dict[str, str] | None = None,
@@ -252,6 +309,10 @@ class CCMixterProvider:
                 not title
                 or not source_url.startswith("https://")
                 or not _allowed_cc_license(license_url)
+                # The source page may be HTTPS while its enclosure is an
+                # insecure HTTP hotlink. Keep this item out of search results;
+                # do not silently upgrade or proxy an insecure media URL.
+                or (enclosure_url and not enclosure_url.startswith("https://"))
             ):
                 continue
             identity = guid or source_url
@@ -517,22 +578,34 @@ class InternetArchiveProvider:
                 license_url=license_url,
                 attribution=f"{artist} — {title} · Internet Archive · {license_url}",
             ))
+            if len(results) >= limit:
+                break
         return results
 
 
 class JamendoProvider:
     name = "Jamendo"
+    search_filter_keys = frozenset({"genre", "mood"})
+    supports_pagination = True
 
     def __init__(self, client_id: str | None = None):
         self.client_id = client_id or os.environ.get("KRAI_JAMENDO_CLIENT_ID", "")
 
-    def search(self, query: str, limit: int = 20) -> list[OnlineTrack]:
+    def search(
+        self,
+        query: str,
+        limit: int = 20,
+        filters: dict[str, Any] | None = None,
+        offset: int = 0,
+    ) -> list[OnlineTrack]:
         if not self.client_id:
             raise OnlineProviderError("Jamendo requires KRAI_JAMENDO_CLIENT_ID.")
+        filters = filters or {}
         params = {
             "client_id": self.client_id,
             "format": "json",
             "limit": max(1, min(50, int(limit))),
+            "offset": max(0, int(offset)),
             "search": str(query or "").strip(),
             "audioformat": "mp32",
             "type": "single albumtrack",
@@ -540,7 +613,25 @@ class JamendoProvider:
             "ccnd": "false",
             "include": "licenses musicinfo",
         }
-        data = _json_request("https://api.jamendo.com/v3.0/tracks/?" + urlencode(params))
+        genre = str(filters.get("genre") or "").strip()
+        mood = str(filters.get("mood") or "").strip()
+        if genre:
+            genre_tag = _JAMENDO_GENRES.get(genre)
+            if not genre_tag:
+                raise OnlineProviderError(
+                    f"Jamendo не знает жанровый тег для категории «{genre}»."
+                )
+            params["tags"] = genre_tag
+        if mood:
+            mood_tag = _JAMENDO_MOODS.get(mood)
+            if not mood_tag:
+                raise OnlineProviderError(
+                    f"Jamendo не знает тег настроения «{mood}»."
+                )
+            params["fuzzytags"] = mood_tag
+        data = _json_request(
+            "https://api.jamendo.com/v3.0/tracks/?" + urlencode(params, doseq=True)
+        )
         results = []
         for item in data.get("results", []) if isinstance(data, dict) else []:
             license_url = str(item.get("license_ccurl") or "")
@@ -575,17 +666,50 @@ class JamendoProvider:
 class AudiusProvider:
     name = "Audius"
     API_BASE = "https://api.audius.co/v1"
+    search_filter_keys = frozenset({"genre", "mood"})
+    supports_pagination = True
 
     def __init__(self, api_key: str | None = None):
         self.api_key = api_key or os.environ.get("KRAI_AUDIUS_API_KEY", "")
 
-    def search(self, query: str, limit: int = 20) -> list[OnlineTrack]:
-        params = {"query": str(query or "").strip(), "limit": max(1, min(50, int(limit)))}
+    def search(
+        self,
+        query: str,
+        limit: int = 20,
+        filters: dict[str, Any] | None = None,
+        offset: int = 0,
+    ) -> list[OnlineTrack]:
+        filters = filters or {}
+        params: dict[str, Any] = {
+            "query": str(query or "").strip(),
+            "limit": max(1, min(50, int(limit))),
+            "offset": max(0, int(offset)),
+            "sort_method": "relevant",
+        }
+        genre = str(filters.get("genre") or "").strip()
+        mood = str(filters.get("mood") or "").strip()
+        if genre:
+            genre_value = _AUDIUS_GENRES.get(genre)
+            if not genre_value:
+                raise OnlineProviderError(
+                    f"Audius не поддерживает жанровую категорию «{genre}»."
+                )
+            params["genre"] = [genre_value]
+        if mood:
+            mood_value = _AUDIUS_MOODS.get(mood)
+            if not mood_value:
+                raise OnlineProviderError(
+                    f"Audius не поддерживает настроение «{mood}»."
+                )
+            params["mood"] = [mood_value]
         # Audius REST API authenticates application requests with x-api-key.
         # Public read-only search may omit the key; a configured key must not
         # be sent as an OAuth Bearer token (that is a different auth flow).
         headers = {"x-api-key": self.api_key} if self.api_key else {}
-        data = _json_request(self.API_BASE + "/tracks/search?" + urlencode(params), headers=headers)
+        data = _json_request(
+            self.API_BASE + "/tracks/search?" + urlencode(params, doseq=True),
+            headers=headers,
+        )
         tracks = data.get("data", []) if isinstance(data, dict) else []
         results = []
         for item in tracks:

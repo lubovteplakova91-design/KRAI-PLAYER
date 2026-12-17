@@ -248,3 +248,103 @@ def test_online_worker_can_bypass_cache_for_explicit_connection_check():
 
     assert provider.calls == 2
     online_worker.clear_online_search_cache()
+
+
+def test_online_worker_passes_native_genre_mood_filters_to_supported_provider():
+    seen = []
+
+    class FilterProvider:
+        search_filter_keys = frozenset({"genre", "mood"})
+        supports_pagination = True
+
+        def search(self, query, limit=50, filters=None, offset=0):
+            seen.append((query, limit, filters, offset))
+            return ["filtered-track"]
+
+    worker = OnlineSearchWorker(
+        {"Audius": FilterProvider()}, "all", "",
+        filters={"genre": "Rock", "mood": "Грустная музыка"},
+        page=2,
+    )
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+
+    worker.run()
+
+    assert seen == [(
+        "", 50, {"genre": "Rock", "mood": "Грустная музыка"}, 100
+    )]
+    assert emitted == [(["filtered-track"], [])]
+
+
+def test_online_worker_skips_sources_that_cannot_apply_selected_filters():
+    calls = []
+
+    class MetadataProvider:
+        def search(self, query, limit=50):
+            calls.append(query)
+            return ["unfiltered"]
+
+    worker = OnlineSearchWorker(
+        {"MusicBrainz": MetadataProvider()}, "all", "jazz",
+        filters={"mood": "Спокойная"},
+    )
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+
+    worker.run()
+
+    assert calls == []
+    assert emitted[0][0] == []
+    assert any("не поддерживает фильтр" in error for error in emitted[0][1])
+
+
+def test_online_worker_can_filter_matches_by_artist_or_title():
+    class SearchProvider:
+        def search(self, query, limit=50):
+            return [
+                {"title": "Another Song", "artist": "Test Artist"},
+                {"title": "Test Song", "artist": "Other Artist"},
+            ]
+
+    worker = OnlineSearchWorker(
+        {"one": SearchProvider()}, "all", "test",
+        filters={"match_field": "artist"},
+    )
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+
+    worker.run()
+
+    assert emitted == [(
+        [{"title": "Another Song", "artist": "Test Artist"}], []
+    )]
+
+
+def test_online_worker_requests_only_supported_provider_pages():
+    calls = []
+
+    class PageableProvider:
+        supports_pagination = True
+
+        def search(self, query, limit=50, filters=None, offset=0):
+            calls.append(offset)
+            return ["page-2"]
+
+    class LegacyProvider:
+        def search(self, query, limit=50):
+            calls.append("legacy")
+            return ["duplicate-page"]
+
+    worker = OnlineSearchWorker(
+        {"Audius": PageableProvider(), "Legacy": LegacyProvider()},
+        "all", "song", page=1,
+    )
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+
+    worker.run()
+
+    assert calls == [50]
+    assert emitted[0][0] == ["page-2"]
+    assert any("не поддерживает страницы поиска" in error for error in emitted[0][1])
