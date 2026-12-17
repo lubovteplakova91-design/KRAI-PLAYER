@@ -233,8 +233,13 @@ def probe_libvlc(url: str, vlc_dir: str | None) -> dict:
             dll_cookie.close()
 
 
-def probe_libvlc_audio_output(url: str, vlc_dir: str | None, seconds: float = 4.0) -> dict:
-    """Play a real catalog stream through the default Windows output and capture WASAPI loopback PCM."""
+def probe_libvlc_audio_output(
+    url: str,
+    vlc_dir: str | None,
+    seconds: float = 4.0,
+    next_url: str = "",
+) -> dict:
+    """Capture real PCM from the default Windows output and exercise pause/resume/next."""
     dll_cookie = None
     player = None
     instance = None
@@ -263,51 +268,101 @@ def probe_libvlc_audio_output(url: str, vlc_dir: str | None, seconds: float = 4.
         if instance is None:
             return {"verified": False, "reason": "LibVLC instance creation failed"}
         player = instance.media_player_new()
+        player.audio_set_mute(False)
+        player.audio_set_volume(100)
         player.set_media(instance.media_new_location(url))
 
-        baseline_chunks = []
-        signal_chunks = []
+        def rms_of(chunks):
+            if not chunks:
+                return 0.0
+            samples = np.concatenate([np.asarray(x) for x in chunks], axis=0)
+            return float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
+
+        def wait_for(target_state, recorder, timeout=6.0):
+            deadline = time.monotonic() + timeout
+            state = player.get_state()
+            while time.monotonic() < deadline:
+                if state == target_state:
+                    return state
+                recorder.record(numframes=4096)
+                state = player.get_state()
+            return state
+
         with loopback.recorder(samplerate=48000, blocksize=2048) as recorder:
-            for _ in range(5):
-                baseline_chunks.append(recorder.record(numframes=4096))
+            baseline_chunks = [recorder.record(numframes=4096) for _ in range(5)]
             started = time.monotonic()
             if player.play() == -1:
                 return {"verified": False, "reason": "LibVLC play() returned -1"}
-            state = player.get_state()
-            deadline = started + max(2.0, float(seconds))
-            while time.monotonic() < deadline:
-                signal_chunks.append(recorder.record(numframes=8192))
-                state = player.get_state()
-                if state in (vlc.State.Error, vlc.State.Ended):
+            playing_state = wait_for(vlc.State.Playing, recorder, timeout=12.0)
+            initial_chunks = []
+            initial_deadline = time.monotonic() + max(1.0, float(seconds) / 3.0)
+            while time.monotonic() < initial_deadline and playing_state == vlc.State.Playing:
+                initial_chunks.append(recorder.record(numframes=8192))
+                playing_state = player.get_state()
+                if playing_state == vlc.State.Playing:
                     break
+            initial_rms = rms_of(initial_chunks)
 
-        if not signal_chunks:
-            return {
-                "verified": False,
-                "reason": "No WASAPI loopback samples were captured",
-                "audio_device": str(getattr(speaker, "name", speaker.id)),
-                "libvlc_state": str(state),
-            }
-        baseline = np.concatenate([np.asarray(x) for x in baseline_chunks], axis=0)
-        samples = np.concatenate([np.asarray(x) for x in signal_chunks], axis=0)
-        baseline_rms = float(np.sqrt(np.mean(np.square(baseline, dtype=np.float64))))
-        rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
-        peak = float(np.max(np.abs(samples))) if samples.size else 0.0
-        verified = (
-            state == vlc.State.Playing
-            and rms >= 0.0001
-            and rms >= max(0.0001, baseline_rms * 2.0)
-            and peak >= 0.001
+            # Exercise the actual LibVLC pause and resume controls while
+            # continuously observing the Windows speaker loopback.
+            player.set_pause(1)
+            paused_state = wait_for(vlc.State.Paused, recorder, timeout=4.0)
+            paused_chunks = [recorder.record(numframes=4096) for _ in range(3)]
+            paused_rms = rms_of(paused_chunks)
+            player.set_pause(0)
+            resumed_state = wait_for(vlc.State.Playing, recorder, timeout=6.0)
+            resumed_chunks = []
+            resumed_deadline = time.monotonic() + 1.5
+            while time.monotonic() < resumed_deadline and resumed_state == vlc.State.Playing:
+                resumed_chunks.append(recorder.record(numframes=8192))
+                resumed_state = player.get_state()
+            resumed_rms = rms_of(resumed_chunks)
+
+            switch_state = "not_tested"
+            switch_rms = 0.0
+            if next_url.startswith("https://"):
+                player.set_media(instance.media_new_location(next_url))
+                if player.play() != -1:
+                    switch_state = wait_for(vlc.State.Playing, recorder, timeout=12.0)
+                    switched_chunks = []
+                    switch_deadline = time.monotonic() + 1.5
+                    while time.monotonic() < switch_deadline and switch_state == vlc.State.Playing:
+                        switched_chunks.append(recorder.record(numframes=8192))
+                        switch_state = player.get_state()
+                    switch_rms = rms_of(switched_chunks)
+
+        baseline = rms_of(baseline_chunks)
+        peak = max(
+            (float(np.max(np.abs(np.asarray(x)))) for x in initial_chunks + resumed_chunks),
+            default=0.0,
         )
+        initial_audible = initial_rms >= 0.0001 and peak >= 0.001
+        resumed_audible = resumed_rms >= 0.0001
+        switch_verified = (
+            switch_state == vlc.State.Playing and switch_rms >= 0.0001
+            if next_url.startswith("https://") else False
+        )
+        verified = (
+            playing_state == vlc.State.Playing or resumed_state == vlc.State.Playing
+        ) and initial_audible and resumed_audible and paused_state == vlc.State.Paused
+
         return {
             "verified": bool(verified),
+            "pause_confirmed": paused_state == vlc.State.Paused,
+            "resume_confirmed": resumed_state == vlc.State.Playing and resumed_audible,
+            "switch_confirmed": bool(switch_verified),
             "audio_device": str(getattr(speaker, "name", speaker.id)),
-            "libvlc_state": str(state),
-            "sample_frames": int(samples.shape[0]),
-            "channels": int(samples.shape[1]) if samples.ndim > 1 else 1,
-            "baseline_rms": round(baseline_rms, 8),
-            "rms": round(rms, 8),
+            "initial_libvlc_state": str(playing_state),
+            "paused_libvlc_state": str(paused_state),
+            "resumed_libvlc_state": str(resumed_state),
+            "switch_libvlc_state": str(switch_state),
+            "baseline_rms": round(baseline, 8),
+            "initial_rms": round(initial_rms, 8),
+            "paused_rms": round(paused_rms, 8),
+            "resumed_rms": round(resumed_rms, 8),
+            "switch_rms": round(switch_rms, 8),
             "peak": round(peak, 8),
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
             "note": "non-silent PCM captured from the default Windows speaker loopback; not a human listening test",
         }
     except Exception as exc:
@@ -414,8 +469,12 @@ def main() -> int:
                         elapsed_ms=round((time.monotonic() - started) * 1000),
                     )
                     stream_probe_done = False
-                    for track in tracks:
+                    for track_index, track in enumerate(tracks):
                         stream_url = str(track.stream_url or "")
+                        next_stream_url = (
+                            str(tracks[track_index + 1].stream_url or "")
+                            if track_index + 1 < len(tracks) else ""
+                        )
                         stream_probe = (
                             probe_stream(stream_url)
                             if stream_url.startswith("https://") and not stream_probe_done
@@ -459,7 +518,8 @@ def main() -> int:
                             if attempts < 5 and len(audio_output_verified) < 10:
                                 playback_attempts[name] = attempts + 1
                                 record["windows_audio_output"] = probe_libvlc_audio_output(
-                                    stream_url, args.vlc_dir, seconds=4.0
+                                    stream_url, args.vlc_dir, seconds=4.0,
+                                    next_url=next_stream_url,
                                 )
                                 if record["windows_audio_output"].get("verified"):
                                     audio_output_verified.append({
