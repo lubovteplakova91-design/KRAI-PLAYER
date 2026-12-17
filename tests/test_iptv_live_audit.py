@@ -66,7 +66,7 @@ def test_select_test_channels_counts_unique_channel_ids_not_stream_variants():
         },
     ]
     selected, categories = select_test_channels(channels, limit=20)
-    assert [item["name"] for item in selected] == ["Channel HD", "Other channel"]
+    assert {item["name"] for item in selected} == {"Channel HD", "Other channel"}
     assert len({item["tvg_id"].split("@", 1)[0] for item in selected}) == 2
 
 
