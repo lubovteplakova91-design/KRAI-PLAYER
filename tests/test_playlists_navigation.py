@@ -40,7 +40,7 @@ def _playlist_window():
     return window
 
 
-def test_main_navigation_has_exactly_five_tabs_in_required_order():
+def test_main_navigation_has_exactly_six_tabs_in_required_order():
     build_source = inspect.getsource(KraiMainWindow._build_ui)
     switch_source = inspect.getsource(KraiMainWindow.switch_page)
     expected = [
@@ -48,11 +48,12 @@ def test_main_navigation_has_exactly_five_tabs_in_required_order():
         '("music", "🎵   Музыка")',
         '("online", "🌐   Онлайн музыка")',
         '("radio", "📻   Онлайн радио")',
+        '("iptv", "📺   IPTV")',
         '("settings", "⚙   Настройки")',
     ]
     positions = [build_source.index(item) for item in expected]
     assert positions == sorted(positions)
-    assert '"video": 0, "music": 1, "online": 2, "radio": 3, "settings": 4' in switch_source
+    assert '"video": 0, "music": 1, "online": 2, "radio": 3, "iptv": 4, "settings": 5' in switch_source
     assert '"playlists":' not in switch_source
 
 
