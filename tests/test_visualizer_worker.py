@@ -52,29 +52,64 @@ def test_stop_capture_exits_recorder_context(monkeypatch):
 
 
 class FakeWorker:
-    def __init__(self):
+    def __init__(self, *, running=True, interrupted=False):
+        self.running = running
+        self.interruption_requested = interrupted
         self.stopped = False
         self.deleted = False
+        self.wait_calls = []
 
     def isRunning(self):
-        return True
+        return self.running
+
+    def isInterruptionRequested(self):
+        return self.interruption_requested
 
     def stop_capture(self):
         self.stopped = True
+        self.interruption_requested = True
 
     def wait(self, timeout):
+        self.wait_calls.append(timeout)
+        self.running = False
         return True
 
     def deleteLater(self):
         self.deleted = True
 
 
-def test_engine_stops_loopback_capture_when_muted(monkeypatch):
+class FakeSignal:
+    def __init__(self):
+        self.callbacks = []
+
+    def connect(self, callback):
+        self.callbacks.append(callback)
+
+
+class StartableFakeWorker(FakeWorker):
+    def __init__(self, parent=None):
+        super().__init__(running=False)
+        self.spectrum_ready = FakeSignal()
+        self.capture_error = FakeSignal()
+        self.finished = FakeSignal()
+        self.started = False
+
+    def start(self):
+        self.running = True
+        self.started = True
+
+
+def _make_engine(monkeypatch):
     from krai_player.core.engine import KraiPlaybackEngine
 
     monkeypatch.setattr(KraiPlaybackEngine, "_init_vlc", lambda self: None)
     engine = KraiPlaybackEngine()
     engine.poll_timer.stop()
+    return engine
+
+
+def test_engine_stops_loopback_capture_without_waiting_in_gui_path(monkeypatch):
+    engine = _make_engine(monkeypatch)
     engine.current_media_info = {"media_type": "audio"}
     engine._last_state = "playing"
     worker = FakeWorker()
@@ -83,8 +118,41 @@ def test_engine_stops_loopback_capture_when_muted(monkeypatch):
     engine.set_mute(True)
 
     assert worker.stopped
-    assert worker.deleted
+    assert worker.wait_calls == []
+    assert worker.deleted is False
+    assert engine._spectrum_worker is worker
+
+    worker.running = False
+    engine._cleanup_audio_spectrum_worker(worker)
+    assert worker.deleted is True
     assert engine._spectrum_worker is None
+    engine.release()
+
+
+def test_audio_spectrum_restart_waits_for_previous_thread_to_finish(monkeypatch):
+    engine = _make_engine(monkeypatch)
+    monkeypatch.setattr(
+        "krai_player.core.engine.AudioSpectrumWorker",
+        StartableFakeWorker,
+    )
+    engine.current_media_info = {"media_type": "audio"}
+    engine._last_state = "playing"
+    engine._spectrum_wanted = True
+
+    old_worker = FakeWorker(running=True, interrupted=True)
+    engine._spectrum_worker = old_worker
+
+    engine._start_audio_spectrum()
+    assert engine._spectrum_restart_requested is True
+    assert engine._spectrum_worker is old_worker
+
+    old_worker.running = False
+    engine._cleanup_audio_spectrum_worker(old_worker)
+
+    replacement = engine._spectrum_worker
+    assert isinstance(replacement, StartableFakeWorker)
+    assert replacement.started is True
+    assert engine._spectrum_restart_requested is False
     engine.release()
 
 
@@ -128,6 +196,11 @@ def test_engine_stops_loopback_capture_on_pause_and_stop(monkeypatch, action):
     getattr(engine, action)()
 
     assert worker.stopped
+    assert worker.wait_calls == []
+    assert not worker.deleted
+    assert engine._spectrum_worker is worker
+    worker.running = False
+    engine._cleanup_audio_spectrum_worker(worker)
     assert worker.deleted
     assert engine._spectrum_worker is None
     engine.release()
