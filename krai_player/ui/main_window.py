@@ -3315,6 +3315,8 @@ class KraiMainWindow(QMainWindow):
         self.iptv_current_channel = dict(channel)
         self.iptv_current_channel.pop("last_error", None)
         self.iptv_current_channel["availability_status"] = "Проверяется"
+        self.iptv_current_channel["video_frame_confirmed"] = False
+        self.iptv_current_channel["audio_loopback_status"] = "pending"
         self._persist_iptv_channel_status(self.iptv_current_channel)
         if self.pages.currentIndex() == 4:
             try:
@@ -3635,6 +3637,8 @@ class KraiMainWindow(QMainWindow):
         if state == "playing":
             channel = self.iptv_current_channel or {"name": info.get("title", "IPTV"), "url": self.engine.current_path, "tvg_id": info.get("tvg_id", "")}
             channel["availability_status"] = "LibVLC Playing · кадр не проверен"
+            channel["video_frame_confirmed"] = False
+            channel["audio_loopback_status"] = "pending"
             self.iptv_reconnect_attempt = 0
             self.iptv_reconnect_generation += 1
             channel.pop("last_error", None)
