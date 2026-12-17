@@ -7379,6 +7379,44 @@ class KraiMainWindow(QMainWindow):
         self.db.set_setting("repeat_mode", self.repeat_mode)
         self._refresh_repeat_icon()
 
+    def _on_iptv_audio_track_changed(self, _index=None):
+        track_id = self.iptv_audio_track_combo.currentData()
+        if track_id is not None:
+            self.engine.set_audio_track(int(track_id))
+
+    def _on_iptv_subtitle_track_changed(self, _index=None):
+        track_id = self.iptv_subtitle_track_combo.currentData()
+        if track_id is not None:
+            self.engine.set_subtitle_track(int(track_id))
+
+    def _populate_iptv_track_choices(self, audio_tracks, sub_tracks):
+        audio_combo = getattr(self, "iptv_audio_track_combo", None)
+        if audio_combo is not None:
+            current_audio = self.engine.get_current_audio_track()
+            audio_combo.blockSignals(True)
+            audio_combo.clear()
+            if audio_tracks:
+                for track_id, name in audio_tracks:
+                    audio_combo.addItem(str(name), int(track_id))
+                current_index = audio_combo.findData(int(current_audio))
+                if current_index >= 0:
+                    audio_combo.setCurrentIndex(current_index)
+            else:
+                audio_combo.addItem("Аудиодорожки не обнаружены", None)
+            audio_combo.blockSignals(False)
+
+        subtitle_combo = getattr(self, "iptv_subtitle_track_combo", None)
+        if subtitle_combo is not None:
+            current_subtitle = self.engine.get_current_subtitle_track()
+            subtitle_combo.blockSignals(True)
+            subtitle_combo.clear()
+            subtitle_combo.addItem("Выключены", -1)
+            for track_id, name in sub_tracks:
+                subtitle_combo.addItem(str(name), int(track_id))
+            current_index = subtitle_combo.findData(int(current_subtitle))
+            subtitle_combo.setCurrentIndex(current_index if current_index >= 0 else 0)
+            subtitle_combo.blockSignals(False)
+
     def on_tracks_updated(self, audio_tracks: list, sub_tracks: list):
         self.audio_track_combo.blockSignals(True)
         self.audio_track_combo.clear()
@@ -7391,6 +7429,7 @@ class KraiMainWindow(QMainWindow):
         for tid, name in sub_tracks:
             self.sub_track_combo.addItem(name, tid)
         self.sub_track_combo.blockSignals(False)
+        self._populate_iptv_track_choices(audio_tracks, sub_tracks)
 
     def show_video_context_menu(self, global_pos):
         if not self.engine.current_path:
