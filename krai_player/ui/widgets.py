@@ -42,10 +42,14 @@ def format_ms(ms: int) -> str:
 def format_track_position(position_ms: int, duration_ms: int, show_remaining: bool = False) -> str:
     position_ms = max(0, int(position_ms))
     duration_ms = max(0, int(duration_ms))
+    # LibVLC may briefly report a clock beyond the duration while a new media
+    # state settles. Never expose a position outside the actual media interval.
+    if duration_ms > 0:
+        position_ms = min(position_ms, duration_ms)
     # Without a known duration there is no honest remaining-time value.
     # Fall back to elapsed time instead of displaying a misleading zero.
     if show_remaining and duration_ms > 0:
-        remaining_ms = max(0, duration_ms - position_ms)
+        remaining_ms = duration_ms - position_ms
         return f"−{format_ms(remaining_ms)}"
     return format_ms(position_ms)
 
