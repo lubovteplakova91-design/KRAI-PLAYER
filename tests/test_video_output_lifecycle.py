@@ -1210,10 +1210,17 @@ def test_video_page_and_music_equalizer_have_disjoint_widget_ownership():
     owner._visualizer_fullscreen = False
 
     class BuildEngine:
+        current_media_info = {}
+        current_path = ""
+
         def __getattr__(self, _name):
             return lambda *_args, **_kwargs: None
 
     owner.engine = BuildEngine()
+    owner._current_page_key = "video"
+    owner._shutdown_requested = False
+    owner._is_fullscreen = False
+    owner._video_page_layout_sync_generation = 0
     video_page = owner._build_video_page()
     music_page = owner._build_music_page()
     stack = QStackedWidget(owner)
@@ -1234,6 +1241,10 @@ def test_video_page_and_music_equalizer_have_disjoint_widget_ownership():
     owner.show()
     stack.setCurrentIndex(0)
     app.processEvents()
+    assert owner._video_page_layout_sync_generation >= 1, (
+        "MainWindow.showEvent did not schedule first-show Video page layout sync"
+    )
+    assert hasattr(owner, "_video_queue_actions_layout")
     assert video_page.isVisible()
     assert not music_page.isVisible()
     assert video_page.findChild(NeonVisualizerWidget) is None
