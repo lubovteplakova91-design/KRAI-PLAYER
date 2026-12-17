@@ -64,6 +64,20 @@ def install_request_trace(stream, query_context):
         elif parts.path.endswith("/tracks/search"):
             records = payload.get("data", [])
             raw_count = len(records)
+        elif parts.path.endswith("/recording/"):
+            records = payload.get("recordings", [])
+            raw_count = len(records)
+        elif parts.hostname == "ws.audioscrobbler.com":
+            records = (
+                payload.get("results", {}).get("trackmatches", {}).get("track", [])
+                if isinstance(payload, dict) else []
+            )
+            if isinstance(records, dict):
+                records = [records]
+            raw_count = len(records)
+        elif parts.hostname == "itunes.apple.com" and parts.path.endswith("/search"):
+            records = payload.get("results", []) if isinstance(payload, dict) else []
+            raw_count = len(records)
         elif parts.path.rstrip("/").endswith("/tracks"):
             records = payload if isinstance(payload, list) else payload.get("results", [])
             raw_count = len(records)
