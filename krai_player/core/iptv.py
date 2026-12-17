@@ -405,10 +405,10 @@ class IPTVLibrary:
             return False
         values = [item for item in values if str(item.get("id")) != str(source_id)]
         self.db.set_setting("iptv_sources", json.dumps(values, ensure_ascii=False))
-        removed_urls = {str(item.get("url")) for item in self.channels() if str(item.get("source_id") or "") == str(source_id)}
         channels = [item for item in self.channels() if str(item.get("source_id") or "") != str(source_id)]
         self.replace_channels(channels)
-        favorites = [url for url in self.favorites() if url not in removed_urls]
+        remaining_urls = {str(item.get("url")) for item in channels}
+        favorites = [url for url in self.favorites() if url in remaining_urls]
         self.db.set_setting("iptv_favorites", json.dumps(favorites, ensure_ascii=False))
         return True
 
