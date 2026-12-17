@@ -8929,6 +8929,10 @@ class KraiMainWindow(QMainWindow):
                 *tuple(getattr(self, "radio_click_workers", ())),
                 getattr(self, "discovery_worker", None),
                 getattr(self, "scanner", None),
+                # Audio loopback is a QThread too. Waiting for its finished signal
+                # before destroying the window prevents "QThread destroyed while
+                # thread is still running" without blocking ordinary tab changes.
+                getattr(getattr(self, "engine", None), "_spectrum_worker", None),
             )
             if worker is not None and worker.isRunning()
         ]
