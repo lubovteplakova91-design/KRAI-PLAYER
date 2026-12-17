@@ -1,0 +1,160 @@
+from types import SimpleNamespace
+
+from krai_player.core.engine import KraiPlaybackEngine
+from krai_player.ui.main_window import KraiMainWindow
+
+
+class FakeVideoPlayer:
+    def __init__(self):
+        self.calls = []
+        self.bound = None
+        self.fail_on = None
+
+    def set_hwnd(self, handle):
+        self.calls.append(handle)
+        if handle == self.fail_on:
+            raise RuntimeError("simulated SetVideoOutput failure")
+        self.bound = handle
+
+    def stop(self):
+        pass
+
+    def release(self):
+        pass
+
+
+def make_engine(monkeypatch, player):
+    monkeypatch.setattr(KraiPlaybackEngine, "_init_vlc", lambda self: None)
+    monkeypatch.setattr("krai_player.core.engine.sys.platform", "win32")
+    engine = KraiPlaybackEngine()
+    engine.poll_timer.stop()
+    engine.player = player
+    return engine
+
+
+def test_engine_video_output_rebind_rolls_back_failed_hwnd(monkeypatch):
+    player = FakeVideoPlayer()
+    engine = make_engine(monkeypatch, player)
+    assert engine.set_video_output(111)
+    player.fail_on = 222
+
+    assert not engine.set_video_output(222)
+    assert player.calls == [111, 222, 111]
+    assert player.bound == 111
+    assert engine.video_widget_id == 111
+
+    engine.release()
+
+
+def test_engine_video_output_rejects_invalid_handle_and_missing_player(monkeypatch):
+    player = FakeVideoPlayer()
+    engine = make_engine(monkeypatch, player)
+    assert not engine.set_video_output(0)
+    assert player.calls == []
+
+    engine.player = None
+    assert not engine.set_video_output(333)
+    assert engine.video_widget_id is None
+    engine.release()
+
+
+class FakeSurface:
+    def __init__(self):
+        self.bind_requests = 0
+
+    def isVisible(self):
+        return True
+
+    def show(self):
+        pass
+
+    def setAttribute(self, *_args):
+        pass
+
+    def raise_(self):
+        pass
+
+    def winId(self):
+        return 4242
+
+
+def make_window_owner(path="first.mp4"):
+    bound = []
+    surface = FakeSurface()
+    engine = SimpleNamespace(
+        current_media_info={"media_type": "video"},
+        current_path=path,
+        set_video_output=lambda win_id: bound.append(win_id) or True,
+    )
+    owner = SimpleNamespace(
+        _video_output_rebind_generation=0,
+        _current_page_key="video",
+        _visualizer_fullscreen=False,
+        engine=engine,
+        pages=SimpleNamespace(currentIndex=lambda: 0),
+        video_surface=surface,
+        _video_page_layout=SimpleNamespace(activate=lambda: None),
+    )
+    # Bind the production methods to the light-weight owner used by these
+    # unbound-method tests, just as a KraiMainWindow instance would expose them.
+    owner._invalidate_video_output_rebind = (
+        lambda: KraiMainWindow._invalidate_video_output_rebind(owner)
+    )
+    owner._reattach_video_output = (
+        lambda generation, expected_path:
+            KraiMainWindow._reattach_video_output(owner, generation, expected_path)
+    )
+    return owner, bound
+
+
+def test_old_video_rebind_callbacks_are_ignored_after_new_schedule(monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(
+        "krai_player.ui.main_window.QTimer.singleShot",
+        lambda delay, callback: scheduled.append((delay, callback)),
+    )
+    owner, bound = make_window_owner("first.mp4")
+
+    KraiMainWindow._schedule_video_output_rebind(owner)
+    old_callbacks = list(scheduled)
+    owner.engine.current_path = "second.mp4"
+    scheduled.clear()
+    KraiMainWindow._schedule_video_output_rebind(owner)
+    new_callbacks = list(scheduled)
+
+    for _delay, callback in old_callbacks:
+        callback()
+    assert bound == []
+
+    for _delay, callback in new_callbacks:
+        callback()
+    assert bound == [4242] * 5
+
+
+def test_video_rebind_callback_rejects_replaced_media_without_new_schedule(monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(
+        "krai_player.ui.main_window.QTimer.singleShot",
+        lambda delay, callback: scheduled.append((delay, callback)),
+    )
+    owner, bound = make_window_owner("old.mp4")
+
+    KraiMainWindow._schedule_video_output_rebind(owner)
+    owner.engine.current_path = "new.mp4"
+    scheduled[0][1]()
+
+    assert bound == []
+
+
+def test_video_rebind_is_suppressed_outside_video_page(monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(
+        "krai_player.ui.main_window.QTimer.singleShot",
+        lambda delay, callback: scheduled.append((delay, callback)),
+    )
+    owner, bound = make_window_owner()
+    owner._current_page_key = "music"
+
+    KraiMainWindow._schedule_video_output_rebind(owner)
+    assert scheduled == []
+    assert bound == []

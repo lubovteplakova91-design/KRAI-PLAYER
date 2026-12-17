@@ -1,0 +1,176 @@
+from urllib.parse import unquote
+
+import pytest
+
+from krai_player.core import online_music as online
+
+
+def test_license_allowlist_excludes_nc_nd_and_unknown_licenses():
+    assert online._allowed_cc_license("https://creativecommons.org/licenses/by/4.0/")
+    assert online._allowed_cc_license("http://creativecommons.org/licenses/by-sa/4.0/")
+    assert online._allowed_cc_license("https://creativecommons.org/publicdomain/zero/1.0/")
+    assert not online._allowed_cc_license("https://creativecommons.org/licenses/by-nc/4.0/")
+    assert not online._allowed_cc_license("https://creativecommons.org/licenses/by-nd/4.0/")
+    assert not online._allowed_cc_license("")
+
+
+def test_jamendo_search_returns_only_allowed_streams(monkeypatch):
+    provider = online.JamendoProvider(client_id="test-client")
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        return {"results": [
+            {
+                "id": "1", "name": "Allowed", "artist_name": "Artist",
+                "duration": 120, "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
+                "audio": "https://cdn.example/allowed.mp3",
+            },
+            {
+                "id": "2", "name": "NC", "artist_name": "Artist",
+                "license_ccurl": "https://creativecommons.org/licenses/by-nc/4.0/",
+                "audio": "https://cdn.example/nc.mp3",
+            },
+        ]}
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    results = provider.search("test")
+    assert len(results) == 1
+    assert results[0].track_id == "1"
+    assert results[0].duration_ms == 120_000
+    assert results[0].as_dict()["is_online"] is True
+
+
+def test_jamendo_requires_registered_client_id():
+    with pytest.raises(online.OnlineProviderError):
+        online.JamendoProvider(client_id="").search("test")
+
+
+def test_audius_search_filters_gated_and_unlicensed_tracks(monkeypatch):
+    provider = online.AudiusProvider(api_key="test-key")
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        return {"data": [
+            {
+                "id": "a1", "title": "Allowed", "duration": 60,
+                "license": "CC-BY", "is_streamable": True,
+                "is_stream_gated": False, "is_available": True,
+                "user": {"name": "Artist"}, "artwork": {},
+                "permalink": "https://audius.co/artist/allowed",
+            },
+            {
+                "id": "a2", "title": "Gated", "duration": 60,
+                "license": "CC-BY", "is_streamable": True,
+                "is_stream_gated": True, "is_available": True,
+            },
+            {
+                "id": "a3", "title": "All rights reserved", "duration": 60,
+                "license": "All Rights Reserved", "is_streamable": True,
+                "is_stream_gated": False, "is_available": True,
+            },
+        ]}
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    results = provider.search("test")
+    assert [track.track_id for track in results] == ["a1"]
+    assert results[0].stream_url.endswith("/tracks/a1/stream")
+
+
+def test_soundcloud_uses_playable_access_and_cc_license(monkeypatch):
+    provider = online.SoundCloudProvider(client_id="id", client_secret="secret")
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        if "oauth/token" in url:
+            return {"access_token": "token", "expires_in": 3600}
+        if url.endswith("/tracks?") or "/tracks?" in url:
+            return [{
+                "urn": "soundcloud:tracks:1", "title": "Allowed",
+                "duration": 90_000, "access": "playable", "streamable": True,
+                "license": "cc-by", "user": {"username": "Artist"},
+                "artwork_url": "", "permalink_url": "https://soundcloud.com/artist/allowed",
+            }]
+        if "/streams" in url:
+            return {"transcodings": [
+                {"url": "https://stream.example/audio", "format": {"protocol": "progressive"}}
+            ]}
+        raise AssertionError(url)
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    results = provider.search("test")
+    assert len(results) == 1
+    assert results[0].track_id == "soundcloud:tracks:1"
+    assert results[0].duration_ms == 90_000
+    assert results[0].stream_url == "https://stream.example/audio"
+
+
+def test_soundcloud_requires_registered_application_credentials():
+    with pytest.raises(online.OnlineProviderError):
+        online.SoundCloudProvider(client_id="", client_secret="").search("test")
+
+
+def test_internet_archive_search_uses_only_publicly_licensed_mp3(monkeypatch):
+    provider = online.InternetArchiveProvider()
+
+    def fake_request(url, headers=None, data=None, timeout=12):
+        if "advancedsearch.php" in url:
+            return {"response": {"docs": [
+                {"identifier": "licensed-item", "title": "Archive Song",
+                 "creator": "Archive Artist", "licenseurl": "https://creativecommons.org/licenses/by/4.0/"}
+            ]}}
+        if "metadata/licensed-item" in url:
+            return {
+                "metadata": {
+                    "title": "Archive Song", "creator": "Archive Artist",
+                    "licenseurl": "https://creativecommons.org/licenses/by/4.0/",
+                },
+                "files": [
+                    {"name": "cover.jpg", "format": "JPEG"},
+                    {"name": "song.mp3", "format": "VBR MP3", "length": "42"},
+                ],
+            }
+        raise AssertionError(url)
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    results = provider.search("Archive Song")
+    assert len(results) == 1
+    assert results[0].duration_ms == 42_000
+    assert results[0].stream_url.endswith("/song.mp3")
+    assert results[0].source_url.endswith("/licensed-item")
+
+
+def test_libvlc_engine_uses_remote_location_for_online_track(monkeypatch):
+    from krai_player.core.engine import KraiPlaybackEngine
+
+    class FakeMediaPlayer:
+        def __init__(self):
+            self.media = None
+
+        def set_media(self, media):
+            self.media = media
+
+        def play(self):
+            return 0
+
+    class FakeInstance:
+        def __init__(self):
+            self.location = None
+
+        def media_new_location(self, location):
+            self.location = location
+            return ("remote-media", location)
+
+    monkeypatch.setattr(KraiPlaybackEngine, "_init_vlc", lambda self: None)
+    engine = KraiPlaybackEngine()
+    engine.poll_timer.stop()
+    engine.instance = FakeInstance()
+    engine.player = FakeMediaPlayer()
+    monkeypatch.setattr(engine, "_start_audio_spectrum", lambda: None)
+    monkeypatch.setattr(engine, "_apply_equalizer", lambda: None)
+    monkeypatch.setattr(engine, "_autodetect_external_subtitle", lambda _path: None)
+
+    stream_url = "https://stream.example/audio.mp3"
+    engine.load_and_play(
+        stream_url,
+        {"media_type": "audio", "title": "Online track", "is_online": True},
+    )
+
+    assert engine.instance.location == stream_url
+    assert engine.player.media == ("remote-media", stream_url)
