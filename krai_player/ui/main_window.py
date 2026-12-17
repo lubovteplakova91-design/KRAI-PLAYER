@@ -3392,6 +3392,31 @@ class KraiMainWindow(QMainWindow):
             channel["video_frame_size"] = [int(width), int(height)]
         self._update_iptv_acceptance_status(channel)
 
+
+    def _on_iptv_engine_error(self, message):
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        if info.get("provider") != "IPTV":
+            return
+        detail = str(message or "")
+        lowered = detail.casefold()
+        if "401" in lowered or "unauthorized" in lowered or "authentication" in lowered:
+            status = "Требует авторизации"
+        elif "403" in lowered or "forbidden" in lowered:
+            status = "Доступ запрещён · проверьте права/регион"
+        elif any(token in lowered for token in ("timeout", "timed out", "connection reset", "network unreachable")):
+            status = "Временно недоступен"
+        elif any(token in lowered for token in ("codec", "demux", "format", "unsupported")):
+            status = "Ошибка формата"
+        else:
+            status = "Не работает"
+        channel = self.iptv_current_channel
+        if channel:
+            channel["availability_status"] = status
+            channel["last_error"] = detail[:500]
+            self._persist_iptv_channel_status(channel)
+        self.iptv_status_lbl.setText("IPTV: " + status + ". " + detail[:300])
+        self._refresh_iptv_lists()
+
     def _on_iptv_engine_state_changed(self, state):
         info = getattr(self.engine, "current_media_info", {}) or {}
         if info.get("provider") != "IPTV":
@@ -4869,6 +4894,7 @@ class KraiMainWindow(QMainWindow):
     def _connect_signals(self):
         self.engine.state_changed.connect(self.on_engine_state_changed)
         self.engine.state_changed.connect(self._on_iptv_engine_state_changed)
+        self.engine.error_occurred.connect(self._on_iptv_engine_error)
         self.engine.position_changed.connect(self.on_engine_position_changed)
         self.engine.media_loaded.connect(self.on_engine_media_loaded)
         self.engine.metadata_changed.connect(self._on_engine_metadata_changed)
