@@ -159,3 +159,22 @@ def test_opening_timeout_reports_error_instead_of_staying_playing(monkeypatch):
     assert engine._last_state == "error"
     assert errors and "не перешёл к воспроизведению" in errors[0]
     assert states[-1] == "error"
+
+
+def test_nothing_special_network_startup_timeout_is_reported(monkeypatch):
+    engine = make_engine(monkeypatch)
+    errors = []
+    states = []
+    engine.error_occurred.connect(errors.append)
+    engine.state_changed.connect(states.append)
+    engine.player.state = FakeState.NothingSpecial
+    engine._last_state = "opening"
+    engine._opening_started_at = 10.0
+    engine._opening_timeout_seconds = 1.0
+    monkeypatch.setattr("krai_player.core.engine.time.monotonic", lambda: 12.0)
+
+    engine._on_poll()
+
+    assert engine._last_state == "error"
+    assert errors and "не перешёл к воспроизведению" in errors[0]
+    assert states[-1] == "error"
