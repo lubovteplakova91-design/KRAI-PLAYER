@@ -29,3 +29,15 @@ def test_select_test_channels_respects_limit_and_skips_empty_urls():
     assert len(selected) == 1
     assert selected[0]["name"] == "B"
     assert categories == ["Кино", "Новости"]
+
+
+
+def test_sustained_playback_gate_rejects_transient_playing_state():
+    from tools.iptv_live_audit import _sustained_playback_confirmed
+
+    assert not _sustained_playback_confirmed(0.9)
+    assert not _sustained_playback_confirmed(4.99)
+    assert _sustained_playback_confirmed(5.0)
+    assert _sustained_playback_confirmed(6.5)
+    assert not _sustained_playback_confirmed(6.5, requested_seconds=7)
+    assert not _sustained_playback_confirmed("not-a-duration")
