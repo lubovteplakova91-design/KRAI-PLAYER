@@ -295,6 +295,31 @@ def _music_splitter_orientation(available_width: int):
     return Qt.Vertical if int(available_width) < 900 else Qt.Horizontal
 
 
+def _online_provider_status_label(provider_name: str, provider) -> str:
+    """Describe whether a provider needs user credentials without implying live availability."""
+    name = str(provider_name or "").strip()
+    if name == "Internet Archive":
+        return f"{name} · ключ не требуется"
+    if name == "Audius":
+        return f"{name} · публичный API (ключ опционален)"
+    if name == "Jamendo":
+        configured = bool(getattr(provider, "client_id", ""))
+    elif name == "SoundCloud":
+        configured = bool(
+            getattr(provider, "client_id", "")
+            and getattr(provider, "client_secret", "")
+        )
+    else:
+        configured = bool(
+            getattr(provider, "client_id", "")
+            or getattr(provider, "client_secret", "")
+        )
+    return (
+        f"{name} · credentials настроены"
+        if configured else f"{name} · нужны credentials"
+    )
+
+
 def _natural_sort_key(value: str):
     """Sort episode names naturally (S01E2 before S01E10)."""
     parts = re.split(r"(\d+)", str(value).casefold())
@@ -2004,19 +2029,7 @@ class KraiMainWindow(QMainWindow):
         self.online_provider_combo = QComboBox()
         self.online_provider_combo.addItem("Все источники", "all")
         for provider_name, provider in self.online_providers.items():
-            missing_credentials = (
-                provider_name == "Jamendo" and not getattr(provider, "client_id", "")
-            ) or (
-                provider_name == "SoundCloud"
-                and not (
-                    getattr(provider, "client_id", "")
-                    and getattr(provider, "client_secret", "")
-                )
-            )
-            display_name = (
-                f"{provider_name} · нужны credentials"
-                if missing_credentials else f"{provider_name} · ключ настроен"
-            )
+            display_name = _online_provider_status_label(provider_name, provider)
             self.online_provider_combo.addItem(display_name, provider_name)
         self.online_provider_combo.setMinimumWidth(110)
         self.online_provider_combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
