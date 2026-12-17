@@ -305,7 +305,7 @@ def _music_splitter_orientation(available_width: int):
 def _online_provider_status_label(provider_name: str, provider) -> str:
     """Describe whether a provider needs user credentials without implying live availability."""
     name = str(provider_name or "").strip()
-    if name in {"Internet Archive", "MusicBrainz", "Apple iTunes", "ccMixter"}:
+    if name in {"Internet Archive", "MusicBrainz", "Apple iTunes", "ccMixter", "Wikimedia Commons"}:
         return f"{name} · ключ не требуется"
     if name == "Audius":
         return f"{name} · публичный API (ключ опционален)"

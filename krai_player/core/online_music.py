@@ -6,8 +6,11 @@ as playable. The module resolves stream URLs but never downloads audio files.
 from __future__ import annotations
 
 import base64
+import html
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
+from email.utils import parsedate_to_datetime
 import os
 import time
 import xml.etree.ElementTree as ET
@@ -62,26 +65,54 @@ class OnlineTrack:
         }
 
 
-def _json_request(url: str, headers: dict[str, str] | None = None,
-                  data: bytes | None = None, timeout: int = 12) -> Any:
+def _json_request(
+    url: str,
+    headers: dict[str, str] | None = None,
+    data: bytes | None = None,
+    timeout: int = 12,
+    retries: int = 0,
+) -> Any:
     request_headers = {
         "User-Agent": "KRAI-PLAYER/1.0 (+https://github.com/lubovteplakova91-design/KRAI-PLAYER)"
     }
     if headers:
         request_headers.update(headers)
     request = Request(url, headers=request_headers, data=data)
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            payload = response.read(8 * 1024 * 1024 + 1)
-        if len(payload) > 8 * 1024 * 1024:
-            raise OnlineProviderError("Provider response exceeded 8 MiB.")
-        return json.loads(payload.decode("utf-8"))
-    except HTTPError as exc:
-        raise OnlineProviderError(f"HTTP {exc.code} from music provider.") from exc
-    except (URLError, TimeoutError, OSError) as exc:
-        raise OnlineProviderError(f"Music provider request failed: {exc}") from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise OnlineProviderError("Music provider returned invalid JSON.") from exc
+    for attempt in range(max(0, int(retries)) + 1):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                payload = response.read(8 * 1024 * 1024 + 1)
+            if len(payload) > 8 * 1024 * 1024:
+                raise OnlineProviderError("Provider response exceeded 8 MiB.")
+            return json.loads(payload.decode("utf-8"))
+        except HTTPError as exc:
+            if exc.code in (429, 503) and attempt < retries:
+                retry_after = None
+                try:
+                    retry_after = float(exc.headers.get("Retry-After"))
+                except (TypeError, ValueError):
+                    try:
+                        retry_after = (
+                            parsedate_to_datetime(exc.headers.get("Retry-After")).timestamp()
+                            - time.time()
+                        )
+                    except (TypeError, ValueError, OverflowError):
+                        retry_after = 2.0
+                retry_after = max(0.0, float(retry_after or 0.0))
+                # Do not keep a provider thread asleep for a long server
+                # backoff. Report the required delay and let a later search retry.
+                if retry_after > 15:
+                    raise OnlineProviderError(
+                        f"HTTP {exc.code}; provider asks to retry after {retry_after:.0f}s."
+                    ) from exc
+                time.sleep(retry_after)
+                continue
+            raise OnlineProviderError(f"HTTP {exc.code} from music provider.") from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise OnlineProviderError(f"Music provider request failed: {exc}") from exc
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OnlineProviderError("Music provider returned invalid JSON.") from exc
+    raise OnlineProviderError("Music provider request failed after retry.")
 
 
 def _allowed_cc_license(value: str) -> bool:
@@ -238,6 +269,125 @@ class CCMixterProvider:
                 attribution=f"{artist} — {title} · ccMixter · CC BY ({license_url})",
             ))
             if len(results) >= max(1, min(20, int(limit))):
+                break
+        return results
+
+
+class WikimediaCommonsProvider:
+    """Search openly licensed audio files on Wikimedia Commons."""
+
+    name = "Wikimedia Commons"
+    API_BASE = "https://commons.wikimedia.org/w/api.php"
+    AUDIO_EXTENSIONS = {
+        ".aac", ".flac", ".m4a", ".mp3", ".oga", ".ogg", ".opus", ".wav"
+    }
+
+    @staticmethod
+    def _plain_text(value: Any) -> str:
+        value = str(value or "")
+        value = html.unescape(re.sub(r"<[^>]*>", " ", value))
+        return re.sub(r"\s+", " ", value).strip()
+
+    @staticmethod
+    def _meta_value(metadata: dict, key: str) -> str:
+        value = metadata.get(key, {})
+        if isinstance(value, dict):
+            return str(value.get("value") or "")
+        return str(value or "")
+
+    def search(self, query: str, limit: int = 20) -> list[OnlineTrack]:
+        query = str(query or "").strip()
+        if not query:
+            return []
+        limit = max(1, min(8, int(limit)))
+        params = [
+            ("action", "query"),
+            ("format", "json"),
+            ("formatversion", "2"),
+            ("maxlag", "5"),
+            ("generator", "search"),
+            ("gsrnamespace", "6"),
+            ("gsrlimit", str(limit)),
+            ("gsrsearch", f"{query} filetype:audio"),
+            ("prop", "imageinfo"),
+            ("iiprop", "url|mime|mediatype|extmetadata"),
+        ]
+        data = _json_request(
+            self.API_BASE + "?" + urlencode(params),
+            timeout=8,
+            retries=1,
+        )
+        pages = (data.get("query") or {}).get("pages", [])
+        if isinstance(pages, dict):
+            pages = list(pages.values())
+        if not isinstance(pages, list):
+            return []
+
+        results = []
+        seen = set()
+        for page in pages:
+            if not isinstance(page, dict):
+                continue
+            page_title = str(page.get("title") or "").strip()
+            page_id = str(page.get("pageid") or page_title)
+            imageinfo = page.get("imageinfo") or []
+            if not page_title or not imageinfo or not isinstance(imageinfo[0], dict):
+                continue
+            info = imageinfo[0]
+            stream_url = str(info.get("url") or "").strip()
+            mime = str(info.get("mime") or "").lower()
+            filename = page_title.rsplit("/", 1)[-1]
+            extension = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+            if (
+                not stream_url.startswith("https://")
+                or not mime.startswith("audio/")
+                or extension not in self.AUDIO_EXTENSIONS
+                or page_id in seen
+            ):
+                continue
+            metadata = info.get("extmetadata") or {}
+            if not isinstance(metadata, dict):
+                continue
+            if self._meta_value(metadata, "NonFree").strip().lower() in {"true", "1", "yes"}:
+                continue
+            license_url = self._meta_value(metadata, "LicenseUrl").strip()
+            license_url = license_url.replace(
+                "http://creativecommons.org/", "https://creativecommons.org/"
+            )
+            if not _allowed_cc_license(license_url):
+                continue
+
+            raw_title = self._meta_value(metadata, "ObjectName")
+            title = self._plain_text(raw_title) or self._plain_text(filename.rsplit(".", 1)[0])
+            artist = self._plain_text(
+                self._meta_value(metadata, "Artist")
+                or self._meta_value(metadata, "Credit")
+            ) or "Wikimedia Commons contributor"
+            attribution = self._plain_text(self._meta_value(metadata, "Attribution"))
+            if not attribution:
+                attribution = f"{artist} — {title} · Wikimedia Commons · {license_url}"
+            try:
+                duration_ms = max(0, int(float(info.get("duration") or 0) * 1000))
+            except (TypeError, ValueError):
+                duration_ms = 0
+            source_url = (
+                "https://commons.wikimedia.org/wiki/"
+                + quote(page_title.replace(" ", "_"), safe=":_()")
+            )
+            results.append(OnlineTrack(
+                provider=self.name,
+                track_id=page_id,
+                title=title,
+                artist=artist,
+                duration_ms=duration_ms,
+                artwork_url="",
+                stream_url=stream_url,
+                source_url=source_url,
+                license_url=license_url,
+                attribution=attribution,
+            ))
+            seen.add(page_id)
+            if len(results) >= limit:
                 break
         return results
 
@@ -1013,6 +1163,7 @@ def create_online_providers(credentials: dict[str, str] | None = None) -> dict[s
         ),
         "Audius": AudiusProvider(api_key=credentials.get("audius_api_key")),
         "ccMixter": CCMixterProvider(),
+        "Wikimedia Commons": WikimediaCommonsProvider(),
         "MusicBrainz": MusicBrainzProvider(),
         "Last.fm": LastFmProvider(api_key=credentials.get("lastfm_api_key")),
         "Apple iTunes": AppleItunesProvider(),
