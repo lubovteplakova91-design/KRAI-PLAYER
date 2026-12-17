@@ -95,7 +95,7 @@ Each result should include: `provider`, `provider_track_id`, `title`, `artist`, 
 
 ## 5. Baseline CI/build status
 
-The repository has a Windows x64 GitHub Actions workflow at `.github/workflows/windows-build.yml`. The latest observed run for the base commit (run 533, commit `e2bc4c2...`) completed with **failure**: dependency installation passed, pytest failed, and the Windows build and artifact upload were skipped. A prior run (run 523) failed at the same test step. No successful Windows x64 artifact is available from these runs.
+The repository has a Windows x64 GitHub Actions workflow at `.github/workflows/windows-build.yml`. The latest observed base-branch run (run 533, commit `e2bc4c2...`) completed with **failure** before tests actually started: dependency installation passed, but the workflow invoked `pytest -q` without installing pytest, so PowerShell reported that the `pytest` command was not recognized. The Windows build and artifact upload were skipped. A prior run (run 523) failed at the same step. The audit branch now adds an explicit `pip install pytest` step; its new run must still confirm that tests execute and that the Windows build succeeds. No successful Windows x64 artifact is currently available.
 
 The checked-in tree also warrants a packaging/import consistency check: `main.py` imports `krai_player.core.*` and `krai_player.ui.*`, while the audited Git tree lists root-level modules and does not list a `krai_player/` package directory. The test configuration adds the repository root to `sys.path`, but no package directory appears in that tree. This should be resolved before treating later integration CI as trustworthy.
 
