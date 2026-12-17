@@ -40,7 +40,11 @@ def test_jamendo_search_returns_only_allowed_streams(monkeypatch):
     assert results[0].duration_ms == 120_000
     assert results[0].as_dict()["is_online"] is True
     from urllib.parse import parse_qs, urlparse
-    assert parse_qs(urlparse(request_urls[0]).query)["type"] == ["single albumtrack"]
+    params = parse_qs(urlparse(request_urls[0]).query)
+    assert params["type"] == ["single albumtrack"]
+    assert params["include"] == ["licenses musicinfo"]
+    assert params["ccnc"] == ["false"]
+    assert params["ccnd"] == ["false"]
 
 
 def test_jamendo_requires_registered_client_id():
@@ -762,3 +766,25 @@ def test_json_request_does_not_retry_rate_limit_when_server_backoff_is_long(monk
     with pytest.raises(online.OnlineProviderError, match="retry after 60s"):
         online._json_request("https://api.example/test", retries=1)
     assert len(calls) == 1
+
+
+
+def test_musicbrainz_request_uses_timeout_and_retry_after_policy(monkeypatch):
+    calls = []
+
+    def fake_request(url, headers=None, timeout=12, retries=0):
+        calls.append((url, headers, timeout, retries))
+        return {"ok": True}
+
+    monkeypatch.setattr(online, "_json_request", fake_request)
+    monkeypatch.setattr(online, "_musicbrainz_last_request", 0.0)
+    monkeypatch.setattr(online.time, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(online.time, "sleep", lambda _seconds: None)
+
+    assert online._musicbrainz_request("https://musicbrainz.org/ws/2/recording/") == {"ok": True}
+    assert calls == [(
+        "https://musicbrainz.org/ws/2/recording/",
+        {"Accept": "application/json"},
+        8,
+        1,
+    )]

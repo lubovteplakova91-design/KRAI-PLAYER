@@ -536,7 +536,9 @@ class JamendoProvider:
             "search": str(query or "").strip(),
             "audioformat": "mp32",
             "type": "single albumtrack",
-            "include": "musicinfo",
+            "ccnc": "false",
+            "ccnd": "false",
+            "include": "licenses musicinfo",
         }
         data = _json_request("https://api.jamendo.com/v3.0/tracks/?" + urlencode(params))
         results = []
@@ -1034,7 +1036,12 @@ def _musicbrainz_request(url: str) -> Any:
         if delay > 0:
             time.sleep(delay)
         try:
-            return _json_request(url, headers={"Accept": "application/json"})
+            return _json_request(
+                url,
+                headers={"Accept": "application/json"},
+                timeout=8,
+                retries=1,
+            )
         finally:
             _musicbrainz_last_request = time.monotonic()
 
