@@ -1257,3 +1257,52 @@ def test_video_page_and_music_equalizer_have_disjoint_widget_ownership():
     owner.hide()
     owner.deleteLater()
     app.processEvents()
+
+
+def test_switching_to_video_closes_music_visualizer_fullscreen_before_page_change():
+    class PageStack:
+        def setCurrentIndex(self, index):
+            self.index = index
+
+    class Widget:
+        def setVisible(self, _visible):
+            pass
+
+    class Label:
+        def setText(self, _value):
+            pass
+
+    events = []
+    owner = SimpleNamespace(
+        _is_fullscreen=False,
+        _visualizer_fullscreen=True,
+        _current_page_key="music",
+        _music_view_dirty=False,
+        _video_page_layout_sync_generation=0,
+        _invalidate_video_output_rebind=lambda: 1,
+        _capture_tab_playback_state=lambda tab: events.append(("capture", tab)),
+        engine=SimpleNamespace(current_media_info={"media_type": "audio"}),
+        pages=PageStack(),
+        transport_bar=Widget(),
+        search_input=Widget(),
+        sort_combo=Widget(),
+        page_header_lbl=Label(),
+        nav_buttons={},
+        _schedule_video_page_layout_sync=lambda: events.append(("video-layout-sync",)),
+    )
+
+    def exit_visualizer_fullscreen():
+        events.append(("exit-visualizer", owner.pages.index if hasattr(owner.pages, "index") else None))
+        owner._visualizer_fullscreen = False
+
+    owner.exit_visualizer_fullscreen = exit_visualizer_fullscreen
+    owner._restore_tab_playback_state = lambda tab: events.append(("restore", tab))
+
+    KraiMainWindow.switch_page(owner, "video", restore_playback=True)
+
+    assert owner._visualizer_fullscreen is False
+    assert owner.pages.index == 0
+    assert events[0][0] == "exit-visualizer"
+    assert ("capture", "music") in events
+    assert ("restore", "video") in events
+    assert events[-1] == ("video-layout-sync",)

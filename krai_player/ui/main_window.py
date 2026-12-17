@@ -3573,6 +3573,7 @@ class KraiMainWindow(QMainWindow):
         if (
             getattr(self, "_shutdown_requested", False)
             or getattr(self, "_is_fullscreen", False)
+            or getattr(self, "_visualizer_fullscreen", False)
             or getattr(self, "_current_page_key", "video") != "video"
         ):
             return False
@@ -3735,6 +3736,11 @@ class KraiMainWindow(QMainWindow):
         }
         if key not in mapping:
             key = "video"
+        if key != "music" and getattr(self, "_visualizer_fullscreen", False):
+            # The visualizer is temporarily reparented into its own fullscreen
+            # window. Close that host before selecting another page so no
+            # music-owned native widget can survive above VideoPage.
+            self.exit_visualizer_fullscreen()
         if key != "video" and self._is_fullscreen:
             # Leaving the Video page while fullscreen must tear down the
             # topmost controller, restore the normal/maximized main window and
