@@ -122,3 +122,46 @@ def test_iptv_library_manages_multiple_sources_without_overwriting_other_channel
     assert library.remove_source(one["id"]) is True
     assert [x["name"] for x in library.channels()] == ["Two"]
     assert len(library.sources()) == 1
+
+
+def test_geo_blocked_catalog_entries_are_excluded():
+    text = """#EXTM3U
+#EXTINF:-1 tvg-id="blocked.ru@SD",Channel (720p) [Geo-blocked]
+https://stream.example/blocked.m3u8
+#EXTINF:-1 tvg-id="open.ru@SD",Open Channel
+https://stream.example/open.m3u8
+"""
+    channels = parse_m3u(text, source="https://iptv-org.github.io/iptv/countries/ru.m3u")
+    assert [item.name for item in channels] == ["Open Channel"]
+
+
+def test_channel_metadata_enriches_categories_without_claiming_stream_rights():
+    from krai_player.core.iptv import parse_channel_metadata, enrich_channel_metadata
+    csv_text = (
+        "id,name,owners,country,categories,is_nsfw,website\\n"
+        "NewsRU.ru,News RU,Owner,RU,news;general,FALSE,https://news.example/\\n"
+        "AdultRU.ru,Adult RU,Owner,RU,adult,TRUE,https://adult.example/\\n"
+        "NewsUS.us,News US,Owner,US,news,FALSE,https://us.example/\\n"
+    )
+    metadata = parse_channel_metadata(csv_text, country="RU")
+    assert "NewsRU.ru" in metadata
+    assert "AdultRU.ru" not in metadata
+    assert "NewsUS.us" not in metadata
+    enriched = enrich_channel_metadata(
+        [{"name": "News RU", "url": "https://stream.example/news", "tvg_id": "NewsRU.ru@HD", "group": "Без категории"}],
+        metadata,
+    )
+    assert enriched[0]["group"] == "Новости"
+    assert enriched[0]["categories"] == ["Новости", "Общие"]
+    assert enriched[0]["availability_status"] == "Не проверен"
+
+
+def test_local_playlist_source_is_persisted_and_can_be_removed(tmp_path):
+    db = FakeDB()
+    library = IPTVLibrary(db)
+    playlist = tmp_path / "local.m3u"
+    playlist.write_text("#EXTM3U\\n", encoding="utf-8")
+    source = library.add_source("Local playlist", str(playlist), kind="local")
+    assert source["kind"] == "local"
+    assert library.remove_source(source["id"]) is True
+    assert library.sources() == []
