@@ -1,10 +1,10 @@
 name: Windows build
 
-# Full release jobs are serialized per release branch and are never cancelled by
-# a newer PR check or another push. The PR workflow has an independent group.
+# Keep the audit branch focused on the newest commit so stale builds do not
+# block current validation. The stable release branch remains serialized.
 concurrency:
   group: krai-windows-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' }}
 
 on:
   push:
