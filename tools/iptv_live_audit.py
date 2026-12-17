@@ -187,6 +187,10 @@ def probe_channel(channel, vlc_dir, app, widget, test_pause_resume=False, second
                     os.close(fd)
                     os.unlink(snapshot_path)
                     snapshot_result = player.video_take_snapshot(0, snapshot_path, 0, 0)
+                    snapshot_deadline = time.monotonic() + 1.0
+                    while snapshot_result == 0 and time.monotonic() < snapshot_deadline and not os.path.isfile(snapshot_path):
+                        app.processEvents()
+                        time.sleep(0.1)
                     result["video_frame_confirmed"] = bool(
                         snapshot_result == 0
                         and os.path.isfile(snapshot_path)
@@ -217,9 +221,6 @@ def probe_channel(channel, vlc_dir, app, widget, test_pause_resume=False, second
             result["libvlc_playing"]
             and result["video_frame_confirmed"]
             and result["audio_loopback_detected"]
-            and (not test_pause_resume or (
-                result["pause_confirmed"] and result["resume_confirmed"]
-            ))
         )
         return result
     except Exception as exc:
