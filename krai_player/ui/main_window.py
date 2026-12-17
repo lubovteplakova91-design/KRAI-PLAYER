@@ -31,10 +31,12 @@ from ..core.constants import DEFAULT_VOLUME, KEYBOARD_VOLUME_STEP
 from ..core.online_music import create_online_providers
 from ..core.online_credentials import OnlineCredentialStore
 from ..core.radio_browser import RadioBrowserProvider
+from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
 from .online_worker import OnlineSearchWorker
 from .radio_worker import RadioSearchWorker
+from .discovery_worker import DiscoveryWorker
 
 logger = logging.getLogger(__name__)
 
@@ -1393,6 +1395,13 @@ class KraiMainWindow(QMainWindow):
         )
         self.radio_provider = RadioBrowserProvider()
         self.radio_worker: RadioSearchWorker | None = None
+        self.discovery_worker: DiscoveryWorker | None = None
+        try:
+            self.custom_music_genres = json.loads(self.db.get_setting("custom_music_genres", "[]"))
+            if not isinstance(self.custom_music_genres, list):
+                self.custom_music_genres = []
+        except (TypeError, ValueError):
+            self.custom_music_genres = []
         self.radio_stations: list[dict] = []
         self.current_radio_station: dict | None = None
         self.online_provider_enabled = {}
@@ -2234,7 +2243,7 @@ class KraiMainWindow(QMainWindow):
         lay.addWidget(right, 3)
         return page
 
-    def _build_online_page(self) -> QWidget:
+    def _build_online_search_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -2537,6 +2546,201 @@ class KraiMainWindow(QMainWindow):
         worker.finished.connect(lambda: self.radio_check_button.setEnabled(True))
         self._radio_check_worker = worker
         worker.start()
+
+    def _build_online_page(self) -> QWidget:
+        """Keep global search and discovery as internal sections of Online Music."""
+        tabs = QTabWidget()
+        tabs.setObjectName("OnlineMusicTabs")
+        tabs.setDocumentMode(True)
+        tabs.addTab(self._build_online_search_page(), "Глобальный поиск")
+        tabs.addTab(self._build_discovery_page(), "Discovery")
+        return tabs
+
+    def _build_discovery_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("MusicDiscoveryPage")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(10)
+
+        seed_grid = QGridLayout()
+        self.discovery_artist_input = QLineEdit()
+        self.discovery_artist_input.setPlaceholderText("Исполнитель (например, Emin)")
+        self.discovery_track_input = QLineEdit()
+        self.discovery_track_input.setPlaceholderText("Композиция (например, Камин)")
+        seed_grid.addWidget(QLabel("Исполнитель"), 0, 0)
+        seed_grid.addWidget(self.discovery_artist_input, 0, 1)
+        seed_grid.addWidget(QLabel("Композиция"), 1, 0)
+        seed_grid.addWidget(self.discovery_track_input, 1, 1)
+        layout.addLayout(seed_grid)
+
+        taxonomy_row = QHBoxLayout()
+        self.discovery_genre_combo = QComboBox()
+        self.discovery_genre_combo.addItems(genre_names(self.custom_music_genres))
+        self.discovery_mood_combo = QComboBox()
+        self.discovery_mood_combo.addItems(list(MOOD_TAGS))
+        self.discovery_custom_genre_input = QLineEdit()
+        self.discovery_custom_genre_input.setPlaceholderText("Новый жанр")
+        add_genre_btn = QPushButton("+ Жанр")
+        add_genre_btn.clicked.connect(self.add_discovery_genre)
+        taxonomy_row.addWidget(self.discovery_genre_combo, 2)
+        taxonomy_row.addWidget(self.discovery_mood_combo, 2)
+        taxonomy_row.addWidget(self.discovery_custom_genre_input, 2)
+        taxonomy_row.addWidget(add_genre_btn)
+        layout.addLayout(taxonomy_row)
+
+        actions = QGridLayout()
+        buttons = (
+            ("Похожие композиции", "similar_tracks"),
+            ("Похожие исполнители", "similar_artists"),
+            ("Альбомы исполнителя", "top_albums"),
+            ("Музыка по жанру", "genre"),
+            ("Музыка по настроению", "mood"),
+            ("Поиск альбомов", "album_search"),
+        )
+        for index, (label, mode) in enumerate(buttons):
+            button = QPushButton(label)
+            button.setProperty("class", "GlassButton")
+            button.clicked.connect(lambda checked=False, current=mode: self.start_discovery(current))
+            actions.addWidget(button, index // 3, index % 3)
+        layout.addLayout(actions)
+
+        self.discovery_status_lbl = QLabel(
+            "Рекомендации Last.fm основаны на данных и тегах сервиса. "
+            "Это метаданные, а не аудиопотоки; для работы требуется Last.fm API key."
+        )
+        self.discovery_status_lbl.setWordWrap(True)
+        self.discovery_status_lbl.setStyleSheet("color: #AEBBC6; font-size: 11px;")
+        layout.addWidget(self.discovery_status_lbl)
+
+        self.discovery_results_list = QListWidget()
+        self.discovery_results_list.setObjectName("DiscoveryResults")
+        self.discovery_results_list.setIconSize(QSize(48, 48))
+        self.discovery_results_list.itemDoubleClicked.connect(
+            lambda _item: self.open_selected_discovery_source()
+        )
+        layout.addWidget(self.discovery_results_list, 1)
+
+        result_actions = QHBoxLayout()
+        self.discovery_open_button = QPushButton("Открыть страницу результата")
+        self.discovery_open_button.setEnabled(False)
+        self.discovery_open_button.clicked.connect(self.open_selected_discovery_source)
+        result_actions.addWidget(self.discovery_open_button)
+        result_actions.addStretch()
+        layout.addLayout(result_actions)
+        self.discovery_results_list.currentItemChanged.connect(
+            lambda _current, _previous: self.discovery_open_button.setEnabled(
+                bool(self._selected_discovery_result())
+            )
+        )
+        return page
+
+    def add_discovery_genre(self):
+        value = self.discovery_custom_genre_input.text().strip()
+        if not value:
+            return
+        self.custom_music_genres = add_custom_genre(self.custom_music_genres, value)
+        self.db.set_setting("custom_music_genres", json.dumps(
+            self.custom_music_genres, ensure_ascii=False
+        ))
+        self.discovery_genre_combo.clear()
+        self.discovery_genre_combo.addItems(genre_names(self.custom_music_genres))
+        index = self.discovery_genre_combo.findText(value)
+        if index >= 0:
+            self.discovery_genre_combo.setCurrentIndex(index)
+        self.discovery_custom_genre_input.clear()
+        NeonToast(self, f"Жанр добавлен: {value}")
+
+    def start_discovery(self, mode: str):
+        if self._shutdown_requested:
+            return
+        if self.discovery_worker is not None and self.discovery_worker.isRunning():
+            self.discovery_status_lbl.setText("Предыдущий запрос Discovery ещё выполняется.")
+            return
+        artist = self.discovery_artist_input.text().strip()
+        track = self.discovery_track_input.text().strip()
+        if mode in ("similar_tracks",) and (not artist or not track):
+            self.discovery_status_lbl.setText("Для похожих композиций укажите исполнителя и трек.")
+            return
+        if mode in ("similar_artists", "top_albums") and not artist:
+            self.discovery_status_lbl.setText("Для этого поиска укажите исполнителя.")
+            return
+        if mode == "genre":
+            genre = self.discovery_genre_combo.currentText()
+            tags = genre_tags(genre)
+            tag = tags[0] if tags else genre
+            values = {"tag": tag}
+            description = f"жанровому тегу Last.fm «{tag}»"
+        elif mode == "mood":
+            mood = self.discovery_mood_combo.currentText()
+            tag = MOOD_TAGS.get(mood, "")
+            values = {"tag": tag}
+            description = f"тегу настроения Last.fm «{tag}»"
+        elif mode == "album_search":
+            values = {"query": track or artist}
+            if not values["query"]:
+                self.discovery_status_lbl.setText("Введите название альбома или исполнителя.")
+                return
+            description = "поиску альбомов Last.fm"
+        else:
+            values = {"artist": artist, "track": track}
+            description = "рекомендациям Last.fm"
+        provider = self.online_providers.get("Last.fm")
+        if provider is None:
+            self.discovery_status_lbl.setText("Провайдер Last.fm не зарегистрирован.")
+            return
+        self.discovery_status_lbl.setText(f"Получаем результаты по {description}…")
+        self.discovery_results_list.clear()
+        worker = DiscoveryWorker(provider, mode, values, self)
+        worker.results_ready.connect(self._on_discovery_results_ready)
+        worker.finished.connect(self._on_discovery_finished)
+        self.discovery_worker = worker
+        worker.start()
+
+    def _on_discovery_results_ready(self, items: list, error: str, mode: str):
+        if self._shutdown_requested:
+            return
+        self.discovery_results_list.clear()
+        for data in items or []:
+            if not isinstance(data, dict):
+                continue
+            name = str(data.get("title") or data.get("name") or "Без названия")
+            artist = str(data.get("artist") or "")
+            kind = str(data.get("kind") or ("track" if data.get("title") else "metadata"))
+            score = data.get("match")
+            suffix = f" · совпадение {float(score) * 100:.0f}%" if isinstance(score, (int, float)) else ""
+            label = f"{name}" + (f" — {artist}" if artist else "") + suffix
+            if data.get("stream_url"):
+                label += " · поток предоставлен источником"
+            else:
+                label += " · только метаданные"
+            row = QListWidgetItem(label)
+            row.setData(Qt.UserRole, data)
+            row.setToolTip(label)
+            self.discovery_results_list.addItem(row)
+        if error:
+            self.discovery_status_lbl.setText(
+                f"Discovery: ошибка Last.fm — {error}. Проверьте API key и доступность сервиса."
+            )
+        else:
+            self.discovery_status_lbl.setText(
+                f"Last.fm: найдено {len(items)} результатов. "
+                "Совпадения и жанровые/настроенческие подборки основаны на тегах сервиса; "
+                "результаты без stream URL нельзя воспроизводить внутри KRAI."
+            )
+
+    def _on_discovery_finished(self):
+        self.discovery_worker = None
+
+    def _selected_discovery_result(self) -> dict | None:
+        item = self.discovery_results_list.currentItem()
+        return item.data(Qt.UserRole) if item is not None else None
+
+    def open_selected_discovery_source(self):
+        result = self._selected_discovery_result()
+        url = str((result or {}).get("source_url") or "")
+        if url.startswith(("https://", "http://")):
+            QDesktopServices.openUrl(QUrl(url))
 
     def _build_settings_page(self) -> QWidget:
         page = QScrollArea()
@@ -6397,6 +6601,7 @@ class KraiMainWindow(QMainWindow):
                 getattr(self, "online_test_worker", None),
                 getattr(self, "radio_worker", None),
                 getattr(self, "_radio_check_worker", None),
+                getattr(self, "discovery_worker", None),
                 getattr(self, "scanner", None),
             )
             if worker is not None and worker.isRunning()
