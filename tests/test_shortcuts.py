@@ -262,3 +262,34 @@ def test_invalid_configurable_shortcuts_are_not_persisted():
     assert not KraiMainWindow.save_configurable_shortcuts(host)
     assert writes == []
     assert "уже назначено" in host.hotkey_status_lbl.text
+
+
+def test_space_key_toggles_once_per_physical_press_even_with_key_repeat(monkeypatch):
+    from types import SimpleNamespace
+    from krai_player.ui import main_window
+
+    toggles = []
+    owner = SimpleNamespace(
+        _fullscreen_window=None,
+        _current_page_key="music",
+        focusWidget=lambda: None,
+        _handle_space_shortcut=lambda: toggles.append("toggle"),
+        _should_capture_video_space=lambda: False,
+    )
+    event_filter = main_window.FullscreenInputEventFilter(owner)
+    monkeypatch.setattr(main_window.sys, "platform", "win32")
+
+    messages = [
+        SimpleNamespace(message=0x0100, wParam=0x20, lParam=0),          # first down
+        SimpleNamespace(message=0x0100, wParam=0x20, lParam=(1 << 30)), # autorepeat
+        SimpleNamespace(message=0x0101, wParam=0x20, lParam=0),          # release
+        SimpleNamespace(message=0x0100, wParam=0x20, lParam=0),          # second press
+    ]
+    for message in messages:
+        monkeypatch.setattr(
+            main_window, "_read_native_message",
+            lambda _pointer, current=message: current,
+        )
+        event_filter.nativeEventFilter(b"windows_generic_MSG", object())
+
+    assert toggles == ["toggle", "toggle"]
