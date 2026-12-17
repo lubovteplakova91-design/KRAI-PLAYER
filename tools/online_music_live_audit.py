@@ -298,7 +298,7 @@ def main() -> int:
                     continue
                 started = time.monotonic()
                 try:
-                    tracks = provider.search(query, limit=50)
+                    tracks = provider.search(query, limit=5)
                     emit(
                         stream,
                         type="search",

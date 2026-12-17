@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
 from threading import Lock
@@ -119,6 +120,125 @@ def _resolve_redirect_url(url: str, headers: dict[str, str] | None = None,
         raise OnlineProviderError(f"HTTP {exc.code} while resolving provider stream.") from exc
     except (URLError, TimeoutError, OSError) as exc:
         raise OnlineProviderError(f"Provider stream resolution failed: {exc}") from exc
+
+
+def _xml_request(url: str, timeout: int = 12) -> ET.Element:
+    """Fetch a small RSS/XML catalog response without retrieving media files."""
+    request = Request(
+        url,
+        headers={
+            "User-Agent": "KRAI-PLAYER/1.0 (+https://github.com/lubovteplakova91-design/KRAI-PLAYER)",
+            "Accept": "application/rss+xml, application/xml, text/xml",
+        },
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            payload = response.read(4 * 1024 * 1024 + 1)
+        if len(payload) > 4 * 1024 * 1024:
+            raise OnlineProviderError("Provider XML response exceeded 4 MiB.")
+        return ET.fromstring(payload)
+    except HTTPError as exc:
+        raise OnlineProviderError(f"HTTP {exc.code} from music provider.") from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        raise OnlineProviderError(f"Music provider request failed: {exc}") from exc
+    except ET.ParseError as exc:
+        raise OnlineProviderError("Music provider returned invalid XML.") from exc
+
+
+class CCMixterProvider:
+    """Public ccMixter Query API; only explicitly identified CC-BY uploads are playable."""
+
+    name = "ccMixter"
+    API_BASE = "https://ccmixter.org/api/query"
+    DC_NS = "{http://purl.org/dc/elements/1.1/}"
+    CC_NS = "{http://creativecommons.org/ns#}"
+    RDF_NS = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+    ITUNES_NS = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+
+    @staticmethod
+    def _duration_ms(value: str) -> int:
+        value = str(value or "").strip()
+        if not value:
+            return 0
+        try:
+            if ":" in value:
+                parts = [float(part) for part in value.split(":")]
+                seconds = 0.0
+                for part in parts:
+                    seconds = seconds * 60 + part
+            else:
+                seconds = float(value)
+            return max(0, int(seconds * 1000))
+        except (TypeError, ValueError):
+            return 0
+
+    def search(self, query: str, limit: int = 20) -> list[OnlineTrack]:
+        query = str(query or "").strip()
+        if not query:
+            return []
+        params = {
+            "f": "rss",
+            "search": query,
+            "search_type": "any",
+            "limit": str(max(1, min(20, int(limit)))),
+            # ccMixter documents "by" as the commercial-use-compatible
+            # Attribution license. NC, ND and Sampling variants are excluded.
+            "lic": "by",
+        }
+        root = _xml_request(self.API_BASE + "?" + urlencode(params))
+        channel = root.find("channel")
+        if channel is None:
+            raise OnlineProviderError("ccMixter returned an RSS feed without a channel.")
+
+        results = []
+        seen = set()
+        for item in channel.findall("item"):
+            title = str(item.findtext("title") or "").strip()
+            source_url = str(item.findtext("link") or "").strip()
+            guid = str(item.findtext("guid") or source_url).strip()
+            creator = str(item.findtext(self.DC_NS + "creator") or "").strip()
+            enclosure = item.find("enclosure")
+            stream_url = str(
+                enclosure.get("url") if enclosure is not None else ""
+            ).strip()
+            license_node = item.find(self.CC_NS + "license")
+            license_url = ""
+            if license_node is not None:
+                license_url = str(
+                    license_node.text
+                    or license_node.get(self.RDF_NS + "resource")
+                    or ""
+                ).strip()
+            if (
+                not title
+                or not source_url.startswith("https://")
+                or not stream_url.startswith("https://")
+                or not _allowed_cc_license(license_url)
+            ):
+                continue
+            identity = guid or source_url
+            if identity in seen:
+                continue
+            seen.add(identity)
+            artist = creator or "ccMixter artist"
+            duration = self._duration_ms(
+                item.findtext(self.ITUNES_NS + "duration") or ""
+            )
+            results.append(OnlineTrack(
+                provider=self.name,
+                track_id=identity,
+                title=title,
+                artist=artist,
+                duration_ms=duration,
+                artwork_url="",
+                stream_url=stream_url,
+                source_url=source_url,
+                license_url=license_url,
+                attribution=f"{artist} — {title} · ccMixter · CC BY ({license_url})",
+            ))
+            if len(results) >= max(1, min(20, int(limit))):
+                break
+        return results
 
 
 class InternetArchiveProvider:
@@ -861,6 +981,7 @@ def create_online_providers(credentials: dict[str, str] | None = None) -> dict[s
             client_secret=credentials.get("soundcloud_client_secret"),
         ),
         "Audius": AudiusProvider(api_key=credentials.get("audius_api_key")),
+        "ccMixter": CCMixterProvider(),
         "MusicBrainz": MusicBrainzProvider(),
         "Last.fm": LastFmProvider(api_key=credentials.get("lastfm_api_key")),
         "Apple iTunes": AppleItunesProvider(),

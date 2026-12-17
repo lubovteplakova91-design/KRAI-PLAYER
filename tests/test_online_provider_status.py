@@ -48,3 +48,11 @@ def test_lastfm_requires_api_key_and_public_catalogs_do_not():
     assert _online_provider_status_label("Apple iTunes", AppleItunesProvider()) == (
         "Apple iTunes · ключ не требуется"
     )
+
+
+def test_ccmixter_is_a_public_catalog_without_credentials():
+    from krai_player.core.online_music import CCMixterProvider
+
+    assert _online_provider_status_label("ccMixter", CCMixterProvider()) == (
+        "ccMixter · ключ не требуется"
+    )

@@ -305,7 +305,7 @@ def _music_splitter_orientation(available_width: int):
 def _online_provider_status_label(provider_name: str, provider) -> str:
     """Describe whether a provider needs user credentials without implying live availability."""
     name = str(provider_name or "").strip()
-    if name in {"Internet Archive", "MusicBrainz", "Apple iTunes"}:
+    if name in {"Internet Archive", "MusicBrainz", "Apple iTunes", "ccMixter"}:
         return f"{name} · ключ не требуется"
     if name == "Audius":
         return f"{name} · публичный API (ключ опционален)"
@@ -1408,6 +1408,9 @@ class KraiMainWindow(QMainWindow):
         self.radio_stations: list[dict] = []
         self.current_radio_station: dict | None = None
         self._radio_play_generation = 0
+        self._radio_reconnect_attempt = 0
+        self._radio_reconnect_delays = (2, 4, 8, 15, 30)
+        self._radio_reconnect_enabled = False
         self.online_provider_enabled = {}
         for provider_name, provider in self.online_providers.items():
             default_enabled = not (
@@ -2624,9 +2627,12 @@ class KraiMainWindow(QMainWindow):
         # Reuse the one application-wide LibVLC engine; no provider-specific
         # player or media backend is created.
         self.switch_page("radio", restore_playback=False)
-        self._tab_playback_state["music"] = None
-        self._last_saved_pos = 0
+        # Keep the music queue intact: radio is a separate live source, not a
+        # one-item song queue. Selecting a station explicitly replaces audio,
+        # but browsing tabs never mutates the saved song queue.
         self.current_radio_station = dict(station)
+        self._radio_reconnect_attempt = 0
+        self._radio_reconnect_enabled = True
         media_info = {
             "title": str(station.get("title") or "Internet radio"),
             "artist": str(station.get("country") or "Radio Browser"),
@@ -2640,8 +2646,6 @@ class KraiMainWindow(QMainWindow):
             "stream_url": stream_url,
             "duration_ms": 0,
         }
-        self.play_queue = [dict(media_info, file_path=stream_url)]
-        self.queue_index = 0
         self.engine.load_and_play(stream_url, media_info, resume_ms=0)
         self.radio_status_lbl.setText(
             "Подключаемся к потоку через LibVLC: " + media_info["title"]
@@ -3747,7 +3751,7 @@ class KraiMainWindow(QMainWindow):
         self.engine.media_loaded.connect(self.on_engine_media_loaded)
         self.engine.media_ended.connect(self._handle_track_finished)
         self.engine.tracks_updated.connect(self.on_tracks_updated)
-        self.engine.error_occurred.connect(lambda msg: NeonToast(self, msg, is_error=True))
+        self.engine.error_occurred.connect(self._on_engine_error)
         self.engine.crossfade_cancelled.connect(self.on_crossfade_cancelled)
         self.engine.spectrum_updated.connect(self.visualizer.update_bars)
 
@@ -4976,7 +4980,22 @@ class KraiMainWindow(QMainWindow):
         if paths:
             self.add_music_paths_to_playlist(paths)
 
+    def _is_radio_playback(self) -> bool:
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        return info.get("provider") == "Radio Browser"
+
+    @staticmethod
+    def _is_playable_queue_item(item: dict) -> bool:
+        if not isinstance(item, dict):
+            return False
+        if item.get("is_online"):
+            stream_url = str(item.get("stream_url") or item.get("file_path") or "")
+            return stream_url.startswith("https://")
+        return bool(item.get("file_path"))
+
     def _find_queue_index_for_current_media(self) -> int:
+        if self._is_radio_playback():
+            return -1
         current_path = getattr(self.engine, "current_path", "") or ""
         if not current_path:
             return -1
@@ -4991,22 +5010,39 @@ class KraiMainWindow(QMainWindow):
         )
 
     def play_next(self):
-        if not self.play_queue:
+        # Radio is not a song in the music queue. Its stream ending is handled
+        # by the reconnect path below, never by advancing a local/online track.
+        if self._is_radio_playback() or not self.play_queue:
             return
-        # Recover the active row from the actual engine path before incrementing.
-        # This prevents an outdated queue_index from skipping or replaying tracks.
         active_index = self._find_queue_index_for_current_media()
         if active_index >= 0:
             self.queue_index = active_index
         elif not (0 <= self.queue_index < len(self.play_queue)):
             self.queue_index = -1
 
-        current_type = (self.engine.current_media_info or {}).get("media_type")
-        if self.shuffle_enabled and len(self.play_queue) > 1 and current_type != "video":
-            candidates = [i for i in range(len(self.play_queue)) if i != self.queue_index]
-            self.queue_index = random.choice(candidates)
+        playable = [
+            index for index, item in enumerate(self.play_queue)
+            if KraiMainWindow._is_playable_queue_item(item)
+        ]
+        if not playable:
+            return
+        if self.shuffle_enabled and len(playable) > 1:
+            candidates = [index for index in playable if index != self.queue_index]
+            self.queue_index = random.choice(candidates or playable)
         else:
-            self.queue_index = (self.queue_index + 1) % len(self.play_queue)
+            playable_set = set(playable)
+            next_index = next(
+                (
+                    (self.queue_index + step) % len(self.play_queue)
+                    for step in range(1, len(self.play_queue) + 1)
+                    if (self.queue_index + step) % len(self.play_queue) in playable_set
+                ),
+                None,
+            )
+            if next_index is None:
+                return
+            self.queue_index = next_index
+
         next_item = self.play_queue[self.queue_index]
         if next_item.get("is_online"):
             self.play_online_track(next_item, queue=self.play_queue)
@@ -5014,12 +5050,28 @@ class KraiMainWindow(QMainWindow):
             self.play_media_item(next_item, queue=self.play_queue, prompt_resume=False)
 
     def play_previous(self):
-        if not self.play_queue:
+        if self._is_radio_playback() or not self.play_queue:
             return
         active_index = self._find_queue_index_for_current_media()
         if active_index >= 0:
             self.queue_index = active_index
-        self.queue_index = (self.queue_index - 1) % len(self.play_queue)
+        playable = {
+            index for index, item in enumerate(self.play_queue)
+            if KraiMainWindow._is_playable_queue_item(item)
+        }
+        if not playable:
+            return
+        previous_index = next(
+            (
+                (self.queue_index - step) % len(self.play_queue)
+                for step in range(1, len(self.play_queue) + 1)
+                if (self.queue_index - step) % len(self.play_queue) in playable
+            ),
+            None,
+        )
+        if previous_index is None:
+            return
+        self.queue_index = previous_index
         previous_item = self.play_queue[self.queue_index]
         if previous_item.get("is_online"):
             self.play_online_track(previous_item, queue=self.play_queue)
@@ -5041,6 +5093,10 @@ class KraiMainWindow(QMainWindow):
         if getattr(self, "_last_auto_advanced_path", None) == ended_path:
             return
         self._last_auto_advanced_path = ended_path
+
+        if self._is_radio_playback():
+            self._schedule_radio_reconnect("поток завершился")
+            return
 
         if self.repeat_mode == "one":
             self.engine.load_and_play(self.engine.current_path, self.engine.current_media_info, 0)
@@ -5067,6 +5123,10 @@ class KraiMainWindow(QMainWindow):
             self.play_next()
 
     def on_engine_state_changed(self, state: str):
+        if state == "stopped" and self._is_radio_playback():
+            # A user stop is intentional; invalidate pending retry callbacks.
+            self._radio_reconnect_enabled = False
+            self._radio_play_generation += 1
         self._sync_video_list_current_item()
         self._sync_music_list_current_track()
         self._sync_online_list_current_track()
@@ -5231,6 +5291,7 @@ class KraiMainWindow(QMainWindow):
         # internet radio stream has reached Playing. Confirm the native player
         # state before persisting history or incrementing the directory counter.
         self._radio_play_generation = getattr(self, "_radio_play_generation", 0) + 1
+        self._radio_reconnect_enabled = info.get("provider") == "Radio Browser"
         if info.get("provider") == "Radio Browser":
             station = dict(self.current_radio_station or info)
             generation = self._radio_play_generation
@@ -5285,6 +5346,10 @@ class KraiMainWindow(QMainWindow):
                 )
             return
 
+        self._radio_reconnect_attempt = 0
+        self._radio_reconnect_enabled = True
+        if getattr(self, "radio_status_lbl", None):
+            self.radio_status_lbl.setText("В эфире: " + str(station.get("title") or "Radio Browser"))
         try:
             self.radio_library.record_playback(station)
             self._refresh_radio_library_lists()
@@ -5299,6 +5364,78 @@ class KraiMainWindow(QMainWindow):
             )
             self.radio_click_workers.add(worker)
             worker.start()
+
+    def _on_engine_error(self, message: str):
+        NeonToast(self, message, is_error=True)
+        if self._is_radio_playback():
+            self._schedule_radio_reconnect(message)
+
+    def _schedule_radio_reconnect(self, reason: str = ""):
+        if (
+            self._shutdown_requested
+            or not getattr(self, "_radio_reconnect_enabled", False)
+            or not self._is_radio_playback()
+        ):
+            return
+        station = dict(self.current_radio_station or self.engine.current_media_info or {})
+        stream_url = str(station.get("stream_url") or "")
+        if not stream_url.startswith(("http://", "https://")):
+            return
+        delays = tuple(getattr(self, "_radio_reconnect_delays", (2, 4, 8, 15, 30)))
+        attempt = int(getattr(self, "_radio_reconnect_attempt", 0))
+        if attempt >= len(delays):
+            if getattr(self, "radio_status_lbl", None):
+                self.radio_status_lbl.setText(
+                    "Не удалось восстановить поток. Нажмите «Воспроизвести», чтобы попробовать снова."
+                )
+            logger.warning("Radio reconnect limit reached: %s", reason)
+            return
+        attempt += 1
+        self._radio_reconnect_attempt = attempt
+        generation = int(getattr(self, "_radio_play_generation", 0))
+        delay_ms = max(1, int(float(delays[attempt - 1]) * 1000))
+        if getattr(self, "radio_status_lbl", None):
+            self.radio_status_lbl.setText(
+                f"Поток прерван; повторное подключение {attempt}/{len(delays)}…"
+            )
+        QTimer.singleShot(
+            delay_ms,
+            lambda current=station, token=generation, retry=attempt:
+                self._retry_radio_reconnect(current, token, retry),
+        )
+
+    def _retry_radio_reconnect(self, station: dict, generation: int, attempt: int):
+        if (
+            self._shutdown_requested
+            or not getattr(self, "_radio_reconnect_enabled", False)
+            or generation != self._radio_play_generation
+        ):
+            return
+        current_info = getattr(self.engine, "current_media_info", {}) or {}
+        station_uuid = str(station.get("station_uuid") or "")
+        if (
+            current_info.get("provider") != "Radio Browser"
+            or str(current_info.get("station_uuid") or current_info.get("track_id") or "")
+            != station_uuid
+        ):
+            return
+        try:
+            player = self.engine.player
+            vlc = self.engine.vlc
+            state = player.get_state() if player is not None else None
+            retryable_states = (
+                vlc.State.Error, vlc.State.Ended, vlc.State.Stopped
+            ) if vlc is not None else ()
+        except Exception:
+            logger.exception("Could not inspect LibVLC state before radio reconnect")
+            return
+        if state not in retryable_states:
+            return
+        stream_url = str(station.get("stream_url") or current_info.get("stream_url") or "")
+        if not stream_url.startswith(("http://", "https://")):
+            return
+        logger.info("Reconnecting Radio Browser station %s (attempt %s)", station_uuid, attempt)
+        self.engine.load_and_play(stream_url, dict(current_info), resume_ms=0)
 
     def _on_radio_click_completed(self, station_uuid: str, success: bool, error: str):
         if not success:
@@ -6473,7 +6610,13 @@ class KraiMainWindow(QMainWindow):
         track = self._selected_online_track()
         if not track:
             return
-        self.play_online_track(track, queue=self.online_tracks)
+        # Metadata-only catalogue hits remain visible, but never enter the
+        # transport queue where Next/Previous could get stuck on an empty URL.
+        playable_queue = [
+            entry for entry in self.online_tracks
+            if str(entry.get("stream_url") or "").startswith("https://")
+        ]
+        self.play_online_track(track, queue=playable_queue)
 
     def queue_selected_online_track(self):
         track = self._selected_online_track()
@@ -6482,8 +6625,8 @@ class KraiMainWindow(QMainWindow):
 
     def add_online_track_to_queue(self, track: dict):
         item = self._online_queue_item(track)
-        if not item["file_path"]:
-            NeonToast(self, "У источника отсутствует stream URL", is_error=True)
+        if not KraiMainWindow._is_playable_queue_item(item):
+            NeonToast(self, "У источника отсутствует разрешённый HTTPS stream URL", is_error=True)
             return
         duplicate = any(
             queued.get("is_online")
@@ -6506,7 +6649,15 @@ class KraiMainWindow(QMainWindow):
             NeonToast(self, "У источника отсутствует stream URL", is_error=True)
             return
         if queue is not None:
-            self.play_queue = [self._online_queue_item(entry) for entry in queue]
+            normalized_queue = []
+            for entry in queue:
+                if entry.get("is_online"):
+                    queued_online = self._online_queue_item(entry)
+                    if KraiMainWindow._is_playable_queue_item(queued_online):
+                        normalized_queue.append(queued_online)
+                else:
+                    normalized_queue.append(dict(entry))
+            self.play_queue = normalized_queue
         elif not self.play_queue:
             self.play_queue = [item]
         self.queue_index = next(

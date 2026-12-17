@@ -40,7 +40,7 @@ def main() -> int:
     try:
         from krai_player.core.radio_browser import RadioBrowserProvider
         provider = RadioBrowserProvider(timeout=12)
-        stations = provider.search_stations(limit=30)
+        stations = provider.search_stations(limit=10)
         record.update({
             "api_status": "ok",
             "stations_returned": len(stations),
