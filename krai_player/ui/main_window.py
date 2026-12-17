@@ -5360,7 +5360,12 @@ class KraiMainWindow(QMainWindow):
         layout.addLayout(header)
 
         seek_row = QHBoxLayout()
-        self.fullscreen_cur_time_lbl = QLabel("00:00")
+        self.fullscreen_cur_time_lbl = ClickableLabel("00:00")
+        self.fullscreen_cur_time_lbl.setCursor(Qt.PointingHandCursor)
+        self.fullscreen_cur_time_lbl.setToolTip(
+            "Нажмите, чтобы переключить прошедшее/оставшееся время"
+        )
+        self.fullscreen_cur_time_lbl.clicked.connect(self.toggle_time_display_mode)
         self.fullscreen_seek_slider = QSlider(Qt.Horizontal)
         self.fullscreen_seek_slider.setRange(0, 1000)
         self.fullscreen_seek_slider.setMinimumWidth(240)
@@ -5368,7 +5373,7 @@ class KraiMainWindow(QMainWindow):
             lambda: setattr(self, "_is_seeking", True)
         )
         self.fullscreen_seek_slider.sliderReleased.connect(self.on_fullscreen_seek_released)
-        self.fullscreen_tot_time_lbl = QLabel("−00:00")
+        self.fullscreen_tot_time_lbl = QLabel("—:—")
         seek_row.addWidget(self.fullscreen_cur_time_lbl)
         seek_row.addWidget(self.fullscreen_seek_slider, 1)
         seek_row.addWidget(self.fullscreen_tot_time_lbl)
@@ -5436,9 +5441,12 @@ class KraiMainWindow(QMainWindow):
         # Build the fullscreen overlay from the current playback state, including paused playback.
         current_ms = self.engine.get_position_ms()
         duration_ms = self.engine.get_duration_ms()
-        self.fullscreen_cur_time_lbl.setText(format_ms(current_ms))
-        remaining_ms = max(0, duration_ms - current_ms)
-        self.fullscreen_tot_time_lbl.setText(f"−{format_ms(remaining_ms)}" if duration_ms > 0 else "−00:00")
+        self.fullscreen_cur_time_lbl.setText(
+            format_track_position(current_ms, duration_ms, self._show_remaining_time)
+        )
+        self.fullscreen_tot_time_lbl.setText(
+            format_ms(duration_ms) if duration_ms > 0 else "—:—"
+        )
         if duration_ms > 0:
             self.fullscreen_seek_slider.setValue(int((current_ms / duration_ms) * 1000))
         return panel
@@ -6893,35 +6901,52 @@ class KraiMainWindow(QMainWindow):
         self._show_remaining_time = not self._show_remaining_time
         mode = "remaining" if self._show_remaining_time else "elapsed"
         self.db.set_setting("time_display_mode", mode)
-        self.cur_time_lbl.setText(
-            format_track_position(
-                self.engine.get_position_ms(),
-                self.engine.get_duration_ms(),
-                self._show_remaining_time,
-            )
+        current_ms = self.engine.get_position_ms()
+        duration_ms = self.engine.get_duration_ms()
+        time_text = format_track_position(
+            current_ms, duration_ms, self._show_remaining_time
         )
-        self.cur_time_lbl.setToolTip(
+        tooltip = (
             "Длительность неизвестна — показывается прошедшее время"
-            if self.engine.get_duration_ms() <= 0
+            if duration_ms <= 0
             else (
                 "Нажмите, чтобы показать прошедшее время"
                 if self._show_remaining_time
                 else "Нажмите, чтобы показать оставшееся время"
             )
         )
+        self.cur_time_lbl.setText(time_text)
+        self.cur_time_lbl.setToolTip(tooltip)
+        fullscreen_time = getattr(self, "fullscreen_cur_time_lbl", None)
+        if fullscreen_time is not None:
+            fullscreen_time.setText(time_text)
+            fullscreen_time.setToolTip(tooltip)
 
     def on_engine_position_changed(self, cur_ms: int, dur_ms: int):
+        cur_ms = max(0, int(cur_ms))
+        dur_ms = max(0, int(dur_ms))
+        if dur_ms > 0:
+            cur_ms = min(cur_ms, dur_ms)
+
+        media_info = getattr(self.engine, "current_media_info", {}) or {}
+        is_video = media_info.get("media_type") == "video"
         if not self._is_seeking and dur_ms > 0:
-            value = int((cur_ms / dur_ms) * 1000)
+            value = max(0, min(1000, int((cur_ms / dur_ms) * 1000)))
             self.seek_slider.setValue(value)
-            if getattr(self, "fullscreen_seek_slider", None):
-                self.fullscreen_seek_slider.setValue(value)
-            if getattr(self, "video_seek_slider", None):
-                is_video = (self.engine.current_media_info or {}).get("media_type") == "video"
-                self.video_seek_slider.setEnabled(is_video)
+            fullscreen_seek = getattr(self, "fullscreen_seek_slider", None)
+            if fullscreen_seek is not None:
+                fullscreen_seek.setValue(value)
+            video_seek = getattr(self, "video_seek_slider", None)
+            if video_seek is not None:
+                video_seek.setEnabled(is_video)
                 if is_video:
-                    self.video_seek_slider.setValue(value)
-                    self._update_video_seek_labels(cur_ms, dur_ms)
+                    video_seek.setValue(value)
+        video_seek = getattr(self, "video_seek_slider", None)
+        if video_seek is not None:
+            video_seek.setEnabled(is_video and dur_ms > 0)
+        if is_video:
+            self._update_video_seek_labels(cur_ms, dur_ms)
+
         remaining_text = (
             f"−{format_ms(max(0, dur_ms - cur_ms))}"
             if dur_ms > 0 else "—:—"
@@ -6945,8 +6970,12 @@ class KraiMainWindow(QMainWindow):
         ):
             self._ab_repeat_seek_in_progress = False
         if getattr(self, "fullscreen_cur_time_lbl", None):
-            self.fullscreen_cur_time_lbl.setText(format_ms(cur_ms))
-            self.fullscreen_tot_time_lbl.setText(remaining_text)
+            self.fullscreen_cur_time_lbl.setText(
+                format_track_position(cur_ms, dur_ms, self._show_remaining_time)
+            )
+            self.fullscreen_tot_time_lbl.setText(
+                format_ms(dur_ms) if dur_ms > 0 else "—:—"
+            )
         if (
             dur_ms > 0
             and 0 < dur_ms - cur_ms
@@ -7011,8 +7040,12 @@ class KraiMainWindow(QMainWindow):
             self._update_video_seek_labels(0, initial_duration)
         self.tot_time_lbl.setText(format_ms(initial_duration) if initial_duration > 0 else "00:00")
         if getattr(self, "fullscreen_cur_time_lbl", None):
-            self.fullscreen_cur_time_lbl.setText("00:00")
-            self.fullscreen_tot_time_lbl.setText(f"−{format_ms(initial_duration)}" if initial_duration > 0 else "−00:00")
+            self.fullscreen_cur_time_lbl.setText(
+                format_track_position(0, initial_duration, self._show_remaining_time)
+            )
+            self.fullscreen_tot_time_lbl.setText(
+                format_ms(initial_duration) if initial_duration > 0 else "—:—"
+            )
         self.music_title_lbl.setText(info.get("title", ""))
         self.music_title_lbl.setToolTip(info.get("title", ""))
         self.music_artist_lbl.setText(audio_details)
@@ -7250,10 +7283,12 @@ class KraiMainWindow(QMainWindow):
     def _update_video_seek_labels(self, position_ms: int, duration_ms: int):
         position_ms = max(0, int(position_ms))
         duration_ms = max(0, int(duration_ms))
+        if duration_ms > 0:
+            position_ms = min(position_ms, duration_ms)
         self.video_cur_time_lbl.setText(format_ms(position_ms))
         remaining_ms = max(0, duration_ms - position_ms)
         self.video_remaining_time_lbl.setText(
-            f"−{format_ms(remaining_ms)}" if duration_ms > 0 else "−00:00"
+            f"−{format_ms(remaining_ms)}" if duration_ms > 0 else "—:—"
         )
 
     def on_video_seek_moved(self, value: int):
