@@ -5916,9 +5916,6 @@ class KraiMainWindow(QMainWindow):
         """Keep KRAI gain local to LibVLC; never add a second Windows gain stage."""
         self._windows_volume = None
         self._last_windows_volume = None
-        # Retain this attribute for teardown compatibility; no endpoint polling
-        # or writes are performed because the app owns its own master volume.
-        self._volume_sync_timer = QTimer(self)
 
     def _set_volume_widgets(self, value):
         value = _normalize_volume_percent(value)
@@ -5958,9 +5955,6 @@ class KraiMainWindow(QMainWindow):
     def _fallback_to_software_volume(self):
         """Restore the saved LibVLC gain without involving Windows endpoint volume."""
         self._windows_volume = None
-        timer = getattr(self, "_volume_sync_timer", None)
-        if timer is not None:
-            timer.stop()
         try:
             value = self.db.get_setting("volume", str(DEFAULT_VOLUME))
         except Exception:
