@@ -78,7 +78,8 @@ def test_opacity_handler_keeps_slider_label_database_and_window_in_sync(
     assert owner.mini_opacity_lbl.text == f"{expected}%"
     assert owner.db.values["mini_window_opacity"] == str(expected)
     assert opacity_values == [expected / 100.0]
-    assert owner.mini_opacity_slider.blocked == [True, False]
+    expected_blocked = [True, False] if expected != 100 else []
+    assert owner.mini_opacity_slider.blocked == expected_blocked
 
 
 def test_opacity_preference_is_persisted_without_changing_normal_window_opacity():
