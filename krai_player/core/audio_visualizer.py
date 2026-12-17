@@ -86,6 +86,10 @@ class AudioSpectrumWorker(QThread):
                     normalized = np.clip((decibels + 78.0) / 60.0, 0.0, 1.0)
                     target = float(normalized ** 0.68)
                     smoothing = 0.66 if target > smooth[index] else 0.23
-                    smooth[index] += (target - smooth[index]) * smoothing
+                    smooth[index] = float(np.clip(
+                        smooth[index] + (target - smooth[index]) * smoothing,
+                        0.015,
+                        1.0,
+                    ))
 
                 self.spectrum_ready.emit([float(v) for v in smooth])
