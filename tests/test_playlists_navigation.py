@@ -40,15 +40,27 @@ def _playlist_window():
     return window
 
 
-def test_saved_playlists_are_registered_in_navigation_and_stack():
+def test_main_navigation_has_exactly_five_tabs_in_required_order():
     build_source = inspect.getsource(KraiMainWindow._build_ui)
     switch_source = inspect.getsource(KraiMainWindow.switch_page)
+    expected = [
+        '("video", "🎬   Видео")',
+        '("music", "🎵   Музыка")',
+        '("online", "🌐   Онлайн музыка")',
+        '("radio", "📻   Онлайн радио")',
+        '("settings", "⚙   Настройки")',
+    ]
+    positions = [build_source.index(item) for item in expected]
+    assert positions == sorted(positions)
+    assert '"video": 0, "music": 1, "online": 2, "radio": 3, "settings": 4' in switch_source
+    assert '"playlists":' not in switch_source
 
-    assert '("playlists", "📚   Плейлисты")' in build_source
-    assert "self.pages.addWidget(self._build_playlists_page())" in build_source
-    assert '"playlists": 4' in switch_source
-    assert '"playlists": "Плейлисты"' in switch_source
-    assert 'if key == "playlists":' in switch_source
+
+def test_saved_playlists_are_nested_inside_music_page_not_main_navigation():
+    music_source = inspect.getsource(KraiMainWindow._build_music_page)
+    build_source = inspect.getsource(KraiMainWindow._build_ui)
+    assert 'tabs.addTab(self._build_playlists_page(), "Плейлисты")' in music_source
+    assert "self.pages.addWidget(self._build_playlists_page())" not in build_source
 
 
 def test_playlist_refresh_preserves_selection_and_reloads_track_details():
