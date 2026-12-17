@@ -101,6 +101,16 @@ jobs:
           if ($auditExitCode -ne 0) { Write-Warning "Online music live audit exited with code $auditExitCode; preserving partial diagnostics." }
           # Diagnostics are best-effort; do not let their exit code fail installer validation.
           $global:LASTEXITCODE = 0
+          # IPTV live checks only use an operator-supplied playlist whose streams
+          # have been authorized. Public community catalog entries are discovery
+          # metadata, not retransmission rights. No login/DRM/geo bypass is used.
+          $env:KRAI_IPTV_AUTHORIZED_PLAYLIST_URL = "${{ secrets.KRAI_IPTV_AUTHORIZED_PLAYLIST_URL }}"
+          $env:KRAI_IPTV_EPG_URL = "${{ secrets.KRAI_IPTV_EPG_URL }}"
+          New-Item -ItemType File -Force -Path release/iptv-live-audit.jsonl | Out-Null
+          python tools/iptv_live_audit.py --output release/iptv-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
+          $iptvAuditExitCode = $LASTEXITCODE
+          if ($iptvAuditExitCode -ne 0) { Write-Warning "IPTV live audit exited with code $iptvAuditExitCode; preserving partial diagnostics." }
+          $global:LASTEXITCODE = 0
           $uninstaller = Join-Path $installDir "unins000.exe"
           if (!(Test-Path $uninstaller)) { throw "Inno Setup uninstaller is missing." }
           $remove = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
@@ -116,4 +126,5 @@ jobs:
             release/KRAI_Setup.exe
             release/online-music-live-audit.jsonl
             release/radio-browser-live-audit.jsonl
+            release/iptv-live-audit.jsonl
           if-no-files-found: error
