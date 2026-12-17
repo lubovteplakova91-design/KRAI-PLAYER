@@ -1,6 +1,6 @@
 """Background IPTV playlist and EPG loading."""
 from PySide6.QtCore import QThread, Signal
-from ..core.iptv import load_m3u_url, load_m3u_file, load_xmltv_url, load_russian_catalog
+from ..core.iptv import load_m3u_url, load_m3u_file, load_xmltv_url, load_xmltv_file, load_russian_catalog
 
 
 class IPTVImportWorker(QThread):
@@ -28,6 +28,8 @@ class IPTVImportWorker(QThread):
                 result = load_russian_catalog()
             elif self.kind == "epg":
                 result = load_xmltv_url(self.url)
+            elif self.kind == "epg_file":
+                result = load_xmltv_file(self.url)
             else:
                 raise ValueError("Неизвестный тип IPTV-источника.")
             if not self.isInterruptionRequested():
