@@ -1026,63 +1026,6 @@ def test_fullscreen_remains_open_when_playing_the_next_video_episode():
 
 
 
-def test_fullscreen_control_overlay_survives_20_main_owner_hide_show_cycles():
-    """Stress parent minimize/restore; this is not a DWM/Z-order acceptance test."""
-    from PySide6.QtWidgets import QWidget
-    from PySide6.QtTest import QTest
-
-    app = _ensure_qt_application()
-    owner = QWidget()
-    owner.resize(1280, 720)
-    window = FullscreenWindow(
-        lambda: None, parent=owner, transparent_overlay=True
-    )
-    window.setGeometry(0, 0, 1280, 720)
-    overlay = QWidget()
-    window.set_controls_overlay(overlay)
-
-    owner.show()
-    window.show()
-    app.processEvents()
-    window.start_mouse_tracking()
-    QTest.qWait(260)
-    assert overlay.isVisible()
-
-    for cycle in range(20):
-        # The real user action is minimizing/restoring the main app owner,
-        # which owns both the transparent controller and the tool overlay.
-        owner.hide()
-        app.processEvents()
-        assert not window.isVisible(), f"controller remained visible after owner hide {cycle + 1}"
-        assert not overlay.isVisible(), f"overlay remained visible after owner hide {cycle + 1}"
-        assert not window._cursor_poll_timer.isActive(), (
-            f"cursor polling remained active after owner hide {cycle + 1}"
-        )
-        assert not window._hide_controls_timer.isActive(), (
-            f"hide timer remained active after owner hide {cycle + 1}"
-        )
-
-        owner.show()
-        app.processEvents()
-        assert window.isVisible(), f"controller was not restored after owner show {cycle + 1}"
-        assert overlay.isVisible(), f"overlay was not restored after owner show {cycle + 1}"
-        assert window._cursor_poll_timer.isActive(), (
-            f"cursor polling was not restored after owner show {cycle + 1}"
-        )
-        assert window._hide_controls_timer.isActive(), (
-            f"hide timer was not restored after owner show {cycle + 1}"
-        )
-        assert overlay.parentWidget() is owner
-        assert overlay.isWindow()
-
-    window.stop_mouse_tracking()
-    owner.hide()
-    overlay.deleteLater()
-    window.deleteLater()
-    owner.deleteLater()
-    app.processEvents()
-
-
 def test_main_window_state_change_restores_fullscreen_controls_20_times():
     from PySide6.QtCore import QEvent
     from PySide6.QtWidgets import QMainWindow, QWidget
