@@ -492,6 +492,20 @@ class PlayingTrackIndicatorDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class IPTVVideoSurface(QWidget):
+    """Native LibVLC host for IPTV; double-click uses the shared fullscreen controller."""
+    double_clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_NativeWindow, True)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def mouseDoubleClickEvent(self, event):
+        self.double_clicked.emit()
+        super().mouseDoubleClickEvent(event)
+
+
 class VideoSurface(QWidget):
     """Native video widget that toggles fullscreen on a double-click."""
 
@@ -1380,6 +1394,7 @@ class KraiMainWindow(QMainWindow):
         self.repeat_mode = self.db.get_setting("repeat_mode", "off")
         self._is_seeking = False
         self._is_fullscreen = False
+        self._iptv_fullscreen = False
         self._video_output_rebind_generation = 0
         self._video_page_layout_sync_generation = 0
         self._video_geometry_sync_pending = False
@@ -2501,9 +2516,9 @@ class KraiMainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        self.iptv_video_surface = QWidget()
+        self.iptv_video_surface = IPTVVideoSurface()
         self.iptv_video_surface.setObjectName("IPTVVideoSurface")
-        self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
+        self.iptv_video_surface.double_clicked.connect(self.toggle_fullscreen)
         self.iptv_video_surface.setMinimumHeight(220)
         self.iptv_video_surface.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.iptv_video_surface.setStyleSheet("background:#000; border:1px solid rgba(210,223,234,.3); border-radius:12px;")
