@@ -500,7 +500,7 @@ def test_lastfm_genre_tag_recommendations_do_not_invent_streams(monkeypatch):
 
 
 
-def test_ccmixter_search_uses_public_api_and_only_https_cc_by_streams(monkeypatch):
+def test_ccmixter_search_is_metadata_only_when_direct_enclosure_is_blocked(monkeypatch):
     provider = online.CCMixterProvider()
     seen = []
 
@@ -549,7 +549,8 @@ def test_ccmixter_search_uses_public_api_and_only_https_cc_by_streams(monkeypatc
     assert tracks[0].track_id == "track-123"
     assert tracks[0].artist == "Test Artist"
     assert tracks[0].duration_ms == 125_000
-    assert tracks[0].stream_url.endswith("123.mp3")
+    assert tracks[0].stream_url == ""
+    assert tracks[0].as_dict()["playback_status"] == "metadata_only"
     assert tracks[0].license_url.endswith("/by/4.0/")
     assert "CC BY" in tracks[0].attribution
     from urllib.parse import parse_qs, urlparse
@@ -626,10 +627,10 @@ def test_internet_archive_limits_metadata_work_and_uses_bounded_parallel_request
     search_call = next(call for call in calls if "advancedsearch.php" in call[0])
     metadata_calls = [call for call in calls if "/metadata/" in call[0]]
     from urllib.parse import parse_qs, urlparse
-    assert parse_qs(urlparse(search_call[0]).query)["rows"] == ["8"]
+    assert parse_qs(urlparse(search_call[0]).query)["rows"] == ["24"]
     assert search_call[1] == 8
-    assert len(metadata_calls) == 8
-    assert {timeout for _, timeout in metadata_calls} == {6}
+    assert len(metadata_calls) == 12
+    assert {timeout for _, timeout in metadata_calls} == {5}
 
 
 

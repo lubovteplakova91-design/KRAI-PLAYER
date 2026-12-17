@@ -181,7 +181,7 @@ def _xml_request(url: str, timeout: int = 12) -> ET.Element:
 
 
 class CCMixterProvider:
-    """Public ccMixter Query API; only explicitly identified CC-BY uploads are playable."""
+    """Public ccMixter search metadata; direct enclosures are not assumed playable."""
 
     name = "ccMixter"
     API_BASE = "https://ccmixter.org/api/query"
@@ -233,9 +233,13 @@ class CCMixterProvider:
             guid = str(item.findtext("guid") or source_url).strip()
             creator = str(item.findtext(self.DC_NS + "creator") or "").strip()
             enclosure = item.find("enclosure")
-            stream_url = str(
+            enclosure_url = str(
                 enclosure.get("url") if enclosure is not None else ""
             ).strip()
+            # Live audit returned HTTP 403 for ccMixter enclosure URLs. Do not
+            # attempt to bypass hotlink restrictions; keep this provider
+            # metadata-only until ccMixter authorizes a supported stream path.
+            stream_url = ""
             license_node = item.find(self.CC_NS + "license")
             license_url = ""
             if license_node is not None:
@@ -247,7 +251,6 @@ class CCMixterProvider:
             if (
                 not title
                 or not source_url.startswith("https://")
-                or not stream_url.startswith("https://")
                 or not _allowed_cc_license(license_url)
             ):
                 continue
@@ -403,9 +406,10 @@ class InternetArchiveProvider:
         if not query:
             return []
         # IA requires one metadata request per item to verify the license and
-        # exact file. Keep this provider bounded and parallel so it cannot
-        # exceed OnlineSearchWorker's 25-second deadline.
+        # exact file. Search a bounded candidate window, then resolve metadata
+        # concurrently; this preserves recall without serially probing 50 files.
         limit = max(1, min(8, int(limit)))
+        candidate_limit = min(24, max(12, limit * 3))
         escaped = "".join(
             ("\\" + char) if char in '+-&|!(){}[]^"~*?:\\/' else char
             for char in query
@@ -427,7 +431,7 @@ class InternetArchiveProvider:
             ("fl[]", "creator"),
             ("fl[]", "album"),
             ("fl[]", "licenseurl"),
-            ("rows", str(limit)),
+            ("rows", str(candidate_limit)),
             ("page", "1"),
             ("output", "json"),
         ]
@@ -437,7 +441,7 @@ class InternetArchiveProvider:
         )
         docs = data.get("response", {}).get("docs", []) if isinstance(data, dict) else []
         candidates = [
-            doc for doc in docs[:limit]
+            doc for doc in docs[:candidate_limit]
             if isinstance(doc, dict) and str(doc.get("identifier") or "").strip()
         ]
         if not candidates:
@@ -448,15 +452,15 @@ class InternetArchiveProvider:
             try:
                 metadata = _json_request(
                     "https://archive.org/metadata/" + quote(identifier, safe=""),
-                    timeout=6,
+                    timeout=5,
                 )
                 return doc, metadata
             except OnlineProviderError:
                 return doc, None
 
-        # Four concurrent metadata calls preserve the provider's ranking while
-        # avoiding the 25-40 second serial lookup observed in the live audit.
-        with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as executor:
+        # Eight concurrent metadata calls keep the worst-case 24-item window
+        # within the online search deadline (8s search + 3x5s metadata waves).
+        with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as executor:
             metadata_pairs = list(executor.map(fetch_metadata, candidates))
 
         results = []
