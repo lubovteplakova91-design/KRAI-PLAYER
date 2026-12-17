@@ -2,8 +2,8 @@
 import inspect
 from types import SimpleNamespace
 
-from PySide6.QtCore import QSize
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QLineEdit, QListWidget
 
 from krai_player.ui.main_window import KraiMainWindow
@@ -48,3 +48,27 @@ def test_music_artwork_uses_62px_icon_and_84px_rows_with_krai_fallback(tmp_path)
     assert not row.icon().isNull()
     assert row.data(256)["title"] == "Track"
     playlist.deleteLater()
+
+
+def test_music_icon_rendering_preserves_wide_artwork_aspect_ratio(tmp_path):
+    _app()
+    source = tmp_path / "wide-cover.png"
+    pixmap = QPixmap(120, 60)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.fillRect(0, 0, 120, 60, QColor("#ff0000"))
+    painter.end()
+    assert pixmap.save(str(source), "PNG")
+
+    rendered = QIcon(str(source)).pixmap(QSize(62, 62))
+    image = rendered.toImage()
+    visible = [
+        (x, y)
+        for y in range(image.height())
+        for x in range(image.width())
+        if image.pixelColor(x, y).alpha() > 0
+    ]
+    assert visible
+    width = max(x for x, _ in visible) - min(x for x, _ in visible) + 1
+    height = max(y for _, y in visible) - min(y for _, y in visible) + 1
+    assert width / height == 2.0
