@@ -2688,12 +2688,14 @@ class KraiMainWindow(QMainWindow):
         priority_up_button.clicked.connect(lambda: self.move_selected_iptv_source(-1))
         priority_down_button = QPushButton("Приоритет ↓")
         priority_down_button.clicked.connect(lambda: self.move_selected_iptv_source(1))
+        confirm_rights_button = QPushButton("Подтвердить права")
+        confirm_rights_button.clicked.connect(self.confirm_iptv_source_rights)
         remove_source_button = QPushButton("Удалить")
         remove_source_button.clicked.connect(self.remove_iptv_source)
         export_playlist_button = QPushButton("Экспорт M3U")
         export_playlist_button.clicked.connect(self.export_iptv_playlist)
         for button in (add_source_button, rename_source_button, load_source_button, toggle_source_button,
-                       priority_up_button, priority_down_button, remove_source_button, export_playlist_button):
+                       priority_up_button, priority_down_button, confirm_rights_button, remove_source_button, export_playlist_button):
             source_actions.addWidget(button)
         settings_layout.addLayout(source_actions)
         settings_note = QLabel(
@@ -2876,7 +2878,8 @@ class KraiMainWindow(QMainWindow):
         self.iptv_sources_list.clear()
         for source in sorted(self.iptv_library.sources(), key=lambda item: int(item.get("priority", 0))):
             state = "включён" if source.get("enabled", True) else "отключён"
-            item = QListWidgetItem(f"{source.get('name') or 'Источник'} · {state}")
+            rights = "права подтверждены пользователем" if source.get("rights_confirmed_by_user") else "права не подтверждены"
+            item = QListWidgetItem(f"{source.get('name') or 'Источник'} · {state} · {rights}")
             item.setData(Qt.UserRole, source)
             item.setToolTip(str(source.get("url") or ""))
             self.iptv_sources_list.addItem(item)
@@ -2897,6 +2900,33 @@ class KraiMainWindow(QMainWindow):
             self._start_iptv_import("playlist", url.strip())
         except Exception as exc:
             self.iptv_status_lbl.setText("Источник не добавлен: " + str(exc))
+
+
+    def confirm_iptv_source_rights(self):
+        item = self.iptv_sources_list.currentItem()
+        source = item.data(Qt.UserRole) if item is not None else None
+        if not source:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Подтверждение прав на IPTV",
+            "Каталог IPTV-org — общественный список ссылок, а не лицензия на трансляцию. "
+            "Подтверждаете, что у вас есть право получать и воспроизводить потоки этого источника, "
+            "что он не требует обхода регистрации/подписки/DRM/геоблокировки и что его условия это разрешают?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self.iptv_library.update_source(str(source.get("id")), rights_confirmed_by_user=True)
+        for channel in self.iptv_channels:
+            if str(channel.get("source_id") or "") == str(source.get("id")):
+                channel["rights_confirmed_by_user"] = True
+                channel["rights_status"] = "Пользователь подтвердил права"
+        self.iptv_library.replace_channels(self.iptv_channels)
+        self._refresh_iptv_sources()
+        self._refresh_iptv_lists()
+        self.iptv_status_lbl.setText("Сохранено пользовательское подтверждение. Это не является юридической проверкой лицензии потока.")
 
     def rename_iptv_source(self):
         item = self.iptv_sources_list.currentItem()
@@ -3076,7 +3106,8 @@ class KraiMainWindow(QMainWindow):
         self.iptv_channel_list.clear()
         for channel in filtered:
             status = str(channel.get("availability_status") or "Не проверен")
-            item = QListWidgetItem(f"{channel.get('name') or 'Без названия'} · {channel.get('country') or '—'} · {channel.get('group') or 'Без категории'} · {status}")
+            rights = str(channel.get("rights_status") or "Права не подтверждены")
+            item = QListWidgetItem(f"{channel.get('name') or 'Без названия'} · {channel.get('country') or '—'} · {channel.get('group') or 'Без категории'} · {status} · {rights}")
             item.setData(Qt.UserRole, channel)
             if os.path.exists(self.logo_path):
                 item.setIcon(QIcon(self.logo_path))
@@ -3157,6 +3188,30 @@ class KraiMainWindow(QMainWindow):
         if not channel or not channel.get("url"):
             self.iptv_status_lbl.setText("Выберите канал с HTTP/HTTPS потоком.")
             return
+        if not channel.get("rights_confirmed_by_user", False):
+            answer = QMessageBox.question(
+                self,
+                "Источник IPTV не проверен",
+                "Для этого источника нет подтверждения прав на трансляцию. IPTV-org не предоставляет "
+                "права на каналы. Продолжайте только если вы проверили официальные условия вещателя и "
+                "имеете право на воспроизведение. Не используйте потоки, требующие обхода входа, подписки, "
+                "DRM или региональных ограничений. Подтвердить права для этого источника?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                self.iptv_status_lbl.setText("Запуск отменён: права на источник не подтверждены.")
+                return
+            source_id = str(channel.get("source_id") or "")
+            if source_id:
+                self.iptv_library.update_source(source_id, rights_confirmed_by_user=True)
+                for saved in self.iptv_channels:
+                    if str(saved.get("source_id") or "") == source_id:
+                        saved["rights_confirmed_by_user"] = True
+                        saved["rights_status"] = "Пользователь подтвердил права"
+                self.iptv_library.replace_channels(self.iptv_channels)
+            channel["rights_confirmed_by_user"] = True
+            channel["rights_status"] = "Пользователь подтвердил права"
         self.iptv_current_channel = dict(channel)
         if self.pages.currentIndex() == 4:
             try:
