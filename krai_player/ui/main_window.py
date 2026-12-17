@@ -3798,8 +3798,14 @@ class KraiMainWindow(QMainWindow):
         ):
             return
         worker = AudioSpectrumWorker(self)
-        worker.spectrum_ready.connect(self._on_iptv_audio_spectrum)
-        worker.capture_error.connect(self._on_iptv_audio_probe_error)
+        worker.spectrum_ready.connect(
+            lambda values, current=worker:
+                self._on_iptv_audio_spectrum_from_worker(current, values)
+        )
+        worker.capture_error.connect(
+            lambda message, current=worker:
+                self._on_iptv_audio_probe_error_from_worker(current, message)
+        )
         worker.finished.connect(self._on_iptv_audio_probe_worker_finished)
         self.iptv_audio_monitor = worker
         self._iptv_audio_probe_restart = False
@@ -3828,6 +3834,26 @@ class KraiMainWindow(QMainWindow):
             and not getattr(self, "_shutdown_requested", False)
         ):
             self._launch_iptv_audio_probe_worker(self.iptv_audio_probe_generation)
+
+    def _on_iptv_audio_spectrum_from_worker(self, worker, values):
+        if worker is not self.iptv_audio_monitor:
+            return
+        try:
+            if worker.isInterruptionRequested():
+                return
+        except RuntimeError:
+            return
+        self._on_iptv_audio_spectrum(values)
+
+    def _on_iptv_audio_probe_error_from_worker(self, worker, message):
+        if worker is not self.iptv_audio_monitor:
+            return
+        try:
+            if worker.isInterruptionRequested():
+                return
+        except RuntimeError:
+            return
+        self._on_iptv_audio_probe_error(message)
 
     def _on_iptv_audio_spectrum(self, values):
         try:
