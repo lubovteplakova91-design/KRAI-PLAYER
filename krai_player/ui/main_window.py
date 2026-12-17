@@ -2491,6 +2491,289 @@ class KraiMainWindow(QMainWindow):
         self._refresh_radio_library_lists()
         return page
 
+
+    def _build_iptv_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("IPTVPage")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        self.iptv_video_surface = QWidget()
+        self.iptv_video_surface.setObjectName("IPTVVideoSurface")
+        self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
+        self.iptv_video_surface.setMinimumHeight(220)
+        self.iptv_video_surface.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.iptv_video_surface.setStyleSheet("background:#000; border:1px solid rgba(210,223,234,.3); border-radius:12px;")
+        layout.addWidget(self.iptv_video_surface, 3)
+
+        source = QHBoxLayout()
+        self.iptv_playlist_url = QLineEdit()
+        self.iptv_playlist_url.setPlaceholderText("URL M3U/M3U8")
+        source.addWidget(self.iptv_playlist_url, 1)
+        self.iptv_load_url_button = QPushButton("Загрузить плейлист")
+        self.iptv_load_url_button.clicked.connect(self.load_iptv_playlist_url)
+        source.addWidget(self.iptv_load_url_button)
+        self.iptv_load_file_button = QPushButton("Открыть M3U")
+        self.iptv_load_file_button.clicked.connect(self.load_iptv_playlist_file)
+        source.addWidget(self.iptv_load_file_button)
+        layout.addLayout(source)
+
+        epg = QHBoxLayout()
+        self.iptv_epg_url = QLineEdit()
+        self.iptv_epg_url.setPlaceholderText("URL XMLTV EPG")
+        epg.addWidget(self.iptv_epg_url, 1)
+        self.iptv_load_epg_url_button = QPushButton("Загрузить EPG")
+        self.iptv_load_epg_url_button.clicked.connect(self.load_iptv_epg_url)
+        epg.addWidget(self.iptv_load_epg_url_button)
+        self.iptv_load_epg_file_button = QPushButton("Открыть XMLTV")
+        self.iptv_load_epg_file_button.clicked.connect(self.load_iptv_epg_file)
+        epg.addWidget(self.iptv_load_epg_file_button)
+        layout.addLayout(epg)
+
+        filters = QHBoxLayout()
+        self.iptv_search_input = QLineEdit()
+        self.iptv_search_input.setPlaceholderText("Поиск канала, страны, языка, категории…")
+        self.iptv_search_input.textChanged.connect(self._refresh_iptv_lists)
+        filters.addWidget(self.iptv_search_input, 1)
+        self.iptv_group_combo = QComboBox()
+        self.iptv_group_combo.addItem("Все категории", "")
+        self.iptv_group_combo.currentIndexChanged.connect(self._refresh_iptv_lists)
+        filters.addWidget(self.iptv_group_combo)
+        layout.addLayout(filters)
+
+        self.iptv_tabs = QTabWidget()
+        self.iptv_channel_list = QListWidget()
+        self.iptv_channel_list.setObjectName("IPTVChannelList")
+        self.iptv_channel_list.itemDoubleClicked.connect(lambda _item: self.play_selected_iptv_channel())
+        self.iptv_channel_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        self.iptv_tabs.addTab(self.iptv_channel_list, "Каналы")
+        self.iptv_favorites_list = QListWidget()
+        self.iptv_favorites_list.setObjectName("IPTVFavoritesList")
+        self.iptv_favorites_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_favorites_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        self.iptv_tabs.addTab(self.iptv_favorites_list, "Избранное")
+        self.iptv_history_list = QListWidget()
+        self.iptv_history_list.setObjectName("IPTVHistoryList")
+        self.iptv_history_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_history_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        self.iptv_tabs.addTab(self.iptv_history_list, "История")
+        layout.addWidget(self.iptv_tabs, 2)
+
+        self.iptv_programme_lbl = QLabel("EPG: программа передач не загружена")
+        self.iptv_programme_lbl.setWordWrap(True)
+        layout.addWidget(self.iptv_programme_lbl)
+        actions = QHBoxLayout()
+        self.iptv_play_button = QPushButton("▶ Смотреть канал")
+        self.iptv_play_button.clicked.connect(self.play_selected_iptv_channel)
+        self.iptv_favorite_button = QPushButton("☆ В избранное")
+        self.iptv_favorite_button.clicked.connect(self.toggle_iptv_favorite)
+        actions.addWidget(self.iptv_play_button)
+        actions.addWidget(self.iptv_favorite_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        self.iptv_status_lbl = QLabel("Добавьте M3U/M3U8. Наличие канала в каталоге не гарантирует воспроизведение.")
+        self.iptv_status_lbl.setWordWrap(True)
+        self.iptv_status_lbl.setStyleSheet("color:#AEBBC6; font-size:10px;")
+        layout.addWidget(self.iptv_status_lbl)
+        self._refresh_iptv_lists()
+        return page
+
+    def _iptv_current_list(self):
+        index = self.iptv_tabs.currentIndex()
+        return self.iptv_favorites_list if index == 1 else self.iptv_history_list if index == 2 else self.iptv_channel_list
+
+    def _refresh_iptv_lists(self, *_args):
+        if not hasattr(self, "iptv_channel_list"):
+            return
+        selected = self._selected_iptv_channel()
+        selected_url = str(selected.get("url") or "") if selected else ""
+        query = self.iptv_search_input.text().strip().casefold()
+        old_group = self.iptv_group_combo.currentData()
+        channels = list(self.iptv_channels)
+        channels.sort(key=lambda c: (
+            0 if str(c.get("country", "")).casefold() in ("ru", "russia", "россия")
+                 or str(c.get("language", "")).casefold() in ("ru", "rus", "russian", "русский") else 1,
+            str(c.get("name", "")).casefold(),
+        ))
+        groups = sorted({str(c.get("group") or "Без категории") for c in channels}, key=str.casefold)
+        self.iptv_group_combo.blockSignals(True)
+        self.iptv_group_combo.clear()
+        self.iptv_group_combo.addItem("Все категории", "")
+        for group_name in groups:
+            self.iptv_group_combo.addItem(group_name, group_name)
+        group_index = self.iptv_group_combo.findData(old_group)
+        self.iptv_group_combo.setCurrentIndex(group_index if group_index >= 0 else 0)
+        self.iptv_group_combo.blockSignals(False)
+        group = str(self.iptv_group_combo.currentData() or "")
+        filtered = []
+        for channel in channels:
+            haystack = " ".join(str(channel.get(k) or "") for k in ("name", "country", "language", "group", "tvg_id")).casefold()
+            if query and query not in haystack:
+                continue
+            if group and str(channel.get("group") or "Без категории") != group:
+                continue
+            filtered.append(channel)
+        self.iptv_channel_list.clear()
+        for channel in filtered:
+            item = QListWidgetItem(f"{channel.get('name') or 'Без названия'} · {channel.get('group') or 'Без категории'}")
+            item.setData(Qt.UserRole, channel)
+            self.iptv_channel_list.addItem(item)
+            if channel.get("url") == selected_url:
+                self.iptv_channel_list.setCurrentItem(item)
+        favorite_urls = set(self.iptv_library.favorites())
+        self.iptv_favorites_list.clear()
+        for channel in channels:
+            if channel.get("url") in favorite_urls:
+                item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
+                item.setData(Qt.UserRole, channel)
+                self.iptv_favorites_list.addItem(item)
+        self.iptv_history_list.clear()
+        known = {str(c.get("url")): c for c in channels}
+        for entry in self.iptv_library.history():
+            channel = dict(known.get(str(entry.get("url")), entry))
+            item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
+            item.setData(Qt.UserRole, channel)
+            self.iptv_history_list.addItem(item)
+        self.iptv_status_lbl.setText(f"Каналов: {len(channels)} · по фильтру: {len(filtered)}. Поток ещё не проверен.")
+        self._on_iptv_selection_changed()
+
+    def _selected_iptv_channel(self):
+        item = self._iptv_current_list().currentItem()
+        data = item.data(Qt.UserRole) if item is not None else None
+        return data if isinstance(data, dict) else None
+
+    def _on_iptv_selection_changed(self):
+        channel = self._selected_iptv_channel()
+        self.iptv_play_button.setEnabled(bool(channel and channel.get("url")))
+        self.iptv_favorite_button.setEnabled(bool(channel))
+        if not channel:
+            self.iptv_programme_lbl.setText("EPG: выберите канал")
+            return
+        favorite = channel.get("url") in self.iptv_library.favorites()
+        self.iptv_favorite_button.setText("★ В избранном" if favorite else "☆ В избранное")
+        programme = current_programme(self.iptv_programmes, str(channel.get("tvg_id") or ""))
+        if programme:
+            self.iptv_programme_lbl.setText("Сейчас: " + programme.title + (("\n" + programme.description) if programme.description else ""))
+        else:
+            self.iptv_programme_lbl.setText("EPG: передача не найдена; проверьте соответствие tvg-id и XMLTV channel id.")
+
+    def _play_iptv_library_item(self, item):
+        data = item.data(Qt.UserRole) if item is not None else None
+        if isinstance(data, dict):
+            self._play_iptv_channel(data)
+
+    def play_selected_iptv_channel(self):
+        self._play_iptv_channel(self._selected_iptv_channel())
+
+    def _play_iptv_channel(self, channel):
+        if not channel or not channel.get("url"):
+            self.iptv_status_lbl.setText("Выберите канал с HTTP/HTTPS потоком.")
+            return
+        self.iptv_current_channel = dict(channel)
+        if self.pages.currentIndex() == 4:
+            try:
+                self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
+                self.engine.set_video_output(int(self.iptv_video_surface.winId()), force=True)
+            except Exception:
+                logger.exception("Could not bind LibVLC to IPTV video surface")
+        info = {
+            "file_path": str(channel["url"]),
+            "title": str(channel.get("name") or "IPTV"),
+            "artist": str(channel.get("group") or "Телевидение"),
+            "media_type": "video",
+            "provider": "IPTV",
+            "is_online": True,
+            "tvg_id": str(channel.get("tvg_id") or ""),
+            "source_url": str(channel.get("source") or ""),
+        }
+        self.engine.load_and_play(str(channel["url"]), media_info=info)
+        self.iptv_status_lbl.setText("LibVLC открывает канал. Ожидается подтверждение Playing.")
+
+    def toggle_iptv_favorite(self):
+        channel = self._selected_iptv_channel()
+        if not channel:
+            return
+        self.iptv_library.toggle_favorite(str(channel.get("url") or ""))
+        self._refresh_iptv_lists()
+
+    def load_iptv_playlist_url(self):
+        url = self.iptv_playlist_url.text().strip()
+        if url:
+            self._start_iptv_import("playlist", url)
+        else:
+            self.iptv_status_lbl.setText("Укажите URL M3U/M3U8.")
+
+    def load_iptv_epg_url(self):
+        url = self.iptv_epg_url.text().strip()
+        if url:
+            self._start_iptv_import("epg", url)
+        else:
+            self.iptv_status_lbl.setText("Укажите URL XMLTV.")
+
+    def _start_iptv_import(self, kind, url):
+        if self.iptv_import_worker is not None and self.iptv_import_worker.isRunning():
+            self.iptv_status_lbl.setText("Предыдущая загрузка IPTV/EPG ещё выполняется.")
+            return
+        self.iptv_status_lbl.setText("Загружаем источник в фоновом потоке…")
+        worker = IPTVImportWorker(kind, url, self)
+        worker.completed.connect(self._on_iptv_import_completed)
+        worker.finished.connect(lambda: setattr(self, "iptv_import_worker", None))
+        self.iptv_import_worker = worker
+        worker.start()
+
+    def _on_iptv_import_completed(self, kind, result, error):
+        if error:
+            self.iptv_status_lbl.setText("Ошибка источника: " + error)
+            return
+        if kind == "playlist":
+            self.iptv_channels = [item.as_dict() for item in result]
+            self.iptv_library.replace_channels(self.iptv_channels)
+            self._refresh_iptv_lists()
+            self.iptv_status_lbl.setText(f"Плейлист загружен: {len(self.iptv_channels)} каналов.")
+        elif kind == "epg":
+            self.iptv_epg_channels, self.iptv_programmes = result
+            self.iptv_status_lbl.setText(f"EPG: {len(self.iptv_epg_channels)} каналов, {len(self.iptv_programmes)} передач.")
+            self._on_iptv_selection_changed()
+
+    def load_iptv_playlist_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Открыть IPTV-плейлист", "", "M3U (*.m3u *.m3u8);;Все файлы (*.*)")
+        if not path:
+            return
+        try:
+            from ..core.iptv import load_m3u_file
+            self.iptv_channels = [item.as_dict() for item in load_m3u_file(path)]
+            self.iptv_library.replace_channels(self.iptv_channels)
+            self._refresh_iptv_lists()
+            self.iptv_status_lbl.setText(f"Плейлист загружен: {len(self.iptv_channels)} каналов.")
+        except Exception as exc:
+            self.iptv_status_lbl.setText("Ошибка плейлиста: " + str(exc))
+
+    def load_iptv_epg_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Открыть XMLTV EPG", "", "XMLTV (*.xml *.xmltv);;Все файлы (*.*)")
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8-sig") as handle:
+                content = handle.read(15 * 1024 * 1024 + 1)
+            self.iptv_epg_channels, self.iptv_programmes = parse_xmltv(content)
+            self.iptv_status_lbl.setText(f"EPG: {len(self.iptv_epg_channels)} каналов, {len(self.iptv_programmes)} передач.")
+            self._on_iptv_selection_changed()
+        except Exception as exc:
+            self.iptv_status_lbl.setText("Ошибка EPG: " + str(exc))
+
+    def _on_iptv_engine_state_changed(self, state):
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        if info.get("provider") != "IPTV":
+            return
+        if state == "playing":
+            channel = self.iptv_current_channel or {"name": info.get("title", "IPTV"), "url": self.engine.current_path, "tvg_id": info.get("tvg_id", "")}
+            self.iptv_library.record_play(channel)
+            self._refresh_iptv_lists()
+            self.iptv_status_lbl.setText("LibVLC подтвердил Playing для канала: " + str(channel.get("name") or "IPTV") + ". Проверка физического экрана и звука выполняется отдельно.")
+        elif state in ("error", "stopped"):
+            self.iptv_status_lbl.setText("IPTV: состояние движка — " + str(state) + ".")
+
     def _radio_current_list(self):
         index = self.radio_tabs.currentIndex()
         if index == 1:
@@ -3805,6 +4088,7 @@ class KraiMainWindow(QMainWindow):
 
     def _connect_signals(self):
         self.engine.state_changed.connect(self.on_engine_state_changed)
+        self.engine.state_changed.connect(self._on_iptv_engine_state_changed)
         self.engine.position_changed.connect(self.on_engine_position_changed)
         self.engine.media_loaded.connect(self.on_engine_media_loaded)
         self.engine.metadata_changed.connect(self._on_engine_metadata_changed)
