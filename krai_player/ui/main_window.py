@@ -2375,11 +2375,8 @@ class KraiMainWindow(QMainWindow):
         if self._shutdown_requested:
             return
         if self.radio_worker is not None and self.radio_worker.isRunning():
-            self.radio_worker.requestInterruption()
-            self.radio_worker.wait(1500)
-            if self.radio_worker.isRunning():
-                self.radio_status_lbl.setText("Предыдущий поиск ещё завершается.")
-                return
+            self.radio_status_lbl.setText("Предыдущий поиск ещё выполняется.")
+            return
         self.radio_search_button.setEnabled(False)
         self.radio_status_lbl.setText("Ищем станции в Radio Browser…")
         worker = RadioSearchWorker(
@@ -2614,6 +2611,15 @@ class KraiMainWindow(QMainWindow):
             self.online_provider_checkboxes[provider_name] = checkbox
             provider_toggle_grid.addWidget(checkbox, provider_index // 3, provider_index % 3)
         pl.addLayout(provider_toggle_grid)
+        radio_source_row = QHBoxLayout()
+        radio_source_label = QLabel("Radio Browser · публичный каталог, без API-ключа")
+        radio_source_label.setStyleSheet("color: #AEBBC6; font-size: 10px;")
+        radio_test_btn = QPushButton("Проверить Radio Browser")
+        radio_test_btn.setProperty("class", "GlassButton")
+        radio_test_btn.clicked.connect(self.check_radio_connection)
+        radio_source_row.addWidget(radio_source_label, 1)
+        radio_source_row.addWidget(radio_test_btn)
+        pl.addLayout(radio_source_row)
         test_online_btn = QPushButton("Проверить включённые источники")
         test_online_btn.setProperty("class", "GlassButton")
         test_online_btn.clicked.connect(self.test_online_connections)
@@ -6389,6 +6395,8 @@ class KraiMainWindow(QMainWindow):
             for worker in (
                 getattr(self, "online_worker", None),
                 getattr(self, "online_test_worker", None),
+                getattr(self, "radio_worker", None),
+                getattr(self, "_radio_check_worker", None),
                 getattr(self, "scanner", None),
             )
             if worker is not None and worker.isRunning()
