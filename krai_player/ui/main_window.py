@@ -1317,6 +1317,21 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
         # Track the physical Space press until WM_KEYUP. This is more reliable
         # than relying only on the Windows auto-repeat bit in lParam.
         self._space_key_down = False
+        self._last_volume_dispatch = None
+
+    def _consume_volume_command(self, command, message):
+        """Apply one physical volume press even if Windows reports both message forms."""
+        timestamp = getattr(message, "time", None)
+        if timestamp is not None:
+            current_time = int(timestamp) & 0xFFFFFFFF
+            previous = self._last_volume_dispatch
+            if previous is not None:
+                previous_time, previous_command = previous
+                elapsed = (current_time - previous_time) & 0xFFFFFFFF
+                if previous_command == command and elapsed <= 40:
+                    return
+            self._last_volume_dispatch = (current_time, command)
+        self._owner.handle_media_key(command)
 
     def nativeEventFilter(self, eventType, message):
         if sys.platform != "win32":
@@ -1338,7 +1353,7 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
                 message_id, msg.wParam, msg.lParam
             )
             if volume_command in ("mute", KEYBOARD_VOLUME_STEP, -KEYBOARD_VOLUME_STEP):
-                self._owner.handle_media_key(volume_command)
+                self._consume_volume_command(volume_command, msg)
                 return True, 0
         elif message_id in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
             # Consume both first presses and key-repeat messages for the three
@@ -1348,7 +1363,7 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
                     message_id, msg.wParam, msg.lParam
                 )
                 if volume_command is not None and not (int(msg.lParam) & (1 << 30)):
-                    self._owner.handle_media_key(volume_command)
+                    self._consume_volume_command(volume_command, msg)
                 return True, 0
 
         # VLC can own the native HWND and consume mouse messages before the
