@@ -586,6 +586,7 @@ class InternetArchiveProvider:
 class JamendoProvider:
     name = "Jamendo"
     search_filter_keys = frozenset({"genre", "mood"})
+    supports_pagination = True
 
     def __init__(self, client_id: str | None = None):
         self.client_id = client_id or os.environ.get("KRAI_JAMENDO_CLIENT_ID", "")
@@ -666,6 +667,7 @@ class AudiusProvider:
     name = "Audius"
     API_BASE = "https://api.audius.co/v1"
     search_filter_keys = frozenset({"genre", "mood"})
+    supports_pagination = True
 
     def __init__(self, api_key: str | None = None):
         self.api_key = api_key or os.environ.get("KRAI_AUDIUS_API_KEY", "")
