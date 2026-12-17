@@ -1,5 +1,6 @@
 """Local music import, Explorer drop and non-destructive playlist tests."""
 from types import SimpleNamespace
+import os
 
 from PySide6.QtWidgets import QApplication, QLabel, QListWidget
 
@@ -33,7 +34,7 @@ def test_music_playlist_drop_event_emits_only_local_file_and_folder_paths():
             return True
 
         def urls(self):
-            return [Url(r"C:\\Music\\track.mp3"), Url("https://example.test/track"), Url(r"C:\\Music\\Album")]
+            return [Url(r"C:\\Music\\track.mp3"), Url("https://example.test/track", local=False), Url(r"C:\\Music\\Album")]
 
     class Drop:
         def __init__(self):
@@ -87,7 +88,7 @@ def test_adding_files_and_recursive_folder_deduplicates_playlist_entries(
     assert str(first) in paths
     assert str(second) in paths
     assert db.count_media("audio") == 2
-    assert host._music_playlist_items[0]["_music_group_path"] == str(root)
+    assert host._music_playlist_items[0]["_music_group_path"] == os.path.normcase(os.path.abspath(str(root)))
     db.conn.close()
 
 
