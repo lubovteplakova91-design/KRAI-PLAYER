@@ -12,11 +12,11 @@ Use the official ZAYCEV.NET website and its own player inside a dedicated KRAI P
 - The live homepage exposes searchable navigation and catalogue entries with title, artist, artwork, and duration. Example homepage entries display duration in mm:ss.
 - Individual public track pages expose title, artist, genre, duration, bitrate, and rights-holder metadata.
 - ZAYCEV.NET's official subscription page says the paid subscription removes advertising and extends features; official product descriptions state that listening is available without registration/subscription for tracks available in the user's region.
-- The official site says availability can vary by region and tracks may be removed when rights agreements expire.
+- The official site says availability can vary by region and tracks may be removed when rights agreements expire. ZAYCEV.NET also explains that individual rightsholder contracts can impose limits such as short preview duration, download restrictions, or subscription-only full playback.
 
 ## API / partner integration
 
-No public developer API, public SDK, documented catalogue endpoint, or third-party streaming contract was identified in the official public material reviewed. Internal website requests are not treated as a supported API. Revisit direct catalogue/API integration only after ZAYCEV.NET supplies written technical documentation and a licence/partner agreement explicitly authorizing third-party use.
+No public developer API, public SDK, documented catalogue endpoint, or third-party streaming contract was identified in the official public material reviewed. The main portal footer links to a user agreement, privacy policy, recommendation rules, subscription terms, and partner/rights-holder pages; no public third-party player SDK/API is advertised there. Internal website requests are not treated as a supported API. Revisit direct catalogue/API integration only after ZAYCEV.NET supplies written technical documentation and a licence/partner agreement explicitly authorizing third-party use.
 
 Official business/rights-holder contact information is published by ZAYCEV.NET:
 - legal@zaycev.net
@@ -26,7 +26,7 @@ Official business/rights-holder contact information is published by ZAYCEV.NET:
 
 A public track page may show metadata and a play control, but that does not establish a right for KRAI PLAYER to extract or reuse its media URL. No official authorization for direct third-party LibVLC playback was found. Therefore direct stream playback is not implemented.
 
-The official site's published embed permission located during research concerns video content on the separate news site; it is not evidence of an embed licence for music. The integration therefore navigates to the first-party website in a normal embedded browser view, rather than copying an iframe, extracting audio, or creating a stream relay. If the site blocks its own pages in embedded contexts, use the provided "Open in browser" action.
+The published embed permission located during research is in rules explicitly scoped to zaycev.net/news and grants embed use for video content on that news site. It is not evidence of an embed licence for music on the main streaming portal. The current integration therefore navigates to the first-party music website in a normal embedded browser view, rather than copying an iframe, extracting audio, or creating a stream relay. This is a browser navigation container, not a claim that the music player has a separate third-party embed licence. If the site blocks its own pages in embedded contexts, use the provided "Open in browser" action.
 
 ## Authentication and subscription
 
@@ -36,6 +36,9 @@ The official About page says online listening is available without registration.
 
 - Adds a dedicated ZAYCEV.NET navigation page.
 - Loads https://zaycev.net/ in Qt WebEngine, allowing the official site to render its own search, metadata, cover art, and player.
+- Uses an isolated, persistent Qt WebEngine profile under the user's application data directory so the user can retain the site's own session if they choose to sign in.
+- Hides KRAI's local-library search/sort controls only while the ZAYCEV page is active; they remain intact on the other KRAI pages.
+- The Windows PyInstaller command explicitly collects the Qt WebEngine Core and Widgets packages.
 - Provides back, forward, reload, and open-in-default-browser controls.
 - Keeps the existing KRAI local search and local audio/video playback code paths unchanged.
 - Does not inspect or store audio URLs, authenticate on behalf of the user, bypass DRM, or circumvent access controls.
@@ -52,4 +55,6 @@ Source-level integration has been committed to a feature branch. Real playback m
 - https://subscription.zaycev.net/
 - https://zaycev.net/pages/250952/25095245.shtml
 - https://label.zaycev.net/
-- https://zaycev.net/news/politics/rules_of_use (news-site rules only; not treated as a music embed licence)
+- https://zaycev.net/news/politics/rules_of_use (scope is zaycev.net/news; video embed clause only)
+- https://play.google.com/store/apps/details?id=free.zaycev.net (official app listing; subscription/app feature information)
+- https://zaycev.net/news/yamyzaicy/2024-22-8/66c577c103d6d2f6e0c0f8df/otkuda_u_zaycev_net_vzyalas_sova_i_kak_ona_chinit_buldozery_ (ZAYCEV.NET explanation of rights-holder-specific playback restrictions)
