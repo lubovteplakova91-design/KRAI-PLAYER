@@ -99,3 +99,24 @@ def test_iptv_library_persists_favorites_and_bounded_history():
     library.record_play({"name": "Two", "url": "https://two.example/live"})
     library.record_play({"name": "Three", "url": "https://three.example/live"})
     assert [x["name"] for x in library.history()] == ["Three", "Two"]
+
+
+def test_russian_catalog_source_metadata_is_explicitly_inferred_from_url():
+    channels = parse_m3u(
+        "#EXTM3U\\n#EXTINF:-1 group-title=\\"Новости\\",News\\nhttps://cdn.example/live.m3u8\\n",
+        source="https://iptv-org.github.io/iptv/countries/ru.m3u",
+    )
+    assert channels[0].country == "RU"
+
+
+def test_iptv_library_manages_multiple_sources_without_overwriting_other_channels():
+    db = FakeDB()
+    library = IPTVLibrary(db)
+    one = library.add_source("RU catalog", "https://lists.example/ru.m3u")
+    two = library.add_source("Regional", "https://lists.example/region.m3u")
+    library.replace_source_channels(one, [{"name": "One", "url": "https://one.example/live"}])
+    library.replace_source_channels(two, [{"name": "Two", "url": "https://two.example/live"}])
+    assert {x["name"] for x in library.channels()} == {"One", "Two"}
+    assert library.remove_source(one["id"]) is True
+    assert [x["name"] for x in library.channels()] == ["Two"]
+    assert len(library.sources()) == 1
