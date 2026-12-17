@@ -88,7 +88,7 @@ jobs:
           elseif ($radioAudit.libvlc_stream_decode -ne "confirmed") { Write-Warning "No Radio Browser stream reached LibVLC Playing state; see live audit artifact." }
           else { Write-Host "Radio Browser API and LibVLC stream decode confirmed for $($radioAudit.decoded_station.station_name)." }
           # Live provider/API diagnostics run inside the Windows build environment.
-          # The script reads at most two bytes from each stream URL and never downloads tracks.
+          # LibVLC plays eligible streams and the diagnostic captures Windows speaker loopback PCM; audio files are not saved.
           $env:KRAI_JAMENDO_CLIENT_ID = "${{ secrets.KRAI_JAMENDO_CLIENT_ID }}"
           $env:KRAI_SOUNDCLOUD_CLIENT_ID = "${{ secrets.KRAI_SOUNDCLOUD_CLIENT_ID }}"
           $env:KRAI_SOUNDCLOUD_CLIENT_SECRET = "${{ secrets.KRAI_SOUNDCLOUD_CLIENT_SECRET }}"
