@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import inspect
 
-from PySide6.QtWidgets import QApplication, QLabel, QListWidget
+from PySide6.QtWidgets import QApplication, QLabel, QListWidget, QListWidgetItem
 
 from krai_player.ui.main_window import KraiMainWindow
 
