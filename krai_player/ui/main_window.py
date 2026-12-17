@@ -7,6 +7,7 @@ import unicodedata
 import sys
 import platform
 import logging
+import tempfile
 from datetime import datetime, timezone
 
 try:
@@ -2970,6 +2971,29 @@ class KraiMainWindow(QMainWindow):
         self.iptv_status_lbl.setText(f"Каналов: {len(channels)} · по фильтру: {len(filtered)}. Поток ещё не проверен.")
         self._on_iptv_selection_changed()
 
+
+    def _load_iptv_logo(self, item, url):
+        if not url.startswith("https://"):
+            return
+        try:
+            reply = self._online_artwork_manager.get(QNetworkRequest(QUrl(url)))
+            self.iptv_artwork_replies[reply] = item
+            reply.finished.connect(lambda current=reply: self._finish_iptv_logo(current))
+        except Exception:
+            logger.debug("Could not request IPTV channel logo", exc_info=True)
+
+    def _finish_iptv_logo(self, reply):
+        item = self.iptv_artwork_replies.pop(reply, None)
+        try:
+            payload = bytes(reply.readAll())
+            pixmap = QPixmap()
+            if item is not None and item.listWidget() is not None and pixmap.loadFromData(payload):
+                item.setIcon(QIcon(pixmap.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+        except (RuntimeError, TypeError, ValueError):
+            logger.debug("Could not apply IPTV logo", exc_info=True)
+        finally:
+            reply.deleteLater()
+
     def _selected_iptv_channel(self):
         item = self._iptv_current_list().currentItem()
         data = item.data(Qt.UserRole) if item is not None else None
@@ -3124,19 +3148,87 @@ class KraiMainWindow(QMainWindow):
         except Exception as exc:
             self.iptv_status_lbl.setText("Ошибка EPG: " + str(exc))
 
+
+    def _persist_iptv_channel_status(self, channel):
+        url = str(channel.get("url") or "")
+        if not url:
+            return
+        updated = []
+        for item in self.iptv_channels:
+            current = dict(item)
+            if str(current.get("url") or "") == url:
+                current.update(channel)
+            updated.append(current)
+        self.iptv_channels = updated
+        self.iptv_library.replace_channels(updated)
+
+    def _probe_iptv_video_frame(self):
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        if info.get("provider") != "IPTV" or self.engine.player is None:
+            return
+        channel = self.iptv_current_channel
+        if not channel:
+            return
+        width = height = 0
+        snapshot_ok = False
+        path = ""
+        try:
+            player = self.engine.player
+            if not player.has_vout():
+                raise RuntimeError("LibVLC has no video output")
+            width, height = player.video_get_size(0)
+            if int(width) <= 0 or int(height) <= 0:
+                raise RuntimeError("LibVLC has not reported decoded frame dimensions")
+            fd, path = tempfile.mkstemp(prefix="krai_iptv_frame_", suffix=".png")
+            os.close(fd)
+            os.unlink(path)
+            result = player.video_take_snapshot(0, path, 0, 0)
+            snapshot_ok = result == 0 and os.path.isfile(path) and os.path.getsize(path) > 0
+        except Exception:
+            logger.info("IPTV frame verification unavailable", exc_info=True)
+        finally:
+            if path and os.path.exists(path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        if snapshot_ok:
+            channel["availability_status"] = f"Видеокадр подтверждён · {int(width)}×{int(height)}"
+            self.iptv_status_lbl.setText(
+                f"Видеокадр реально получен из LibVLC ({int(width)}×{int(height)}). "
+                "Физический звук через устройство ещё проверяется отдельно."
+            )
+        else:
+            channel["availability_status"] = "LibVLC Playing · кадр не подтверждён"
+            self.iptv_status_lbl.setText(
+                "LibVLC сообщает Playing, но подтверждённый видеокадр получить не удалось."
+            )
+        self._persist_iptv_channel_status(channel)
+        self._refresh_iptv_lists()
+
     def _on_iptv_engine_state_changed(self, state):
         info = getattr(self.engine, "current_media_info", {}) or {}
         if info.get("provider") != "IPTV":
             return
         if state == "playing":
             channel = self.iptv_current_channel or {"name": info.get("title", "IPTV"), "url": self.engine.current_path, "tvg_id": info.get("tvg_id", "")}
+            channel["availability_status"] = "LibVLC Playing · кадр не проверен"
             self.iptv_library.record_play(channel)
             if self.db.get_setting("iptv_remember_last", "1") == "1":
                 self.db.set_setting("iptv_last_channel", json.dumps(channel, ensure_ascii=False))
+            self._persist_iptv_channel_status(channel)
             self._refresh_iptv_lists()
-            self.iptv_status_lbl.setText("LibVLC подтвердил Playing для канала: " + str(channel.get("name") or "IPTV") + ". Видеокадр и физический звук проверяются отдельно.")
-        elif state in ("error", "stopped"):
-            self.iptv_status_lbl.setText("IPTV: состояние движка — " + str(state) + ".")
+            self.iptv_status_lbl.setText("LibVLC подтвердил Playing. Проверяем наличие видеовыхода и кадра; физический звук проверяется отдельно.")
+            QTimer.singleShot(2500, self._probe_iptv_video_frame)
+        elif state == "error":
+            channel = self.iptv_current_channel
+            if channel:
+                channel["availability_status"] = "Не работает"
+                self._persist_iptv_channel_status(channel)
+            self.iptv_status_lbl.setText("IPTV: LibVLC сообщил ошибку запуска.")
+            self._refresh_iptv_lists()
+        elif state == "stopped":
+            self.iptv_status_lbl.setText("IPTV: воспроизведение остановлено.")
 
 
     def toggle_iptv_fullscreen(self):
