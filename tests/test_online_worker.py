@@ -98,3 +98,20 @@ def test_slow_provider_is_reported_at_deadline_without_blocking_other_results():
         ["fast-result"],
         ["slow: поиск превысил лимит 0.1 с"],
     )]
+
+
+
+def test_online_worker_can_use_a_small_limit_for_connection_checks():
+    class SingleProvider:
+        def search(self, query, limit=50):
+            return [(query, limit)]
+
+    worker = OnlineSearchWorker(
+        {"one": SingleProvider()}, "all", "KRAI PLAYER", limit=1
+    )
+    emitted = []
+    worker.results_ready.connect(lambda results, errors: emitted.append((results, errors)))
+
+    worker.run()
+
+    assert emitted == [([("KRAI PLAYER", 1)], [])]

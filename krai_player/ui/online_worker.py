@@ -12,12 +12,14 @@ class OnlineSearchWorker(QThread):
     def __init__(
         self, providers: dict, provider_key: str, query: str, parent=None,
         timeout_seconds: float = 25.0,
+        limit: int = 50,
     ):
         super().__init__(parent)
         self.providers = providers
         self.provider_key = provider_key
         self.query = str(query or "").strip()
         self.timeout_seconds = max(0.1, float(timeout_seconds))
+        self.limit = max(1, min(200, int(limit)))
 
     def run(self):
         results = []
@@ -40,7 +42,7 @@ class OnlineSearchWorker(QThread):
 
         def search_provider(index, name, provider):
             try:
-                completed.put((index, provider.search(self.query, limit=50), None))
+                completed.put((index, provider.search(self.query, limit=self.limit), None))
             except Exception as exc:
                 completed.put((index, [], f"{name}: {exc}"))
 

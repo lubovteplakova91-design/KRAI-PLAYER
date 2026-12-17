@@ -1308,6 +1308,20 @@ class KraiMainWindow(QMainWindow):
         self.online_providers = create_online_providers(
             self.online_credential_store.load()
         )
+        self.online_provider_enabled = {}
+        for provider_name, provider in self.online_providers.items():
+            default_enabled = not (
+                provider_name == "SoundCloud"
+                and not getattr(provider, "aggregation_approved", False)
+            )
+            saved_enabled = self.db.get_setting(
+                f"online_provider_enabled_{provider_name}",
+                "1" if default_enabled else "0",
+            ) == "1"
+            self.online_provider_enabled[provider_name] = (
+                saved_enabled and default_enabled
+            )
+        self.online_test_worker: OnlineSearchWorker | None = None
         self.online_tracks: list[dict] = []
         self.online_worker: OnlineSearchWorker | None = None
         self._online_artwork_manager = QNetworkAccessManager(self)
@@ -2237,6 +2251,37 @@ class KraiMainWindow(QMainWindow):
             online_keys_grid.addWidget(field_label, row_index, 0)
             online_keys_grid.addWidget(edit, row_index, 1)
         pl.addLayout(online_keys_grid)
+
+        provider_toggle_title = QLabel("ВКЛЮЧЁННЫЕ КАТАЛОГИ")
+        provider_toggle_title.setStyleSheet(
+            "color: #DCE6ED; font-size: 10px; font-weight: 800; letter-spacing: 1px;"
+        )
+        pl.addWidget(provider_toggle_title)
+        self.online_provider_checkboxes = {}
+        provider_toggle_grid = QGridLayout()
+        for provider_index, (provider_name, provider) in enumerate(self.online_providers.items()):
+            checkbox = QCheckBox(provider_name)
+            checkbox.setChecked(self.online_provider_enabled.get(provider_name, True))
+            if (
+                provider_name == "SoundCloud"
+                and not getattr(provider, "aggregation_approved", False)
+            ):
+                checkbox.setChecked(False)
+                checkbox.setEnabled(False)
+                checkbox.setToolTip(
+                    "Нельзя включить без отдельного письменного разрешения SoundCloud на агрегированное воспроизведение."
+                )
+            checkbox.toggled.connect(
+                lambda enabled, name=provider_name: self.set_online_provider_enabled(name, enabled)
+            )
+            self.online_provider_checkboxes[provider_name] = checkbox
+            provider_toggle_grid.addWidget(checkbox, provider_index // 3, provider_index % 3)
+        pl.addLayout(provider_toggle_grid)
+        test_online_btn = QPushButton("Проверить включённые источники")
+        test_online_btn.setProperty("class", "GlassButton")
+        test_online_btn.clicked.connect(self.test_online_connections)
+        pl.addWidget(test_online_btn)
+
         online_key_actions = QHBoxLayout()
         save_online_keys_btn = QPushButton("Сохранить ключи")
         save_online_keys_btn.setProperty("class", "GlassButton")
@@ -5274,6 +5319,81 @@ class KraiMainWindow(QMainWindow):
         self.db.set_setting("eq_bands", json.dumps(bands))
         self.eq_preset_combo.setCurrentText("Custom")
 
+    def set_online_provider_enabled(self, provider_name: str, enabled: bool):
+        """Persist an individual catalog toggle without changing playback state."""
+        provider = self.online_providers.get(provider_name)
+        if provider is None:
+            return
+        if (
+            provider_name == "SoundCloud"
+            and not getattr(provider, "aggregation_approved", False)
+        ):
+            enabled = False
+        self.online_provider_enabled[provider_name] = bool(enabled)
+        self.db.set_setting(
+            f"online_provider_enabled_{provider_name}",
+            "1" if enabled else "0",
+        )
+        if hasattr(self, "online_provider_combo"):
+            self._reload_online_providers()
+
+    def test_online_connections(self):
+        """Run one real catalog search per enabled provider; this is not a stream test."""
+        if self._shutdown_requested:
+            return
+        if self.online_test_worker is not None and self.online_test_worker.isRunning():
+            return
+        enabled = {
+            name: provider for name, provider in self.online_providers.items()
+            if self.online_provider_enabled.get(name, True)
+        }
+        if not enabled:
+            self.online_credentials_status_lbl.setText(
+                "Нет включённых источников для проверки."
+            )
+            return
+        self.online_credentials_status_lbl.setText(
+            "Проверяем API включённых источников. Это проверяет поиск, но не звук."
+        )
+        self.online_credentials_status_lbl.setStyleSheet(
+            "color: #AEBBC6; font-size: 10px;"
+        )
+        worker = OnlineSearchWorker(
+            enabled, "all", "KRAI PLAYER", self, limit=1, timeout_seconds=35
+        )
+        worker.results_ready.connect(self._on_online_connection_test_results)
+        worker.finished.connect(self._on_online_connection_test_finished)
+        self.online_test_worker = worker
+        worker.start()
+
+    def _on_online_connection_test_results(self, results: list, errors: list):
+        if self._shutdown_requested:
+            return
+        counts = {}
+        for track in results:
+            name = str(getattr(track, "provider", "") or "")
+            counts[name] = counts.get(name, 0) + 1
+        error_names = {
+            str(error).split(":", 1)[0] for error in errors
+        }
+        lines = []
+        for name in self.online_providers:
+            if not self.online_provider_enabled.get(name, True):
+                continue
+            if name in error_names:
+                message = next(error for error in errors if error.startswith(name + ":"))
+                lines.append(f"{name}: ошибка — {message.split(':', 1)[1].strip()}")
+            else:
+                lines.append(f"{name}: API ответил, результатов: {counts.get(name, 0)}")
+        self.online_credentials_status_lbl.setText("\n".join(lines))
+        self.online_credentials_status_lbl.setStyleSheet(
+            "color: #B8D9C8; font-size: 10px;"
+            if not errors else "color: #E8C68A; font-size: 10px;"
+        )
+
+    def _on_online_connection_test_finished(self):
+        self.online_test_worker = None
+
     def save_online_credentials(self):
         """Store API credentials in the OS credential vault and refresh adapters."""
         values = {
@@ -5341,10 +5461,10 @@ class KraiMainWindow(QMainWindow):
         self.online_provider_combo.clear()
         self.online_provider_combo.addItem("Все источники", "all")
         for provider_name, provider in self.online_providers.items():
-            self.online_provider_combo.addItem(
-                _online_provider_status_label(provider_name, provider),
-                provider_name,
-            )
+            label = _online_provider_status_label(provider_name, provider)
+            if not self.online_provider_enabled.get(provider_name, True):
+                label += " · отключён в настройках"
+            self.online_provider_combo.addItem(label, provider_name)
         selected_index = self.online_provider_combo.findData(selected)
         if selected_index >= 0:
             self.online_provider_combo.setCurrentIndex(selected_index)
@@ -5359,10 +5479,20 @@ class KraiMainWindow(QMainWindow):
         if self.online_worker is not None and self.online_worker.isRunning():
             return
         provider_key = self.online_provider_combo.currentData() or "all"
+        enabled_providers = {
+            name: provider for name, provider in self.online_providers.items()
+            if self.online_provider_enabled.get(name, True)
+        }
+        if provider_key != "all" and provider_key not in enabled_providers:
+            self.online_status_lbl.setText("Этот источник отключён в настройках.")
+            return
+        if not enabled_providers:
+            self.online_status_lbl.setText("Нет включённых онлайн-источников.")
+            return
         self.online_search_button.setEnabled(False)
         self.online_status_lbl.setText("Ищем музыку в выбранных источниках…")
         self.online_results_list.clear()
-        worker = OnlineSearchWorker(self.online_providers, provider_key, query, self)
+        worker = OnlineSearchWorker(enabled_providers, provider_key, query, self)
         worker.results_ready.connect(self._on_online_results_ready)
         worker.finished.connect(self._on_online_search_finished)
         self.online_worker = worker
