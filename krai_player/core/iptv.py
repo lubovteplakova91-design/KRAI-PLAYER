@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 import json
 import csv
 import hashlib
+import gzip
+import io
 import re
 import xml.etree.ElementTree as ET
 
@@ -161,17 +163,30 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
 
 
 def fetch_text(url: str, *, max_bytes: int, timeout: float = 12.0) -> str:
-    """Download a bounded UTF-8 text document without trusting Content-Length."""
+    """Download a bounded UTF-8 document, including XMLTV gzip files."""
     safe_url = _safe_http_url(url)
-    request = Request(safe_url, headers={"User-Agent": "KRAI-PLAYER/1.0", "Accept": "application/x-mpegURL, application/xml, text/plain, */*"})
+    request = Request(safe_url, headers={
+        "User-Agent": "KRAI-PLAYER/1.0",
+        "Accept": "application/x-mpegURL, application/xml, text/plain, */*",
+        "Accept-Encoding": "gzip",
+    })
     try:
         with urlopen(request, timeout=timeout) as response:
-            final_url = _safe_http_url(response.geturl())
+            _safe_http_url(response.geturl())
+            compressed = response.headers.get("Content-Encoding", "").casefold() == "gzip" or urlparse(safe_url).path.casefold().endswith(".gz")
             payload = response.read(max_bytes + 1)
     except Exception as exc:
         raise IPTVError(f"Не удалось загрузить источник: {exc}") from exc
     if len(payload) > max_bytes:
         raise IPTVError(f"Источник превышает лимит {max_bytes // (1024 * 1024)} МБ.")
+    if compressed:
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(payload)) as archive:
+                payload = archive.read(max_bytes + 1)
+        except (OSError, EOFError) as exc:
+            raise IPTVError(f"Не удалось распаковать gzip-источник: {exc}") from exc
+        if len(payload) > max_bytes:
+            raise IPTVError(f"Распакованный источник превышает лимит {max_bytes // (1024 * 1024)} МБ.")
     try:
         return payload.decode("utf-8-sig")
     except UnicodeDecodeError:
