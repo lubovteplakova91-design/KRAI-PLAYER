@@ -876,6 +876,7 @@ def test_switching_tabs_safely_exits_fullscreen_and_allows_video_return():
         _visualizer_fullscreen=False,
         _music_view_dirty=False,
         _video_page_layout_sync_generation=0,
+        _populate_playlists_list=lambda: None,
         _schedule_video_page_layout_sync=lambda: scheduled_layout_syncs.append("sync"),
         _invalidate_video_output_rebind=lambda: 1,
         _capture_tab_playback_state=lambda _tab: None,
