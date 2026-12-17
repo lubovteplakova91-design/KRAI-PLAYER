@@ -35,6 +35,7 @@ from ..core.online_credentials import OnlineCredentialStore
 from ..core.radio_browser import RadioBrowserProvider
 from ..core.radio_library import RadioLibrary
 from ..core.iptv import IPTVLibrary, parse_xmltv, load_m3u_file, current_programme
+from ..core.audio_visualizer import AudioSpectrumWorker
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
 from .theme import BLACK_NEON_QSS, PALETTE_OPTIONS, GRADIENT_OPTIONS, build_theme_qss
 from .widgets import apply_neon_glow, format_ms, format_track_position, ClickableLabel, NeonVisualizerWidget, NeonToast, PremiumIconButton
@@ -1425,6 +1426,9 @@ class KraiMainWindow(QMainWindow):
         self.iptv_programmes = []
         self.iptv_current_channel = None
         self.iptv_import_worker = None
+        self.iptv_audio_monitor = None
+        self.iptv_audio_probe_samples = 0
+        self.iptv_audio_probe_peak = 0.0
         self.radio_worker: RadioSearchWorker | None = None
         self.radio_click_workers: set[RadioClickWorker] = set()
         self.discovery_worker: DiscoveryWorker | None = None
@@ -3192,6 +3196,69 @@ class KraiMainWindow(QMainWindow):
             self.iptv_status_lbl.setText("Ошибка EPG: " + str(exc))
 
 
+
+    def _start_iptv_audio_probe(self):
+        worker = self.iptv_audio_monitor
+        if worker is not None and worker.isRunning():
+            worker.stop_capture()
+            worker.wait(1200)
+        self.iptv_audio_probe_samples = 0
+        self.iptv_audio_probe_peak = 0.0
+        worker = AudioSpectrumWorker(self)
+        worker.spectrum_ready.connect(self._on_iptv_audio_spectrum)
+        worker.capture_error.connect(self._on_iptv_audio_probe_error)
+        worker.finished.connect(lambda: worker.deleteLater())
+        self.iptv_audio_monitor = worker
+        worker.start()
+        QTimer.singleShot(6000, self._finish_iptv_audio_probe)
+
+    def _on_iptv_audio_spectrum(self, values):
+        try:
+            peak = max(float(value) for value in values) if values else 0.0
+        except (TypeError, ValueError):
+            return
+        self.iptv_audio_probe_peak = max(self.iptv_audio_probe_peak, peak)
+        if peak > 0.025:
+            self.iptv_audio_probe_samples += 1
+
+    def _on_iptv_audio_probe_error(self, message):
+        logger.info("IPTV WASAPI loopback probe unavailable: %s", message)
+        if self.iptv_current_channel:
+            self.iptv_current_channel["audio_loopback_status"] = "unavailable"
+            self._update_iptv_acceptance_status(self.iptv_current_channel)
+
+    def _finish_iptv_audio_probe(self):
+        worker = self.iptv_audio_monitor
+        if worker is not None and worker.isRunning():
+            worker.stop_capture()
+            worker.wait(1500)
+        self.iptv_audio_monitor = None
+        channel = self.iptv_current_channel
+        if not channel:
+            return
+        channel["audio_loopback_status"] = (
+            "detected" if self.iptv_audio_probe_samples >= 3 else "not_detected"
+        )
+        self._update_iptv_acceptance_status(channel)
+
+    def _update_iptv_acceptance_status(self, channel):
+        frame = bool(channel.get("video_frame_confirmed"))
+        audio = channel.get("audio_loopback_status") == "detected"
+        if frame and audio:
+            channel["availability_status"] = "Видеокадр + аудиовыход loopback подтверждены"
+            self.iptv_status_lbl.setText("LibVLC выдал видеокадр, а Windows WASAPI loopback зарегистрировал аудиосигнал. Это ещё не заменяет ручную проверку слышимого звука.")
+        elif frame:
+            channel["availability_status"] = "Видеокадр подтверждён · звук не подтверждён"
+            self.iptv_status_lbl.setText("Видеокадр получен. Аудиовыход через WASAPI loopback пока не подтверждён.")
+        elif audio:
+            channel["availability_status"] = "Аудиовыход подтверждён · кадр не подтверждён"
+            self.iptv_status_lbl.setText("Аудиосигнал обнаружен на WASAPI loopback, но видеокадр не подтверждён.")
+        else:
+            channel["availability_status"] = "LibVLC Playing · кадр/звук не подтверждены"
+            self.iptv_status_lbl.setText("LibVLC сообщает Playing, но подтверждения видеокадра и аудиовыхода пока нет.")
+        self._persist_iptv_channel_status(channel)
+        self._refresh_iptv_lists()
+
     def _persist_iptv_channel_status(self, channel):
         url = str(channel.get("url") or "")
         if not url:
@@ -3235,19 +3302,10 @@ class KraiMainWindow(QMainWindow):
                     os.unlink(path)
                 except OSError:
                     pass
+        channel["video_frame_confirmed"] = bool(snapshot_ok)
         if snapshot_ok:
-            channel["availability_status"] = f"Видеокадр подтверждён · {int(width)}×{int(height)}"
-            self.iptv_status_lbl.setText(
-                f"Видеокадр реально получен из LibVLC ({int(width)}×{int(height)}). "
-                "Физический звук через устройство ещё проверяется отдельно."
-            )
-        else:
-            channel["availability_status"] = "LibVLC Playing · кадр не подтверждён"
-            self.iptv_status_lbl.setText(
-                "LibVLC сообщает Playing, но подтверждённый видеокадр получить не удалось."
-            )
-        self._persist_iptv_channel_status(channel)
-        self._refresh_iptv_lists()
+            channel["video_frame_size"] = [int(width), int(height)]
+        self._update_iptv_acceptance_status(channel)
 
     def _on_iptv_engine_state_changed(self, state):
         info = getattr(self.engine, "current_media_info", {}) or {}
@@ -3261,8 +3319,9 @@ class KraiMainWindow(QMainWindow):
                 self.db.set_setting("iptv_last_channel", json.dumps(channel, ensure_ascii=False))
             self._persist_iptv_channel_status(channel)
             self._refresh_iptv_lists()
-            self.iptv_status_lbl.setText("LibVLC подтвердил Playing. Проверяем наличие видеовыхода и кадра; физический звук проверяется отдельно.")
+            self.iptv_status_lbl.setText("LibVLC подтвердил Playing. Проверяем видеокадр и системный аудиовыход.")
             QTimer.singleShot(2500, self._probe_iptv_video_frame)
+            self._start_iptv_audio_probe()
         elif state == "error":
             channel = self.iptv_current_channel
             if channel:
