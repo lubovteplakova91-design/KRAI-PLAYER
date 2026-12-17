@@ -1444,6 +1444,22 @@ class KraiPlaybackEngine(QObject):
                 self.spectrum_updated.emit([0.015] * 32)
                 self.state_changed.emit("ended")
 
+        elif state == getattr(self.vlc.State, "NothingSpecial", object()):
+            if (
+                self._last_state in ("opening", "buffering")
+                and self._opening_started_at
+                and time.monotonic() - self._opening_started_at
+                >= self._opening_timeout_seconds
+            ):
+                self._last_state = "error"
+                self._pending_start_paused = False
+                self._set_audio_spectrum_active(False)
+                self.error_occurred.emit(
+                    "Поток не перешёл к воспроизведению за "
+                    f"{self._opening_timeout_seconds:.0f} секунд."
+                )
+                self.state_changed.emit("error")
+
         elif state == self.vlc.State.Error:
             if self._last_state != "error":
                 self._last_state = "error"
