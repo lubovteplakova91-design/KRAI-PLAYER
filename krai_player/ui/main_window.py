@@ -1272,8 +1272,12 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
         # VLC can own the native HWND and consume mouse messages before the
         # QWidget handler. Catch the double-click globally while the Video page
         # is active, then defer the fullscreen toggle until dispatch completes.
-        if message_id == 0x0203 and getattr(self._owner, "_current_page_key", "") == "video":
-            surface = getattr(self._owner, "video_surface", None)
+        if message_id == 0x0203 and getattr(self._owner, "_current_page_key", "") in ("video", "iptv"):
+            surface = (
+                getattr(self._owner, "iptv_video_surface", None)
+                if getattr(self._owner, "_current_page_key", "") == "iptv"
+                else getattr(self._owner, "video_surface", None)
+            )
             try:
                 raw_hwnd = msg.hwnd
                 target_hwnd = int(getattr(raw_hwnd, "value", raw_hwnd) or 0)
@@ -1309,7 +1313,7 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
 
         if message_id in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
             key = int(msg.wParam)
-            if key == 0x1B and getattr(self._owner, "_is_fullscreen", False):
+            if key == 0x1B and (getattr(self._owner, "_is_fullscreen", False) or getattr(self._owner, "_iptv_fullscreen", False)):
                 # VLC's native child HWND can consume Esc before Qt shortcuts.
                 if not (int(msg.lParam) & (1 << 30)):
                     self._owner.exit_fullscreen()
@@ -1495,10 +1499,14 @@ class KraiMainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() != QEvent.Type.WindowStateChange:
             return
-        if not getattr(self, "_is_fullscreen", False):
+        if not getattr(self, "_is_fullscreen", False) and not getattr(self, "_iptv_fullscreen", False):
             return
 
-        fullscreen_window = getattr(self, "_fullscreen_window", None)
+        fullscreen_window = (
+            getattr(self, "_iptv_fullscreen_window", None)
+            if getattr(self, "_iptv_fullscreen", False)
+            else getattr(self, "_fullscreen_window", None)
+        )
         if fullscreen_window is None:
             return
 
@@ -2512,7 +2520,9 @@ class KraiMainWindow(QMainWindow):
     def _build_iptv_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("IPTVPage")
+        self._iptv_page = page
         layout = QVBoxLayout(page)
+        self._iptv_page_layout = layout
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
@@ -2972,6 +2982,141 @@ class KraiMainWindow(QMainWindow):
             self.iptv_status_lbl.setText("LibVLC подтвердил Playing для канала: " + str(channel.get("name") or "IPTV") + ". Видеокадр и физический звук проверяются отдельно.")
         elif state in ("error", "stopped"):
             self.iptv_status_lbl.setText("IPTV: состояние движка — " + str(state) + ".")
+
+
+    def toggle_iptv_fullscreen(self):
+        if self._iptv_fullscreen:
+            self.exit_iptv_fullscreen()
+            return
+        info = getattr(self.engine, "current_media_info", {}) or {}
+        if info.get("provider") != "IPTV" or not self.engine.current_path:
+            self.iptv_status_lbl.setText("Сначала запустите IPTV-канал.")
+            return
+        page = self._iptv_page
+        surface = self.iptv_video_surface
+        self._iptv_fullscreen_saved = {
+            "maximized": self.isMaximized(),
+            "right_margins": self._right_col_layout.getContentsMargins(),
+            "right_spacing": self._right_col_layout.spacing(),
+            "page_margins": self._iptv_page_layout.getContentsMargins(),
+            "page_spacing": self._iptv_page_layout.spacing(),
+            "surface_minimum": surface.minimumSize(),
+            "surface_maximum": surface.maximumSize(),
+            "chrome": [],
+            "page_widgets": [],
+        }
+        chrome = [self.sidebar, self.page_header_lbl, self.scan_status_lbl,
+                  self.search_input, self.sort_combo, self.transport_bar]
+        for widget in chrome:
+            self._iptv_fullscreen_saved["chrome"].append((widget, widget.isVisible()))
+            widget.hide()
+        for widget in page.findChildren(QWidget):
+            if widget is surface:
+                continue
+            self._iptv_fullscreen_saved["page_widgets"].append((widget, widget.isVisible()))
+            widget.hide()
+        self._right_col_layout.setContentsMargins(0, 0, 0, 0)
+        self._right_col_layout.setSpacing(0)
+        self._iptv_page_layout.setContentsMargins(0, 0, 0, 0)
+        self._iptv_page_layout.setSpacing(0)
+        surface.setMinimumSize(0, 0)
+        surface.setMaximumSize(16777215, 16777215)
+        self.pages.setCurrentWidget(page)
+        self._current_page_key = "iptv"
+        self._iptv_fullscreen = True
+        self.showFullScreen()
+        surface.show()
+        surface.raise_()
+        self._bind_iptv_video_output()
+        window = FullscreenWindow(
+            self.exit_fullscreen, self.handle_media_key,
+            parent=self, transparent_overlay=True,
+        )
+        self._iptv_fullscreen_window = window
+        target_screen = self.screen()
+        window.setGeometry(target_screen.geometry() if target_screen else self.geometry())
+        panel = QFrame()
+        panel.setObjectName("IPTVFullscreenControls")
+        panel.setStyleSheet("""
+            QFrame#IPTVFullscreenControls {
+                background: rgba(15, 21, 27, 238);
+                border-top: 1px solid rgba(220, 232, 241, .42);
+                border-radius: 12px;
+            }
+            QFrame#IPTVFullscreenControls QLabel { color:#F1F5F8; background:transparent; border:none; font-weight:700; }
+            QFrame#IPTVFullscreenControls QPushButton {
+                color:#F1F5F8; background:rgba(150,166,180,.22);
+                border:1px solid rgba(235,244,250,.34); border-radius:9px;
+                padding:8px 14px; min-height:28px; font-weight:700;
+            }
+            QFrame#IPTVFullscreenControls QPushButton:hover { background:rgba(190,205,216,.34); }
+        """)
+        row = QHBoxLayout(panel)
+        row.setContentsMargins(18, 8, 18, 8)
+        self.iptv_fullscreen_title = QLabel(str(info.get("title") or "IPTV"))
+        row.addWidget(self.iptv_fullscreen_title, 1)
+        previous = QPushButton("◀ Канал")
+        previous.clicked.connect(lambda: self._step_iptv_channel(-1))
+        row.addWidget(previous)
+        play_pause = QPushButton("Пауза / Продолжить")
+        play_pause.clicked.connect(self.engine.toggle_play_pause)
+        row.addWidget(play_pause)
+        following = QPushButton("Канал ▶")
+        following.clicked.connect(lambda: self._step_iptv_channel(1))
+        row.addWidget(following)
+        stop = QPushButton("Стоп")
+        stop.clicked.connect(self.engine.stop)
+        row.addWidget(stop)
+        close = QPushButton("Выйти · Esc")
+        close.clicked.connect(self.exit_fullscreen)
+        row.addWidget(close)
+        window.set_controls_overlay(panel)
+        window.show()
+        window.start_mouse_tracking()
+        self.raise_()
+        self.activateWindow()
+
+    def exit_iptv_fullscreen(self):
+        if not self._iptv_fullscreen:
+            return
+        self._iptv_fullscreen = False
+        window = getattr(self, "_iptv_fullscreen_window", None)
+        if window is not None:
+            window.stop_mouse_tracking()
+            window.hide()
+            window.deleteLater()
+        self._iptv_fullscreen_window = None
+        saved = getattr(self, "_iptv_fullscreen_saved", None) or {}
+        self._right_col_layout.setContentsMargins(*saved.get("right_margins", (20, 16, 20, 12)))
+        self._right_col_layout.setSpacing(saved.get("right_spacing", 14))
+        self._iptv_page_layout.setContentsMargins(*saved.get("page_margins", (0, 0, 0, 0)))
+        self._iptv_page_layout.setSpacing(saved.get("page_spacing", 8))
+        surface = self.iptv_video_surface
+        surface.setMinimumSize(saved.get("surface_minimum", QSize(0, 220)))
+        surface.setMaximumSize(saved.get("surface_maximum", QSize(16777215, 16777215)))
+        for widget, was_visible in saved.get("page_widgets", []):
+            widget.setVisible(bool(was_visible))
+        for widget, was_visible in saved.get("chrome", []):
+            widget.setVisible(bool(was_visible))
+        if saved.get("maximized", False):
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self._iptv_fullscreen_saved = None
+        surface.show()
+        QTimer.singleShot(0, self._bind_iptv_video_output)
+        self.raise_()
+        self.activateWindow()
+
+    def _step_iptv_channel(self, direction):
+        if not self.iptv_channels:
+            return
+        current_url = str((self.iptv_current_channel or {}).get("url") or self.engine.current_path)
+        index = next((i for i, item in enumerate(self.iptv_channels) if str(item.get("url") or "") == current_url), -1)
+        next_index = (index + int(direction)) % len(self.iptv_channels)
+        channel = self.iptv_channels[next_index]
+        self._play_iptv_channel(channel)
+        self.iptv_channel_list.setCurrentRow(next_index)
 
     def _radio_current_list(self):
         index = self.radio_tabs.currentIndex()
@@ -4869,7 +5014,7 @@ class KraiMainWindow(QMainWindow):
             # window. Close that host before selecting another page so no
             # music-owned native widget can survive above VideoPage.
             self.exit_visualizer_fullscreen()
-        if key != "video" and self._is_fullscreen:
+        if key != self._current_page_key and (self._is_fullscreen or self._iptv_fullscreen):
             # Leaving the Video page while fullscreen must tear down the
             # topmost controller, restore the normal/maximized main window and
             # reinstate the saved layout before another page becomes active.
@@ -6429,6 +6574,9 @@ class KraiMainWindow(QMainWindow):
         self.toggle_mini_mode()
 
     def toggle_fullscreen(self):
+        if getattr(self, "_current_page_key", "") == "iptv":
+            self.toggle_iptv_fullscreen()
+            return
         if self._is_fullscreen:
             self.exit_fullscreen()
             return
@@ -6646,6 +6794,9 @@ class KraiMainWindow(QMainWindow):
             return False
 
     def exit_fullscreen(self):
+        if getattr(self, "_iptv_fullscreen", False):
+            self.exit_iptv_fullscreen()
+            return
         if not self._is_fullscreen:
             return
 
