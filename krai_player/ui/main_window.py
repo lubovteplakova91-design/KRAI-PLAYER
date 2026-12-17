@@ -2347,16 +2347,19 @@ class KraiMainWindow(QMainWindow):
         self.radio_country_input.setPlaceholderText("Страна (например, Norway)")
         self.radio_language_input = QLineEdit()
         self.radio_language_input.setPlaceholderText("Язык")
+        self.radio_city_input = QLineEdit()
+        self.radio_city_input.setPlaceholderText("Город / регион (если указан каталогом)")
         self.radio_tag_input = QLineEdit()
         self.radio_tag_input.setPlaceholderText("Жанр / тег (jazz, rock, chanson)")
         filters.addWidget(self.radio_search_input, 0, 0, 1, 2)
         filters.addWidget(self.radio_country_input, 1, 0)
         filters.addWidget(self.radio_language_input, 1, 1)
-        filters.addWidget(self.radio_tag_input, 2, 0)
+        filters.addWidget(self.radio_city_input, 2, 0)
+        filters.addWidget(self.radio_tag_input, 2, 1)
         self.radio_search_button = QPushButton("Найти станции")
         self.radio_search_button.setProperty("class", "NeonPrimary")
         self.radio_search_button.clicked.connect(self.start_radio_search)
-        filters.addWidget(self.radio_search_button, 2, 1)
+        filters.addWidget(self.radio_search_button, 3, 1)
         search_layout.addLayout(filters)
 
         self.radio_results_list = QListWidget()
@@ -2514,6 +2517,7 @@ class KraiMainWindow(QMainWindow):
             language=self.radio_language_input.text().strip(),
             tag=self.radio_tag_input.text().strip(),
             parent=self,
+            state=self.radio_city_input.text().strip(),
         )
         worker.results_ready.connect(self._on_radio_results_ready)
         worker.finished.connect(self._on_radio_search_finished)
@@ -2528,8 +2532,9 @@ class KraiMainWindow(QMainWindow):
         for station in self.radio_stations:
             name = str(station.get("title") or "Без названия")
             country = str(station.get("country") or "Страна не указана")
+            state = str(station.get("state") or "")
             tags = str(station.get("tags") or "")
-            label = f"{name}  ·  {country}" + (f"  ·  {tags}" if tags else "")
+            label = f"{name}  ·  {country}" + (f"  ·  {state}" if state else "") + (f"  ·  {tags}" if tags else "")
             item = QListWidgetItem(label)
             item.setToolTip(label)
             item.setData(Qt.UserRole, station)
@@ -2617,6 +2622,7 @@ class KraiMainWindow(QMainWindow):
         details = [
             str(station.get("title") or "Без названия"),
             "Страна: " + str(station.get("country") or "не указана"),
+            "Город / регион: " + str(station.get("state") or "не указан"),
             "Язык: " + str(station.get("language") or "не указан"),
             "Жанры: " + str(station.get("tags") or "не указаны"),
             "Формат: " + str(station.get("codec") or "неизвестен"),
