@@ -4419,9 +4419,13 @@ class KraiMainWindow(QMainWindow):
             )
         )
         self.cur_time_lbl.setToolTip(
-            "Нажмите, чтобы показать прошедшее время"
-            if self._show_remaining_time
-            else "Нажмите, чтобы показать оставшееся время"
+            "Длительность неизвестна — показывается прошедшее время"
+            if self.engine.get_duration_ms() <= 0
+            else (
+                "Нажмите, чтобы показать прошедшее время"
+                if self._show_remaining_time
+                else "Нажмите, чтобы показать оставшееся время"
+            )
         )
 
     def on_engine_position_changed(self, cur_ms: int, dur_ms: int):
@@ -4436,9 +4440,14 @@ class KraiMainWindow(QMainWindow):
                 if is_video:
                     self.video_seek_slider.setValue(value)
                     self._update_video_seek_labels(cur_ms, dur_ms)
-        remaining_text = f"−{format_ms(max(0, dur_ms - cur_ms))}" if dur_ms > 0 else "−00:00"
-        self.cur_time_lbl.setText(format_track_position(cur_ms, dur_ms, self._show_remaining_time))
-        self.tot_time_lbl.setText(format_ms(dur_ms) if dur_ms > 0 else "00:00")
+        remaining_text = (
+            f"−{format_ms(max(0, dur_ms - cur_ms))}"
+            if dur_ms > 0 else "—:—"
+        )
+        self.cur_time_lbl.setText(
+            format_track_position(cur_ms, dur_ms, self._show_remaining_time)
+        )
+        self.tot_time_lbl.setText(format_ms(dur_ms) if dur_ms > 0 else "—:—")
         if (
             self._ab_repeat_a_ms is not None
             and self._ab_repeat_b_ms is not None
