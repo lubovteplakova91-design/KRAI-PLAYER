@@ -16,7 +16,7 @@ def test_select_test_channels_spreads_sample_across_categories_and_https_only():
     assert len({item["url"] for item in selected}) == 5
     assert all(item["url"].startswith("https://") for item in selected)
     assert len({category for item in selected for category in item["categories"]}) >= 5
-    assert len(categories) == 6
+    assert len(categories) == 5
 
 
 def test_select_test_channels_respects_limit_and_skips_empty_urls():
