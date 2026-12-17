@@ -2585,7 +2585,6 @@ class KraiMainWindow(QMainWindow):
         self.iptv_load_file_button = QPushButton("Открыть M3U")
         self.iptv_load_file_button.clicked.connect(self.load_iptv_playlist_file)
         source.addWidget(self.iptv_load_file_button)
-        layout.addLayout(source)
 
         epg = QHBoxLayout()
         self.iptv_epg_url = QLineEdit()
@@ -2597,7 +2596,6 @@ class KraiMainWindow(QMainWindow):
         self.iptv_load_epg_file_button = QPushButton("Открыть XMLTV")
         self.iptv_load_epg_file_button.clicked.connect(self.load_iptv_epg_file)
         epg.addWidget(self.iptv_load_epg_file_button)
-        layout.addLayout(epg)
 
         filters = QHBoxLayout()
         self.iptv_search_input = QLineEdit()
@@ -2616,29 +2614,67 @@ class KraiMainWindow(QMainWindow):
         self.iptv_language_combo.addItem("Все языки", "")
         self.iptv_language_combo.currentIndexChanged.connect(self._refresh_iptv_lists)
         filters.addWidget(self.iptv_language_combo)
-        layout.addLayout(filters)
 
         self.iptv_tabs = QTabWidget()
+
+        # 1. Television: live channel list alongside the shared LibVLC surface.
         self.iptv_channel_list = QListWidget()
         self.iptv_channel_list.setObjectName("IPTVChannelList")
         self.iptv_channel_list.setIconSize(QSize(48, 48))
         self.iptv_channel_list.itemDoubleClicked.connect(lambda _item: self.play_selected_iptv_channel())
         self.iptv_channel_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
-        self.iptv_tabs.addTab(self.iptv_channel_list, "Каналы")
+        self.iptv_tabs.addTab(self.iptv_channel_list, "Телевидение")
+
+        # 2. All imported channels, independent of the current search/filter.
+        all_channels_page = QWidget()
+        all_channels_layout = QVBoxLayout(all_channels_page)
+        self.iptv_all_channels_list = QListWidget()
+        self.iptv_all_channels_list.setObjectName("IPTVAllChannelsList")
+        self.iptv_all_channels_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_all_channels_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        all_channels_layout.addWidget(self.iptv_all_channels_list)
+        self.iptv_tabs.addTab(all_channels_page, "Все каналы")
+
+        # 3. Search and its filters are a dedicated working view.
+        search_page = QWidget()
+        search_layout = QVBoxLayout(search_page)
+        search_layout.addLayout(filters)
+        self.iptv_search_results_list = QListWidget()
+        self.iptv_search_results_list.setObjectName("IPTVSearchResultsList")
+        self.iptv_search_results_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_search_results_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        search_layout.addWidget(self.iptv_search_results_list, 1)
+        self.iptv_tabs.addTab(search_page, "Поиск")
+
+        # 4. Category browser. Double-clicking a category applies the real search filter.
+        categories_page = QWidget()
+        categories_layout = QVBoxLayout(categories_page)
+        self.iptv_categories_list = QListWidget()
+        self.iptv_categories_list.setObjectName("IPTVCategoriesList")
+        self.iptv_categories_list.itemDoubleClicked.connect(self._select_iptv_category_item)
+        categories_layout.addWidget(self.iptv_categories_list)
+        self.iptv_tabs.addTab(categories_page, "Категории")
+
+        # 5. Favorites.
         self.iptv_favorites_list = QListWidget()
         self.iptv_favorites_list.setObjectName("IPTVFavoritesList")
         self.iptv_favorites_list.setIconSize(QSize(48, 48))
         self.iptv_favorites_list.itemDoubleClicked.connect(self._play_iptv_library_item)
         self.iptv_favorites_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
         self.iptv_tabs.addTab(self.iptv_favorites_list, "Избранное")
+
+        # 6. Viewing history.
         self.iptv_history_list = QListWidget()
         self.iptv_history_list.setObjectName("IPTVHistoryList")
         self.iptv_history_list.setIconSize(QSize(48, 48))
         self.iptv_history_list.itemDoubleClicked.connect(self._play_iptv_library_item)
         self.iptv_history_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
-        self.iptv_tabs.addTab(self.iptv_history_list, "История")
+        self.iptv_tabs.addTab(self.iptv_history_list, "История просмотра")
+
+        # 7. EPG/XMLTV.
         epg_page = QWidget()
         epg_layout = QVBoxLayout(epg_page)
+        epg_layout.addLayout(epg)
         self.iptv_epg_search = QLineEdit()
         self.iptv_epg_search.setPlaceholderText("Поиск передачи в программе выбранного канала…")
         self.iptv_epg_search.textChanged.connect(self._refresh_iptv_epg_list)
@@ -2646,11 +2682,102 @@ class KraiMainWindow(QMainWindow):
         self.iptv_epg_list = QListWidget()
         self.iptv_epg_list.setObjectName("IPTVEPGList")
         epg_layout.addWidget(self.iptv_epg_list, 1)
-        self.iptv_tabs.addTab(epg_page, "Телепрограмма")
+        self.iptv_tabs.addTab(epg_page, "EPG")
 
+        # 8. Country browser. A country selection opens the Search view with a country filter.
+        countries_page = QWidget()
+        countries_layout = QVBoxLayout(countries_page)
+        self.iptv_countries_list = QListWidget()
+        self.iptv_countries_list.setObjectName("IPTVCountriesList")
+        self.iptv_countries_list.itemDoubleClicked.connect(self._select_iptv_country_item)
+        countries_layout.addWidget(self.iptv_countries_list)
+        self.iptv_tabs.addTab(countries_page, "Страны")
+
+        # 9. User IPTV playlists and their complete CRUD/update controls.
+        playlists_page = QWidget()
+        playlists_layout = QVBoxLayout(playlists_page)
+        playlists_layout.addLayout(source)
+        self.iptv_sources_list = QListWidget()
+        self.iptv_sources_list.setObjectName("IPTVSourcesList")
+        playlists_layout.addWidget(self.iptv_sources_list, 1)
+        source_actions = QHBoxLayout()
+        add_source_button = QPushButton("Добавить источник")
+        add_source_button.clicked.connect(self.add_iptv_source)
+        rename_source_button = QPushButton("Переименовать")
+        rename_source_button.clicked.connect(self.rename_iptv_source)
+        load_source_button = QPushButton("Обновить / загрузить")
+        load_source_button.clicked.connect(self.load_selected_iptv_source)
+        toggle_source_button = QPushButton("Вкл / выкл")
+        toggle_source_button.clicked.connect(self.toggle_selected_iptv_source)
+        priority_up_button = QPushButton("Приоритет ↑")
+        priority_up_button.clicked.connect(lambda: self.move_selected_iptv_source(-1))
+        priority_down_button = QPushButton("Приоритет ↓")
+        priority_down_button.clicked.connect(lambda: self.move_selected_iptv_source(1))
+        confirm_rights_button = QPushButton("Подтвердить права")
+        confirm_rights_button.clicked.connect(self.confirm_iptv_source_rights)
+        remove_source_button = QPushButton("Удалить")
+        remove_source_button.clicked.connect(self.remove_iptv_source)
+        export_playlist_button = QPushButton("Экспорт M3U")
+        export_playlist_button.clicked.connect(self.export_iptv_playlist)
+        for button in (add_source_button, rename_source_button, load_source_button, toggle_source_button,
+                       priority_up_button, priority_down_button, confirm_rights_button, remove_source_button,
+                       export_playlist_button):
+            source_actions.addWidget(button)
+        playlists_layout.addLayout(source_actions)
+        playlists_note = QLabel(
+            "Локальные и сетевые M3U/M3U8 сохраняются отдельно. Обновление каталога не удаляет "
+            "пользовательские источники; изменившиеся URL требуют повторного подтверждения прав."
+        )
+        playlists_note.setWordWrap(True)
+        playlists_layout.addWidget(playlists_note)
+        self.iptv_tabs.addTab(playlists_page, "IPTV-плейлисты")
+
+        # 10. Channel sources: read-only overview, with a shortcut to playlist management.
+        channel_sources_page = QWidget()
+        channel_sources_layout = QVBoxLayout(channel_sources_page)
+        self.iptv_sources_summary_lbl = QLabel("Источники каналов не добавлены.")
+        self.iptv_sources_summary_lbl.setWordWrap(True)
+        channel_sources_layout.addWidget(self.iptv_sources_summary_lbl)
+        self.iptv_source_channels_list = QListWidget()
+        self.iptv_source_channels_list.setObjectName("IPTVChannelSourcesList")
+        self.iptv_source_channels_list.itemDoubleClicked.connect(self._open_iptv_source_in_playlist_manager)
+        channel_sources_layout.addWidget(self.iptv_source_channels_list, 1)
+        source_manager_button = QPushButton("Управление плейлистами и источниками")
+        source_manager_button.clicked.connect(lambda: self.iptv_tabs.setCurrentIndex(8))
+        channel_sources_layout.addWidget(source_manager_button)
+        self.iptv_tabs.addTab(channel_sources_page, "Источники каналов")
+
+        # 11. Availability diagnostics. Starting a test opens the selected channel in the
+        # same LibVLC player; the visible status is updated only by real runtime evidence.
+        availability_page = QWidget()
+        availability_layout = QVBoxLayout(availability_page)
+        availability_note = QLabel(
+            "Проверка запускает выбранный поток через текущий LibVLC и ждёт фактических "
+            "доказательств воспроизведения. Запись в каталоге или HTTP 200 не означает «Работает»."
+        )
+        availability_note.setWordWrap(True)
+        availability_layout.addWidget(availability_note)
+        self.iptv_availability_list = QListWidget()
+        self.iptv_availability_list.setObjectName("IPTVAvailabilityList")
+        self.iptv_availability_list.itemDoubleClicked.connect(self._play_iptv_library_item)
+        self.iptv_availability_list.currentItemChanged.connect(lambda _c, _p: self._on_iptv_selection_changed())
+        availability_layout.addWidget(self.iptv_availability_list, 1)
+        availability_actions = QHBoxLayout()
+        check_availability_button = QPushButton("Проверить выбранный канал")
+        check_availability_button.clicked.connect(
+            lambda: self._play_iptv_library_item(self.iptv_availability_list.currentItem())
+        )
+        refresh_availability_button = QPushButton("Обновить статусы")
+        refresh_availability_button.clicked.connect(self._refresh_iptv_lists)
+        availability_actions.addWidget(check_availability_button)
+        availability_actions.addWidget(refresh_availability_button)
+        availability_layout.addLayout(availability_actions)
+        self.iptv_tabs.addTab(availability_page, "Проверка доступности")
+
+        # 12. IPTV-only settings; the general application settings remain in the sixth main tab.
         settings_page = QWidget()
         settings_layout = QVBoxLayout(settings_page)
-        settings_layout.addWidget(QLabel("Настройки IPTV и управление сохранёнными источниками"))
+        settings_layout.addWidget(QLabel("Настройки IPTV"))
         self.iptv_auto_start_checkbox = QCheckBox("Автоматически запускать последний канал при старте")
         self.iptv_auto_start_checkbox.setChecked(self.db.get_setting("iptv_auto_start_last", "0") == "1")
         self.iptv_auto_start_checkbox.toggled.connect(self._on_iptv_auto_start_changed)
@@ -2681,6 +2808,23 @@ class KraiMainWindow(QMainWindow):
         self.iptv_buffer_slider.valueChanged.connect(self._on_iptv_buffer_changed)
         settings_layout.addWidget(self.iptv_buffer_slider)
         settings_layout.addWidget(self.iptv_buffer_value_lbl)
+
+        settings_layout.addWidget(QLabel("Аудиодорожка IPTV"))
+        self.iptv_audio_track_combo = QComboBox()
+        self.iptv_audio_track_combo.setObjectName("IPTVAudioTrackCombo")
+        self.iptv_audio_track_combo.addItem("Дорожки не загружены", None)
+        self.iptv_audio_track_combo.currentIndexChanged.connect(self._on_iptv_audio_track_changed)
+        settings_layout.addWidget(self.iptv_audio_track_combo)
+        settings_layout.addWidget(QLabel("Субтитры IPTV"))
+        self.iptv_subtitle_track_combo = QComboBox()
+        self.iptv_subtitle_track_combo.setObjectName("IPTVSubtitleTrackCombo")
+        self.iptv_subtitle_track_combo.addItem("Выключены", -1)
+        self.iptv_subtitle_track_combo.currentIndexChanged.connect(self._on_iptv_subtitle_track_changed)
+        settings_layout.addWidget(self.iptv_subtitle_track_combo)
+        load_iptv_subtitle_button = QPushButton("Загрузить файл субтитров SRT / ASS…")
+        load_iptv_subtitle_button.clicked.connect(self.dialog_load_subtitle)
+        settings_layout.addWidget(load_iptv_subtitle_button)
+
         settings_layout.addWidget(QLabel("Обновление EPG"))
         self.iptv_epg_refresh_combo = QComboBox()
         self.iptv_epg_refresh_combo.addItem("Вручную", 0)
@@ -2714,42 +2858,18 @@ class KraiMainWindow(QMainWindow):
         self.iptv_playlist_refresh_combo.setCurrentIndex(playlist_index if playlist_index >= 0 else 0)
         self.iptv_playlist_refresh_combo.currentIndexChanged.connect(self._on_iptv_playlist_interval_changed)
         settings_layout.addWidget(self.iptv_playlist_refresh_combo)
-        settings_layout.addWidget(QLabel("Источники M3U/M3U8"))
-        self.iptv_sources_list = QListWidget()
-        self.iptv_sources_list.setObjectName("IPTVSourcesList")
-        settings_layout.addWidget(self.iptv_sources_list, 1)
-        source_actions = QHBoxLayout()
-        add_source_button = QPushButton("Добавить источник")
-        add_source_button.clicked.connect(self.add_iptv_source)
-        rename_source_button = QPushButton("Переименовать")
-        rename_source_button.clicked.connect(self.rename_iptv_source)
-        load_source_button = QPushButton("Обновить / загрузить")
-        load_source_button.clicked.connect(self.load_selected_iptv_source)
-        toggle_source_button = QPushButton("Вкл / выкл")
-        toggle_source_button.clicked.connect(self.toggle_selected_iptv_source)
-        priority_up_button = QPushButton("Приоритет ↑")
-        priority_up_button.clicked.connect(lambda: self.move_selected_iptv_source(-1))
-        priority_down_button = QPushButton("Приоритет ↓")
-        priority_down_button.clicked.connect(lambda: self.move_selected_iptv_source(1))
-        confirm_rights_button = QPushButton("Подтвердить права")
-        confirm_rights_button.clicked.connect(self.confirm_iptv_source_rights)
-        remove_source_button = QPushButton("Удалить")
-        remove_source_button.clicked.connect(self.remove_iptv_source)
-        export_playlist_button = QPushButton("Экспорт M3U")
-        export_playlist_button.clicked.connect(self.export_iptv_playlist)
-        for button in (add_source_button, rename_source_button, load_source_button, toggle_source_button,
-                       priority_up_button, priority_down_button, confirm_rights_button, remove_source_button, export_playlist_button):
-            source_actions.addWidget(button)
-        settings_layout.addLayout(source_actions)
         settings_note = QLabel(
-            "Каталог IPTV-org является общественным списком ссылок. Лицензия репозитория не предоставляет права на ретрансляцию каналов. "
-            "Геоблокированные записи исключаются; DRM, подписки и региональные ограничения не обходятся."
+            "Настройки IPTV хранятся отдельно от общих настроек приложения. "
+            "Субтитры и аудиодорожки меняют треки того же LibVLC-плеера; отдельный видео-движок не создаётся."
         )
         settings_note.setWordWrap(True)
-        settings_note.setStyleSheet("color:#AEBBC6; font-size:10px;")
         settings_layout.addWidget(settings_note)
         self.iptv_tabs.addTab(settings_page, "Настройки IPTV")
-        self.iptv_tabs.currentChanged.connect(lambda _index: self._refresh_iptv_sources())
+
+
+        self.iptv_tabs.currentChanged.connect(
+            lambda _index: (self._refresh_iptv_sources(), self._on_iptv_selection_changed())
+        )
         layout.addWidget(self.iptv_tabs, 2)
 
         self.iptv_programme_lbl = QLabel("EPG: программа передач не загружена")
