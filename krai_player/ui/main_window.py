@@ -2259,7 +2259,7 @@ class KraiMainWindow(QMainWindow):
 
         search_row = QHBoxLayout()
         self.online_search_input = QLineEdit()
-        self.online_search_input.setPlaceholderText("Название трека или исполнитель…")
+        self.online_search_input.setPlaceholderText("Название композиции или исполнитель…")
         self.online_search_input.returnPressed.connect(self.start_online_search)
         search_row.addWidget(self.online_search_input, 1)
 
@@ -2282,6 +2282,32 @@ class KraiMainWindow(QMainWindow):
         self.online_cancel_button.clicked.connect(self.cancel_online_search)
         search_row.addWidget(self.online_cancel_button)
         layout.addLayout(search_row)
+
+        # Provider-backed search facets: Audius and Jamendo expose native
+        # genre/mood filters. Unsupported catalogues are skipped, not searched
+        # broadly and then mislabeled as filtered results.
+        filter_row = QHBoxLayout()
+        self.online_search_field_combo = QComboBox()
+        self.online_search_field_combo.setObjectName("OnlineSearchField")
+        self.online_search_field_combo.addItem("Название и исполнитель", "any")
+        self.online_search_field_combo.addItem("Только исполнитель", "artist")
+        self.online_search_field_combo.addItem("Только название", "title")
+        filter_row.addWidget(self.online_search_field_combo, 1)
+
+        self.online_genre_combo = QComboBox()
+        self.online_genre_combo.setObjectName("OnlineGenreFilter")
+        self.online_genre_combo.addItem("Все жанры", "")
+        for genre_name in genre_names(self.custom_music_genres):
+            self.online_genre_combo.addItem(genre_name, genre_name)
+        filter_row.addWidget(self.online_genre_combo, 1)
+
+        self.online_mood_combo = QComboBox()
+        self.online_mood_combo.setObjectName("OnlineMoodFilter")
+        self.online_mood_combo.addItem("Любое настроение", "")
+        for mood_name in MOOD_TAGS:
+            self.online_mood_combo.addItem(mood_name, mood_name)
+        filter_row.addWidget(self.online_mood_combo, 1)
+        layout.addLayout(filter_row)
 
         self.online_status_lbl = QLabel(
             "Показываются только разрешённые API-потоки. Полученная ссылка ещё не "
@@ -6531,8 +6557,12 @@ class KraiMainWindow(QMainWindow):
         if self._shutdown_requested:
             return
         query = self.online_search_input.text().strip()
-        if not query:
-            self.online_status_lbl.setText("Введите название трека или исполнителя.")
+        selected_genre = str(self.online_genre_combo.currentData() or "")
+        selected_mood = str(self.online_mood_combo.currentData() or "")
+        if not query and not selected_genre and not selected_mood:
+            self.online_status_lbl.setText(
+                "Введите название/исполнителя или выберите жанр/настроение."
+            )
             return
         if self.online_worker is not None and self.online_worker.isRunning():
             return
@@ -6549,9 +6579,23 @@ class KraiMainWindow(QMainWindow):
             return
         self.online_search_button.setEnabled(False)
         self.online_cancel_button.setEnabled(True)
-        self.online_status_lbl.setText("Ищем музыку в выбранных источниках…")
+        active_filters = []
+        if selected_genre:
+            active_filters.append(f"жанр: {selected_genre}")
+        if selected_mood:
+            active_filters.append(f"настроение: {selected_mood}")
+        suffix = " · " + ", ".join(active_filters) if active_filters else ""
+        self.online_status_lbl.setText("Ищем музыку в выбранных источниках…" + suffix)
         self.online_results_list.clear()
-        worker = OnlineSearchWorker(enabled_providers, provider_key, query, self)
+        search_filters = {
+            "genre": selected_genre,
+            "mood": selected_mood,
+            "match_field": str(self.online_search_field_combo.currentData() or "any"),
+        }
+        worker = OnlineSearchWorker(
+            enabled_providers, provider_key, query, self,
+            filters=search_filters,
+        )
         worker.results_ready.connect(self._on_online_results_ready)
         worker.finished.connect(self._on_online_search_finished)
         self.online_worker = worker
