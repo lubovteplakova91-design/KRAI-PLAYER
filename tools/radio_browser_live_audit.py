@@ -14,6 +14,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Script execution puts tools/ first on sys.path; import the production package
+# from the repository root exactly as the application does.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 
 def _write(path: Path, record: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
