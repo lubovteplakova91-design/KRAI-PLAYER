@@ -2821,6 +2821,37 @@ class KraiMainWindow(QMainWindow):
         if url and (self.iptv_import_worker is None or not self.iptv_import_worker.isRunning()):
             self._start_iptv_import("epg", url)
 
+
+    def _on_iptv_playlist_interval_changed(self, _index):
+        minutes = int(self.iptv_playlist_refresh_combo.currentData() or 0)
+        self.db.set_setting("iptv_playlist_refresh_minutes", str(minutes))
+        self.iptv_playlist_refresh_timer.stop()
+        if minutes > 0:
+            self.iptv_playlist_refresh_timer.start(minutes * 60 * 1000)
+
+    def _refresh_iptv_sources_auto(self):
+        if self.iptv_refresh_queue or (self.iptv_import_worker is not None and self.iptv_import_worker.isRunning()):
+            return
+        sources = [
+            source for source in sorted(self.iptv_library.sources(), key=lambda item: int(item.get("priority", 0)))
+            if source.get("enabled", True) and source.get("kind") in ("m3u", "local")
+        ]
+        self.iptv_refresh_queue = [str(source.get("id")) for source in sources]
+        self._load_next_iptv_source()
+
+    def _load_next_iptv_source(self):
+        if self.iptv_import_worker is not None and self.iptv_import_worker.isRunning():
+            return
+        if not self.iptv_refresh_queue:
+            return
+        source_id = self.iptv_refresh_queue.pop(0)
+        source = next((item for item in self.iptv_library.sources() if str(item.get("id")) == source_id), None)
+        if not source or not source.get("enabled", True):
+            QTimer.singleShot(0, self._load_next_iptv_source)
+            return
+        kind = "local_playlist" if source.get("kind") == "local" else "playlist"
+        self._start_iptv_import(kind, str(source.get("url") or ""), source_id=source_id)
+
     def _refresh_iptv_sources(self):
         if not hasattr(self, "iptv_sources_list"):
             return
@@ -2909,19 +2940,8 @@ class KraiMainWindow(QMainWindow):
         source = item.data(Qt.UserRole) if item is not None else None
         if not source:
             return
-        if source.get("kind") == "local":
-            try:
-                from ..core.iptv import load_m3u_file
-                channels = load_m3u_file(str(source.get("url") or ""))
-                self.iptv_library.replace_source_channels(source, channels)
-                self.iptv_channels = self.iptv_library.channels()
-                self._refresh_iptv_lists()
-                self.iptv_status_lbl.setText(f"Локальный источник обновлён: {len(channels)} каналов.")
-            except Exception as exc:
-                self.iptv_status_lbl.setText("Ошибка локального источника: " + str(exc))
-            return
-        self.iptv_pending_source_id = str(source.get("id") or "")
-        self._start_iptv_import("playlist", str(source.get("url") or ""), source_id=str(source.get("id") or ""))
+        kind = "local_playlist" if source.get("kind") == "local" else "playlist"
+        self._start_iptv_import(kind, str(source.get("url") or ""), source_id=str(source.get("id") or ""))
 
     def _on_iptv_auto_start_changed(self, enabled):
         self.db.set_setting("iptv_auto_start_last", "1" if enabled else "0")
@@ -3145,6 +3165,7 @@ class KraiMainWindow(QMainWindow):
         worker = IPTVImportWorker(kind, url, self)
         worker.completed.connect(self._on_iptv_import_completed)
         worker.finished.connect(lambda: setattr(self, "iptv_import_worker", None))
+        worker.finished.connect(self._load_next_iptv_source)
         self.iptv_import_worker = worker
         worker.start()
 
@@ -3152,7 +3173,7 @@ class KraiMainWindow(QMainWindow):
         if error:
             self.iptv_status_lbl.setText("Ошибка источника: " + error)
             return
-        if kind in ("playlist", "russian_catalog"):
+        if kind in ("playlist", "local_playlist", "russian_catalog"):
             channels = [item.as_dict() if hasattr(item, "as_dict") else dict(item) for item in result]
             source_id = str(getattr(self, "iptv_pending_source_id", "") or "")
             source_url = str(getattr(self, "iptv_pending_source_url", "") or "")
@@ -3186,17 +3207,12 @@ class KraiMainWindow(QMainWindow):
         if not path:
             return
         try:
-            from ..core.iptv import load_m3u_file
-            channels = load_m3u_file(path)
             source = next((item for item in self.iptv_library.sources()
                            if item.get("kind") == "local" and str(item.get("url")) == os.path.abspath(path)), None)
             if source is None:
                 source = self.iptv_library.add_source(os.path.basename(path), os.path.abspath(path), kind="local")
-            self.iptv_library.replace_source_channels(source, channels)
-            self.iptv_channels = self.iptv_library.channels()
             self._refresh_iptv_sources()
-            self._refresh_iptv_lists()
-            self.iptv_status_lbl.setText(f"Плейлист загружен: {len(channels)} каналов.")
+            self._start_iptv_import("local_playlist", os.path.abspath(path), source_id=str(source.get("id") or ""))
         except Exception as exc:
             self.iptv_status_lbl.setText("Ошибка плейлиста: " + str(exc))
 
