@@ -5934,7 +5934,9 @@ class KraiMainWindow(QMainWindow):
     def _active_background_workers(self):
         return [
             worker
-            for worker in (self.online_worker, self.scanner)
+            for worker in (
+                self.online_worker, self.online_test_worker, self.scanner
+            )
             if worker is not None and worker.isRunning()
         ]
 
