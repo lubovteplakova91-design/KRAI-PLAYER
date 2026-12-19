@@ -102,7 +102,7 @@ def test_online_search_refresh_restores_marker_for_already_playing_stream():
 
 
 
-def test_playing_marker_delegate_paints_white_bar_without_affecting_inactive_rows():
+def test_playing_marker_delegate_paints_full_row_without_white_sidebar():
     app = _app()
     playlist = QListWidget()
     delegate = PlayingTrackIndicatorDelegate(playlist)
@@ -121,7 +121,7 @@ def test_playing_marker_delegate_paints_white_bar_without_affecting_inactive_row
     painter = QPainter(image)
     delegate.paint(painter, option, playlist.model().index(0, 0))
     painter.end()
-    assert image.pixelColor(3, 22) == QColor("#FFFFFF")
+    assert image.pixelColor(3, 22) == QColor("#344B5C")
     assert image.pixelColor(12, 22) != QColor("#FFFFFF")
 
     item.setData(delegate.PLAYING_ROLE, False)
