@@ -162,3 +162,36 @@ def test_authorized_iptv_audit_channel_selector_accepts_http_and_https():
     assert {item["name"] for item in selected} == {"Secure", "HTTP"}
     assert "News" in categories
     assert "Sports" in categories
+
+
+
+@pytest.mark.parametrize(
+    "scheme",
+    ["http", "https", "rtsp", "rtsps", "rtmp", "rtmps", "rtp", "udp", "mms", "mmsh", "mmsu", "srt"],
+)
+def test_m3u_parser_accepts_supported_libvlc_network_stream_schemes(scheme):
+    channels = parse_m3u(
+        f"#EXTM3U\\n#EXTINF:-1,Channel\\n{scheme}://media.example/live\\n"
+    )
+    assert len(channels) == 1
+    assert channels[0].url.startswith(f"{scheme}://")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///C:/Windows/win.ini",
+        "smb://media.example/share/channel",
+        "javascript://media.example/channel",
+        "rtsp://user:password@media.example/live",
+    ],
+)
+def test_m3u_parser_rejects_local_or_credentialed_unsupported_stream_urls(url):
+    assert parse_m3u(f"#EXTM3U\\n#EXTINF:-1,Channel\\n{url}\\n") == []
+
+
+def test_vlc_stream_url_identity_keeps_case_sensitive_rtsp_paths():
+    assert stream_url_identity("rtsp://MEDIA.EXAMPLE:554/Live") == "rtsp://media.example/Live"
+    assert stream_url_identity("rtsp://media.example/Live") != stream_url_identity(
+        "rtsp://media.example/live"
+    )
