@@ -81,7 +81,11 @@ jobs:
           # Ensure the diagnostic interpreter can import python-vlc before
           # probing the installed LibVLC runtime. The app itself bundles VLC.
           python -m pip install --disable-pip-version-check "python-vlc>=3.0.20123,<4"
-          python -c "import vlc; print('python-vlc diagnostic module:', vlc.__file__)"
+          # Inspect the wrapper's module spec without importing it. Importing
+          # python-vlc loads libvlc.dll immediately; the live audit imports it
+          # only after the installed VLC directory is registered.
+          python -c "import importlib.util, sys; spec=importlib.util.find_spec('vlc'); print('python-vlc wrapper:', spec.origin if spec else 'missing'); sys.exit(0 if spec else 1)"
+          if ($LASTEXITCODE -ne 0) { throw "python-vlc diagnostic module is not installed." }
           # Live Radio Browser API and real LibVLC stream-decode check.
           New-Item -ItemType File -Force -Path release/radio-browser-live-audit.jsonl | Out-Null
           python tools/radio_browser_live_audit.py --output release/radio-browser-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
@@ -119,6 +123,17 @@ jobs:
           & $buildPython tools/iptv_live_audit.py --output release/iptv-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
           $iptvAuditExitCode = $LASTEXITCODE
           if ($iptvAuditExitCode -ne 0) { Write-Warning "IPTV live audit exited with code $iptvAuditExitCode; preserving partial diagnostics." }
+          $iptvAuditRecords = @(Get-Content release/iptv-live-audit.jsonl | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+          $iptvSummary = $iptvAuditRecords | Where-Object { $_.type -eq "summary" } | Select-Object -Last 1
+          if ($null -eq $iptvSummary) { throw "IPTV audit did not write a summary record." }
+          if (!$env:KRAI_IPTV_AUTHORIZED_PLAYLIST_URL) {
+            if ($iptvSummary.acceptance_status -ne "skipped_no_authorized_playlist") {
+              throw "IPTV audit did not report the expected no-authorized-playlist skip status."
+            }
+            Write-Warning "IPTV live playback was not tested: no authorized operator playlist was configured."
+          } else {
+            Write-Host "IPTV live audit status: $($iptvSummary.acceptance_status)"
+          }
           $global:LASTEXITCODE = 0
           $uninstaller = Join-Path $installDir "unins000.exe"
           if (!(Test-Path $uninstaller)) { throw "Inno Setup uninstaller is missing." }
