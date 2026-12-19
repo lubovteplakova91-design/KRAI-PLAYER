@@ -1368,10 +1368,9 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
         message_id = int(msg.message)
         video_window = getattr(self._owner, "_fullscreen_window", None)
 
-        # Handle volume hardware keys at the application native-filter level,
-        # before LibVLC's child HWND or Windows' default app-command routing can
-        # change the system endpoint as well. This keeps KRAI volume independent
-        # and guarantees a single two-percent LibVLC adjustment.
+        # Handle hardware volume keys before LibVLC's child HWND or Windows'
+        # default app-command routing can apply a parallel gain. KRAI then
+        # deliberately updates the master endpoint, with LibVLC at unity gain.
         volume_command = None
         if message_id == 0x0319:  # WM_APPCOMMAND
             volume_command = _decode_native_media_command(
@@ -5344,6 +5343,7 @@ class KraiMainWindow(QMainWindow):
             ("particles", "✧  Particles"),
             ("pulse", "●  Bass Pulse"),
             ("minimal", "／  Minimal"),
+            ("fire", "✦  Fire / Flame"),
         )
         for style_name, label in choices:
             action = menu.addAction(label)
