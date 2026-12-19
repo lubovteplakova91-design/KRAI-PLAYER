@@ -1693,19 +1693,53 @@ class KraiMainWindow(QMainWindow):
         super().showEvent(event)
         # Follow monitor/DPI changes; Qt may recreate native video HWNDs when
         # the window crosses screens, so remeasure and bind after that event.
-        handle = self.windowHandle()
-        if handle is not None and getattr(self, "_screen_signal_window", None) is not handle:
-            try:
-                handle.screenChanged.connect(self._on_main_window_screen_changed)
-                self._screen_signal_window = handle
-            except (RuntimeError, AttributeError):
-                logger.debug("Could not connect fullscreen screen-change signal", exc_info=True)
+        # Defer QWindow.signal hookup until the native show/WM_SIZE dispatch
+        # has completed. On Windows screenChanged can fire from inside showEvent;
+        # querying HWND/layout or repositioning a tool window re-entrantly there
+        # can crash Qt's native window procedure.
+        if not getattr(self, "_screen_tracking_connect_pending", False):
+            self._screen_tracking_connect_pending = True
+            QTimer.singleShot(0, self._connect_main_window_screen_tracking)
         # The first visible page gets its final size only after QMainWindow's
         # show/layout pass. Re-activate nested layouts and bind LibVLC to the
         # surface that is actually on screen; construction-time geometry can
         # still be the pre-show, zero-sized placeholder.
         if getattr(self, "_current_page_key", "video") == "video":
             self._schedule_video_page_layout_sync()
+
+    def _connect_main_window_screen_tracking(self):
+        self._screen_tracking_connect_pending = False
+        if getattr(self, "_shutdown_requested", False):
+            return False
+        try:
+            handle = self.windowHandle()
+            if handle is None or getattr(self, "_screen_signal_window", None) is handle:
+                return False
+            handle.screenChanged.connect(self._queue_main_window_screen_changed)
+            self._screen_signal_window = handle
+            return True
+        except (RuntimeError, AttributeError):
+            logger.debug("Could not connect fullscreen screen-change signal", exc_info=True)
+            return False
+
+    def _queue_main_window_screen_changed(self, screen):
+        # Coalesce to the latest monitor and run only after Qt completes its
+        # native QWindow::screenChanged event.
+        self._pending_main_window_screen = screen
+        timer = getattr(self, "_screen_change_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(0)
+            timer.timeout.connect(self._apply_pending_main_window_screen_change)
+            self._screen_change_timer = timer
+        timer.start()
+
+    def _apply_pending_main_window_screen_change(self):
+        screen = getattr(self, "_pending_main_window_screen", None)
+        self._pending_main_window_screen = None
+        if screen is not None:
+            self._on_main_window_screen_changed(screen)
 
     def _on_main_window_screen_changed(self, screen):
         logger.info(
