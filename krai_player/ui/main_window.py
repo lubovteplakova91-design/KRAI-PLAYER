@@ -5144,14 +5144,20 @@ class KraiMainWindow(QMainWindow):
             "stream_url": stream_url,
             "duration_ms": 0,
         }
-        self._set_radio_playing_state(False)
         self.engine.load_and_play(stream_url, media_info, resume_ms=0)
-        self.radio_now_playing_lbl.setText(
-            "Подключаемся к станции: " + media_info["title"]
-        )
-        self.radio_status_lbl.setText(
-            "Подключаемся к потоку через LibVLC: " + media_info["title"]
-        )
+        # Keep playback orchestration usable before the radio page is built;
+        # UI feedback is optional, the shared LibVLC load is not.
+        now_playing_label = getattr(self, "radio_now_playing_lbl", None)
+        if now_playing_label is not None:
+            self._set_radio_playing_state(False)
+            now_playing_label.setText(
+                "Подключаемся к станции: " + media_info["title"]
+            )
+        status_label = getattr(self, "radio_status_lbl", None)
+        if status_label is not None:
+            status_label.setText(
+                "Подключаемся к потоку через LibVLC: " + media_info["title"]
+            )
 
     def open_selected_radio_homepage(self):
         station = self._selected_radio_station()
