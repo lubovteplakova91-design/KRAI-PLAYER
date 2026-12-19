@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Iterable
-from urllib.parse import parse_qsl, urljoin, urlparse
+from urllib.parse import parse_qsl, urljoin, urlparse, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 import json
 import csv
@@ -46,6 +46,8 @@ class IPTVChannel:
     language: str = ""
     source: str = ""
     availability_status: str = "Не проверен"
+    # Keep the source tvg-name distinct from the user-facing EXTINF title.
+    tvg_name: str = ""
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -97,6 +99,27 @@ def _safe_http_url(value: str, *, base_url: str = "") -> str:
     if parsed.username or parsed.password:
         raise IPTVError("URL с логином или паролем не принимаются; используйте безопасную авторизацию источника.")
     return url
+
+
+def stream_url_identity(value: str) -> str:
+    """Normalize case-insensitive URL parts but preserve case-sensitive paths/queries."""
+    raw = str(value or "").strip()
+    parsed = urlsplit(raw)
+    scheme = parsed.scheme.casefold()
+    host = parsed.hostname
+    if scheme not in _ALLOWED_SCHEMES or not host:
+        return raw.casefold()
+    try:
+        port = parsed.port
+    except ValueError:
+        return raw.casefold()
+    normalized_host = host.casefold()
+    if ":" in normalized_host and not normalized_host.startswith("["):
+        normalized_host = f"[{normalized_host}]"
+    default_port = 80 if scheme == "http" else 443
+    if port is not None and port != default_port:
+        normalized_host += f":{port}"
+    return urlunsplit((scheme, normalized_host, parsed.path, parsed.query, ""))
 
 
 def _parse_extinf(line: str) -> tuple[dict, str]:
@@ -151,9 +174,10 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
             continue
         try:
             url = _safe_http_url(line, base_url=source)
-            if _is_tokenized_or_xtream_url(url):
-                pending = None
-                continue
+            # Signed/query-token and operator-supplied Xtream-style URLs are valid
+            # playlist entries. The user owns the playlist and the UI separately
+            # requires an explicit rights attestation before starting a channel.
+            # URL userinfo (user:password@host) remains rejected by _safe_http_url.
         except IPTVError:
             pending = None
             continue
@@ -189,6 +213,7 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
             language=str(attrs.get("tvg-language") or inferred_language)[:80],
             source=source,
             availability_status="Не проверен",
+            tvg_name=str(attrs.get("tvg-name") or "")[:300],
         ))
         pending = None
         if len(channels) >= MAX_CHANNELS:
@@ -196,7 +221,10 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
     return channels
 
 
-def fetch_text(url: str, *, max_bytes: int, timeout: float = 12.0) -> str:
+def fetch_text(
+    url: str, *, max_bytes: int, timeout: float = 12.0,
+    fallback_encoding: str | None = None,
+) -> str:
     """Download a bounded UTF-8 document, including XMLTV gzip files."""
     safe_url = _safe_http_url(url)
     request = Request(safe_url, headers={
@@ -224,12 +252,21 @@ def fetch_text(url: str, *, max_bytes: int, timeout: float = 12.0) -> str:
     try:
         return payload.decode("utf-8-sig")
     except UnicodeDecodeError:
+        if fallback_encoding:
+            try:
+                return payload.decode(fallback_encoding)
+            except (LookupError, UnicodeDecodeError):
+                pass
         return payload.decode("utf-8", errors="replace")
 
 
 def load_m3u_url(url: str, timeout: float = 12.0) -> list[IPTVChannel]:
     safe_url = _safe_http_url(url)
-    return parse_m3u(fetch_text(safe_url, max_bytes=MAX_PLAYLIST_BYTES, timeout=timeout), source=safe_url)
+    content = fetch_text(
+        safe_url, max_bytes=MAX_PLAYLIST_BYTES, timeout=timeout,
+        fallback_encoding="cp1251",
+    )
+    return parse_m3u(content, source=safe_url)
 
 
 def load_m3u_file(path: str | Path) -> list[IPTVChannel]:
@@ -472,7 +509,18 @@ class IPTVLibrary:
         else:
             safe_url = _safe_http_url(url)
         values = self.sources()
-        if any(str(item.get("url") or "").casefold() == safe_url.casefold() for item in values):
+        source_key = (
+            safe_url.casefold() if kind == "local"
+            else stream_url_identity(safe_url)
+        )
+        if any(
+            (
+                str(item.get("url") or "").casefold()
+                if item.get("kind") == "local"
+                else stream_url_identity(str(item.get("url") or ""))
+            ) == source_key
+            for item in values
+        ):
             raise IPTVError("Этот IPTV-источник уже добавлен.")
         source = {
             "id": hashlib.sha256(safe_url.encode("utf-8")).hexdigest()[:16],
@@ -508,7 +556,7 @@ class IPTVLibrary:
             if str(item.get("source_id") or "") == source_id
         ]
         previous_by_url = {
-            str(item.get("url") or "").casefold(): item
+            stream_url_identity(str(item.get("url") or "")): item
             for item in previous if item.get("url")
         }
         incoming = []
@@ -520,7 +568,7 @@ class IPTVLibrary:
 
         previous_urls = set(previous_by_url)
         incoming_urls = {
-            str(item.get("url") or "").casefold()
+            stream_url_identity(str(item.get("url") or ""))
             for item in incoming if item.get("url")
         }
         playlist_changed = previous_urls != incoming_urls
@@ -535,7 +583,7 @@ class IPTVLibrary:
             "playback_duration_confirmed", "playing_duration_seconds",
         )
         for item in incoming:
-            url_key = str(item.get("url") or "").casefold()
+            url_key = stream_url_identity(str(item.get("url") or ""))
             old = previous_by_url.get(url_key)
             if old is not None:
                 for key in preserved_fields:
