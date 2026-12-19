@@ -28,6 +28,12 @@ MAX_XMLTV_BYTES = 15 * 1024 * 1024
 MAX_CHANNELS = 10000
 MAX_PROGRAMMES = 100000
 _ALLOWED_SCHEMES = {"http", "https"}
+# Network protocols supported by the bundled LibVLC input modules. Local file
+# URLs, SMB shares and arbitrary URI schemes are intentionally excluded.
+ALLOWED_STREAM_SCHEMES = frozenset({
+    "http", "https", "rtsp", "rtsps", "rtmp", "rtmps",
+    "rtp", "udp", "mms", "mmsh", "mmsu", "srt",
+})
 _ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
 
 
@@ -101,13 +107,32 @@ def _safe_http_url(value: str, *, base_url: str = "") -> str:
     return url
 
 
+def _safe_stream_url(value: str, *, base_url: str = "") -> str:
+    """Validate a remote VLC stream URL without allowing local-file or credential URLs."""
+    url = urljoin(base_url, str(value or "").strip()) if base_url else str(value or "").strip()
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.casefold()
+    if scheme not in ALLOWED_STREAM_SCHEMES or not parsed.netloc or not parsed.hostname:
+        raise IPTVError(
+            "Плейлист содержит неподдерживаемый URL потока. "
+            "Разрешены HTTP(S), RTSP(S), RTMP(S), RTP, UDP, MMS и SRT."
+        )
+    if parsed.username or parsed.password:
+        raise IPTVError("URL потока со встроенным логином или паролем не принимается.")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise IPTVError("В URL потока указан некорректный порт.") from exc
+    return url
+
+
 def stream_url_identity(value: str) -> str:
     """Normalize case-insensitive URL parts but preserve case-sensitive paths/queries."""
     raw = str(value or "").strip()
     parsed = urlsplit(raw)
     scheme = parsed.scheme.casefold()
     host = parsed.hostname
-    if scheme not in _ALLOWED_SCHEMES or not host:
+    if scheme not in ALLOWED_STREAM_SCHEMES or not host:
         return raw.casefold()
     try:
         port = parsed.port
@@ -116,8 +141,14 @@ def stream_url_identity(value: str) -> str:
     normalized_host = host.casefold()
     if ":" in normalized_host and not normalized_host.startswith("["):
         normalized_host = f"[{normalized_host}]"
-    default_port = 80 if scheme == "http" else 443
-    if port is not None and port != default_port:
+    default_ports = {
+        "http": 80, "https": 443, "rtsp": 554, "rtsps": 322,
+        "rtmp": 1935, "rtmps": 443,
+    }
+    default_port = default_ports.get(scheme)
+    if port is not None and default_port is not None and port != default_port:
+        normalized_host += f":{port}"
+    elif port is not None and default_port is None:
         normalized_host += f":{port}"
     return urlunsplit((scheme, normalized_host, parsed.path, parsed.query, ""))
 
@@ -173,7 +204,7 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
         if pending is None:
             continue
         try:
-            url = _safe_http_url(line, base_url=source)
+            url = _safe_stream_url(line, base_url=source)
             # Signed/query-token and operator-supplied Xtream-style URLs are valid
             # playlist entries. The user owns the playlist and the UI separately
             # requires an explicit rights attestation before starting a channel.
