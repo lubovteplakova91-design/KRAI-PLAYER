@@ -8,6 +8,7 @@ paywall circumvention or geo-restriction bypass are used.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import sys
@@ -35,6 +36,37 @@ from krai_player.core.iptv import (
 def emit(stream, **record):
     stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
     stream.flush()
+
+
+def _configure_vlc_runtime(vlc_dir, *, windows=None):
+    """Prepare bundled LibVLC paths before python-vlc resolves its DLL."""
+    is_windows = (os.name == "nt") if windows is None else bool(windows)
+    if not is_windows or not vlc_dir:
+        return None
+    directory = Path(vlc_dir).resolve()
+    library = directory / "libvlc.dll"
+    if not library.is_file():
+        raise RuntimeError(f"libvlc.dll not found in installed runtime: {library}")
+    os.environ["PYTHON_VLC_MODULE_PATH"] = str(directory)
+    os.environ["PYTHON_VLC_LIB_PATH"] = str(library)
+    os.environ["VLC_PLUGIN_PATH"] = str(directory / "plugins")
+    os.environ["PATH"] = str(directory) + os.pathsep + os.environ.get("PATH", "")
+    add_dll_directory = getattr(os, "add_dll_directory", None)
+    if callable(add_dll_directory):
+        return add_dll_directory(str(directory))
+    return None
+
+
+def _load_vlc_module(vlc_dir, *, windows=None, importer=None):
+    """Import LibVLC only after registering the installed directory with Windows."""
+    dll_cookie = _configure_vlc_runtime(vlc_dir, windows=windows)
+    loader = importer or importlib.import_module
+    try:
+        return loader("vlc"), dll_cookie
+    except Exception:
+        if dll_cookie is not None:
+            dll_cookie.close()
+        raise
 
 
 def _channel_categories(channel):
@@ -148,7 +180,7 @@ def select_test_channels(channels, limit=20):
         url = str(channel.get("url") or "").strip()
         identity = _channel_identity(channel)
         if (
-            not url.startswith("https://")
+            not url.startswith(("https://", "http://"))
             or url.casefold() in seen_urls
             or identity in seen_channels
         ):
@@ -214,15 +246,9 @@ def probe_channel(channel, vlc_dir, app, widget, test_pause_resume=False, second
     try:
         import numpy as np
         import soundcard as sc
-        import vlc
-
-        if os.name == "nt" and vlc_dir:
-            directory = str(Path(vlc_dir).resolve())
-            if not Path(directory, "libvlc.dll").is_file():
-                raise RuntimeError("libvlc.dll not found in installed runtime")
-            dll_cookie = os.add_dll_directory(directory)
-            os.environ["PATH"] = directory + os.pathsep + os.environ.get("PATH", "")
-            os.environ["VLC_PLUGIN_PATH"] = str(Path(directory, "plugins"))
+        # python-vlc loads libvlc.dll during import; configure the installed
+        # runtime and retain the DLL search cookie before that import happens.
+        vlc, dll_cookie = _load_vlc_module(vlc_dir)
 
         speaker = sc.default_speaker()
         if speaker is None:
