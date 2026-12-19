@@ -38,8 +38,11 @@ def _is_valid_window_handle(handle: int) -> bool:
         return False
 
 
+_VLC_DLL_DIRECTORY_HANDLES: dict[str, object] = {}
+
+
 def setup_vlc_environment() -> str | None:
-    """Locate bundled LibVLC runtime on Windows (PyInstaller frozen or local directory)."""
+    """Locate bundled LibVLC runtime and keep its Windows DLL search handle alive."""
     candidates = []
     if getattr(sys, "frozen", False):
         base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
@@ -61,10 +64,14 @@ def setup_vlc_environment() -> str | None:
             os.environ["PYTHON_VLC_LIB_PATH"] = str(libvlc)
             os.environ["VLC_PLUGIN_PATH"] = str(cand / "plugins")
             if hasattr(os, "add_dll_directory"):
-                try:
-                    os.add_dll_directory(str(cand))
-                except Exception:
-                    pass
+                directory_key = str(cand.resolve())
+                if directory_key not in _VLC_DLL_DIRECTORY_HANDLES:
+                    try:
+                        # Keep the returned handle alive for as long as LibVLC may
+                        # load dependent DLLs; dropping it unregisters the directory.
+                        _VLC_DLL_DIRECTORY_HANDLES[directory_key] = os.add_dll_directory(directory_key)
+                    except Exception:
+                        logger.exception("Could not register LibVLC DLL directory: %s", directory_key)
             os.environ["PATH"] = str(cand) + os.pathsep + os.environ.get("PATH", "")
             return str(cand)
     return None
