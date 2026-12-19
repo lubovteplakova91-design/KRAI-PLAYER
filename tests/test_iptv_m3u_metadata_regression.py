@@ -1,3 +1,5 @@
+import pytest
+
 from krai_player.core import iptv
 from krai_player.core.iptv import (
     IPTVLibrary, load_m3u_url, parse_m3u, stream_url_identity,
