@@ -6,11 +6,11 @@ name: Windows build
 # The stable release branch remains serialized.
 concurrency:
   group: krai-windows-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' || github.ref == 'refs/heads/audit-visualizer-nonblocking-20261218-v3' || github.ref == 'refs/heads/fix/iptv-m3u-metadata-20261218' }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' || github.ref == 'refs/heads/audit-visualizer-nonblocking-20261218-v3' || github.ref == 'refs/heads/fix/iptv-m3u-metadata-20261218' || github.ref == 'refs/heads/fix/radio-premium-silver-ui-20261220' }}
 
 on:
   push:
-    branches: ["krai-release-20261216", "audit-repair-20261217", "online-music-acceptance-20261217", "feature/iptv-phase1-20261217", "audit-visualizer-nonblocking-20261218-v3", "fix/iptv-m3u-metadata-20261218"]
+    branches: ["krai-release-20261216", "audit-repair-20261217", "online-music-acceptance-20261217", "feature/iptv-phase1-20261217", "audit-visualizer-nonblocking-20261218-v3", "fix/iptv-m3u-metadata-20261218", "fix/radio-premium-silver-ui-20261220"]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -34,13 +34,39 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install pytest pytest-qt
+      - name: Prepare Segoe UI for Qt offscreen rendering
+        shell: pwsh
+        run: |
+          $fontDir = python -c "import pathlib, PySide6; print(pathlib.Path(PySide6.__file__).parent / 'lib' / 'fonts')"
+          New-Item -ItemType Directory -Path $fontDir -Force | Out-Null
+          $windowsFonts = Join-Path $env:WINDIR "Fonts"
+          $requiredFont = Join-Path $windowsFonts "segoeui.ttf"
+          if (!(Test-Path $requiredFont)) { throw "Segoe UI font is missing from the Windows runner: $requiredFont" }
+          foreach ($font in @("segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf", "seguisb.ttf")) {
+            $source = Join-Path $windowsFonts $font
+            if (Test-Path $source) { Copy-Item $source (Join-Path $fontDir $font) -Force }
+          }
+          $env:QT_QPA_PLATFORM = "offscreen"
+          python -c "from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QFontDatabase; app = QApplication([]); families = QFontDatabase.families(); print('Qt offscreen font families:', families); assert any(name.casefold() == 'segoe ui' for name in families), 'Segoe UI was not loaded by Qt'"
       - name: Compile application package
         run: python -m compileall -q .
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          Write-Host "Running targeted fullscreen/VideoSurface integration regressions first"
+          Write-Host "Running Online Radio UI regressions at 100%, 125% and 150% DPI"
+          foreach ($scale in @("1.0", "1.25", "1.5")) {
+            $env:QT_SCALE_FACTOR = $scale
+            $env:KRAI_RADIO_SCREENSHOT_DIR = "release/online-radio/$scale"
+            python -m pytest -q tests/test_radio_ui.py
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Remove-Item Env:QT_SCALE_FACTOR -ErrorAction SilentlyContinue
+          Remove-Item Env:KRAI_RADIO_SCREENSHOT_DIR -ErrorAction SilentlyContinue
+          Write-Host "Running Radio Browser, worker and library regressions"
+          python -m pytest -q tests/test_radio_browser.py tests/test_online_radio_queue_isolation.py tests/test_radio_library.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Running targeted fullscreen/VideoSurface integration regressions"
           python -m pytest -vv --tb=short -x tests/test_video_output_lifecycle.py -k "fullscreen or qt_native_video_surface_layout_survives_20 or video_page_and_music_equalizer_have_disjoint_widget_ownership"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest -vv
@@ -167,8 +193,15 @@ jobs:
             throw "IPTV live acceptance failed; inspect release/iptv-live-audit.jsonl for channel-level evidence."
           }
           Write-Host "Installer install, application launch, VLC runtime and uninstall checks passed."
+      - name: Upload Online Radio offscreen screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: online-radio-windows-offscreen-screenshots
+          path: release/online-radio/
+          if-no-files-found: warn
       - name: Upload offline installer
-        if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/krai-release-20261216' || github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' || github.ref == 'refs/heads/audit-visualizer-nonblocking-20261218-v3' || github.ref == 'refs/heads/fix/iptv-m3u-metadata-20261218')))
+        if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/krai-release-20261216' || github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' || github.ref == 'refs/heads/audit-visualizer-nonblocking-20261218-v3' || github.ref == 'refs/heads/fix/iptv-m3u-metadata-20261218' || github.ref == 'refs/heads/fix/radio-premium-silver-ui-20261220')))
         uses: actions/upload-artifact@v4
         with:
           name: KRAI-PLAYER-windows-x64-installer

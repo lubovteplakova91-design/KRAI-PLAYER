@@ -1,11 +1,87 @@
 import os
 import math
 from PySide6.QtCore import Qt, Signal, QTimer, QRectF, QPointF, QEvent
-from PySide6.QtGui import QPainter, QColor, QLinearGradient, QRadialGradient, QPixmap, QFont, QBrush, QPen, QPainterPath, QPolygonF
+from PySide6.QtGui import QPainter, QColor, QLinearGradient, QRadialGradient, QPixmap, QFont, QBrush, QPen, QPainterPath, QPolygonF, QIcon
 from PySide6.QtWidgets import (
     QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QGraphicsDropShadowEffect, QSplashScreen
 )
+
+
+def make_premium_icon(name: str, color: str = "#EAF0F5", size: int = 24) -> QIcon:
+    """Create a crisp, font-independent vector icon for compact premium controls."""
+    size = max(16, int(size))
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform)
+    painter.scale(size / 24.0, size / 24.0)
+
+    ink = QColor(color)
+    pen = QPen(ink, 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
+
+    if name == "search":
+        painter.drawEllipse(QRectF(3.8, 3.8, 12.2, 12.2))
+        painter.drawLine(QPointF(13.2, 13.2), QPointF(20.3, 20.3))
+    elif name == "stop":
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(ink)
+        painter.drawRoundedRect(QRectF(6.0, 6.0, 12.0, 12.0), 1.8, 1.8)
+    elif name == "play":
+        path = QPainterPath()
+        path.moveTo(7.0, 4.5)
+        path.lineTo(19.2, 12.0)
+        path.lineTo(7.0, 19.5)
+        path.closeSubpath()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(ink)
+        painter.drawPath(path)
+    elif name in ("favorite", "favorite-active"):
+        points = []
+        for index in range(10):
+            radius = 8.7 if index % 2 == 0 else 3.9
+            angle = -math.pi / 2.0 + index * math.pi / 5.0
+            points.append(QPointF(
+                12.0 + math.cos(angle) * radius,
+                12.0 + math.sin(angle) * radius,
+            ))
+        path = QPainterPath()
+        path.addPolygon(QPolygonF(points))
+        path.closeSubpath()
+        if name == "favorite-active":
+            painter.setBrush(ink)
+        painter.drawPath(path)
+    elif name in ("trash", "clear"):
+        painter.drawLine(QPointF(4.5, 6.5), QPointF(19.5, 6.5))
+        painter.drawLine(QPointF(9.0, 4.0), QPointF(15.0, 4.0))
+        painter.drawLine(QPointF(7.0, 8.5), QPointF(8.0, 20.0))
+        painter.drawLine(QPointF(17.0, 8.5), QPointF(16.0, 20.0))
+        painter.drawLine(QPointF(8.0, 20.0), QPointF(16.0, 20.0))
+        painter.drawLine(QPointF(10.0, 10.0), QPointF(10.5, 17.5))
+        painter.drawLine(QPointF(14.0, 10.0), QPointF(13.5, 17.5))
+    elif name in ("open", "external-link"):
+        painter.drawRoundedRect(QRectF(3.5, 8.5, 12.0, 12.0), 1.2, 1.2)
+        painter.drawLine(QPointF(10.0, 14.0), QPointF(20.0, 4.0))
+        painter.drawLine(QPointF(14.0, 4.0), QPointF(20.0, 4.0))
+        painter.drawLine(QPointF(20.0, 4.0), QPointF(20.0, 10.0))
+    elif name == "refresh":
+        painter.drawArc(QRectF(4.0, 4.0, 16.0, 16.0), 35 * 16, 292 * 16)
+        arrow = QPainterPath()
+        arrow.moveTo(16.8, 3.9)
+        arrow.lineTo(21.0, 5.4)
+        arrow.lineTo(17.5, 8.3)
+        arrow.closeSubpath()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(ink)
+        painter.drawPath(arrow)
+    else:
+        painter.drawEllipse(QRectF(5.0, 5.0, 14.0, 14.0))
+
+    painter.end()
+    return QIcon(pixmap)
 
 
 def apply_neon_glow(widget: QWidget, color: str = "#C7D2DC", blur: int = 24):

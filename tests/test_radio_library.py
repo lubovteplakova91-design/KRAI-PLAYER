@@ -76,3 +76,19 @@ def test_library_rejects_non_http_streams_and_missing_identity():
             pass
         else:
             raise AssertionError("unsafe or incomplete station must be rejected")
+
+
+
+def test_history_clear_persists_and_is_idempotent():
+    db = FakeDatabase()
+    library = RadioLibrary(db)
+    library.record_playback(station(title="First"))
+    library.record_playback(station(
+        "00000000-0000-4000-8000-000000000002", "Second"
+    ))
+
+    assert library.clear_history() == 2
+    assert library.history() == []
+    restored = RadioLibrary(db)
+    assert restored.history() == []
+    assert restored.clear_history() == 0
