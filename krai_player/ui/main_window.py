@@ -5056,6 +5056,7 @@ class KraiMainWindow(QMainWindow):
         playable = bool(
             station and str(station.get("stream_url") or "").startswith(("http://", "https://"))
         )
+        station_uuid = str((station or {}).get("station_uuid") or "")
         current_station_uuid = str(
             getattr(self, "current_radio_station", {}).get("station_uuid") or ""
         )
@@ -5071,7 +5072,6 @@ class KraiMainWindow(QMainWindow):
         self.radio_play_button.setEnabled(playable and not is_current_playing)
         homepage = str((station or {}).get("source_url") or "")
         self.radio_open_button.setEnabled(homepage.startswith(("http://", "https://")))
-        station_uuid = str((station or {}).get("station_uuid") or "")
         is_favorite = bool(station_uuid and self.radio_library.is_favorite(station_uuid))
         in_favorites = self.radio_tabs.currentIndex() == 1
 
