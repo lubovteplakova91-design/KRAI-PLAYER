@@ -171,7 +171,7 @@ def test_authorized_iptv_audit_channel_selector_accepts_http_and_https():
 )
 def test_m3u_parser_accepts_supported_libvlc_network_stream_schemes(scheme):
     channels = parse_m3u(
-        f"#EXTM3U\\n#EXTINF:-1,Channel\\n{scheme}://media.example/live\\n"
+        f"#EXTM3U\n#EXTINF:-1,Channel\n{scheme}://media.example/live\n"
     )
     assert len(channels) == 1
     assert channels[0].url.startswith(f"{scheme}://")
@@ -187,7 +187,7 @@ def test_m3u_parser_accepts_supported_libvlc_network_stream_schemes(scheme):
     ],
 )
 def test_m3u_parser_rejects_local_or_credentialed_unsupported_stream_urls(url):
-    assert parse_m3u(f"#EXTM3U\\n#EXTINF:-1,Channel\\n{url}\\n") == []
+    assert parse_m3u(f"#EXTM3U\n#EXTINF:-1,Channel\n{url}\n") == []
 
 
 def test_vlc_stream_url_identity_keeps_case_sensitive_rtsp_paths():
