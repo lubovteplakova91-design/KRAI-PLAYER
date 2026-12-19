@@ -463,6 +463,7 @@ class NeonVisualizerWidget(QWidget):
         "circular": "CIRCULAR",
         "particles": "PARTICLES",
         "minimal": "MINIMAL",
+        "fire": "FIRE / FLAME",
     }
 
     style_changed = Signal(str)
@@ -959,6 +960,97 @@ class NeonVisualizerWidget(QWidget):
                 painter.setBrush(QColor(192,220,239,alpha))
                 painter.drawEllipse(QPointF(x+drift,y),size,size)
 
+    def _draw_fire(self, painter, w, h):
+        """Draw a responsive 32-band flame spectrum with animated tongues and sparks."""
+        left, right, top, bottom = 16.0, 16.0, 32.0, 20.0
+        plot_w = max(1.0, w - left - right)
+        plot_h = max(1.0, h - top - bottom)
+        base_y = top + plot_h
+        gap = max(2.0, min(5.0, plot_w * 0.005))
+        flame_w = max(2.5, (plot_w - gap * 31) / 32.0)
+
+        # Subtle heat lines keep the effect readable on the existing dark glass.
+        for fraction in (0.33, 0.66):
+            y = top + plot_h * fraction
+            painter.setPen(QPen(QColor(255, 115, 48, 18), 1.0, Qt.DotLine))
+            painter.drawLine(QPointF(left, y), QPointF(w - right, y))
+
+        for index, value in enumerate(self.bars):
+            x = left + index * (flame_w + gap)
+            energy = max(0.015, min(1.0, float(value)))
+            sway = math.sin(self._phase * 2.4 + index * 0.71)
+            flicker = 0.88 + 0.12 * math.sin(self._phase * 5.2 + index * 1.37)
+            flame_h = plot_h * (0.12 + energy * 0.80) * flicker
+            center_x = x + flame_w * 0.5 + sway * flame_w * 0.10
+            tip_y = base_y - flame_h
+            width = flame_w * (0.88 + energy * 0.10)
+
+            outer = QPainterPath()
+            outer.moveTo(x, base_y)
+            outer.cubicTo(
+                x + width * 0.02, base_y - flame_h * 0.24,
+                center_x - width * 0.72, base_y - flame_h * 0.65,
+                center_x + sway * width * 0.12, tip_y,
+            )
+            outer.cubicTo(
+                center_x + width * 0.72, tip_y + flame_h * 0.26,
+                x + width * 0.98, base_y - flame_h * 0.24,
+                x + width, base_y,
+            )
+            outer.closeSubpath()
+
+            fire_gradient = QLinearGradient(0, tip_y, 0, base_y)
+            fire_gradient.setColorAt(0.0, QColor(255, 76, 35, 205))
+            fire_gradient.setColorAt(0.36, QColor(255, 119, 38, 232))
+            fire_gradient.setColorAt(0.74, QColor(255, 184, 67, 245))
+            fire_gradient.setColorAt(1.0, QColor(255, 226, 146, 248))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QBrush(fire_gradient))
+            painter.drawPath(outer)
+
+            # A narrower hot core gives the flame volume without obscuring
+            # neighbouring bands at compact-window widths.
+            core_width = width * 0.42
+            core_h = flame_h * (0.42 + energy * 0.16)
+            core_x = center_x - core_width * 0.5
+            core_y = base_y - core_h
+            core = QPainterPath()
+            core.moveTo(core_x, base_y)
+            core.cubicTo(
+                core_x - core_width * 0.08, base_y - core_h * 0.30,
+                center_x - core_width * 0.38, core_y + core_h * 0.30,
+                center_x, core_y,
+            )
+            core.cubicTo(
+                center_x + core_width * 0.38, core_y + core_h * 0.30,
+                core_x + core_width * 1.08, base_y - core_h * 0.30,
+                core_x + core_width, base_y,
+            )
+            core.closeSubpath()
+            core_gradient = QLinearGradient(0, core_y, 0, base_y)
+            core_gradient.setColorAt(0.0, QColor(255, 184, 77, 120))
+            core_gradient.setColorAt(1.0, QColor(255, 249, 202, 220))
+            painter.setBrush(QBrush(core_gradient))
+            painter.drawPath(core)
+
+            # Sparse embers rise only on active bands, following the phase.
+            if energy > 0.20:
+                for spark_index in range(2):
+                    travel = (self._phase * (0.7 + spark_index * 0.18)
+                              + index * 0.39 + spark_index * 1.7)
+                    spark_x = center_x + math.sin(travel) * flame_w * 0.34
+                    spark_y = base_y - flame_h * (0.42 + 0.20 * spark_index)
+                    spark_size = 0.8 + energy * 1.2
+                    alpha = int(55 + energy * 125)
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor(255, 195, 91, alpha))
+                    painter.drawEllipse(QPointF(spark_x, spark_y), spark_size, spark_size)
+
+        # A thin, restrained baseline ties the flame field to the glass panel.
+        painter.setPen(QPen(QColor(255, 178, 94, 72), 1.0))
+        painter.drawLine(QPointF(left, base_y), QPointF(w - right, base_y))
+
+
     def _draw_minimal(self, painter, w, h):
         left, right, top, bottom = 18.0, 18.0, 38.0, 26.0
         plot_w, plot_h = max(1.0,w-left-right), max(1.0,h-top-bottom)
@@ -999,6 +1091,7 @@ class NeonVisualizerWidget(QWidget):
             "circular": self._draw_circular,
             "particles": self._draw_particles,
             "minimal": self._draw_minimal,
+            "fire": self._draw_fire,
         }
         renderers.get(self._style, self._draw_metal_spectrum)(painter, w, h)
         painter.restore()
