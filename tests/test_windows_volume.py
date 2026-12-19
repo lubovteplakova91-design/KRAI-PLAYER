@@ -15,9 +15,16 @@ class FakeTimer:
 class FakeEngine:
     def __init__(self):
         self.volumes = []
+        self.muted = False
 
     def set_volume(self, value):
         self.volumes.append(value)
+
+    def is_muted(self):
+        return self.muted
+
+    def set_mute(self, value):
+        self.muted = bool(value)
 
 
 class FakeDatabase:
@@ -40,7 +47,7 @@ def make_owner(saved_volume="37"):
         db=FakeDatabase(saved_volume),
         engine=FakeEngine(),
     )
-    owner._set_volume_widgets = lambda value: setattr(owner, "displayed_volume", value)
+    owner._set_volume_widgets = lambda value, **_kwargs: setattr(owner, "displayed_volume", value)
     return owner
 
 
