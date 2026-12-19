@@ -27,13 +27,13 @@ def test_distinct_case_sensitive_paths_are_not_deduplicated():
 
 def test_operator_supplied_signed_and_xtream_style_urls_are_not_discarded():
     channels = parse_m3u(
-        '#EXTM3U\\n'
+        '#EXTM3U\n'
         '#EXTINF:-1 tvg-id="news.example" tvg-name="News HD" group-title="Новости",'
-        'Authorized News\\n'
-        'https://stream.example/live/operator/pass/42.ts?token=AbC123\\n'
+        'Authorized News\n'
+        'https://stream.example/live/operator/pass/42.ts?token=AbC123\n'
         '#EXTINF:-1 tvg-id="movies.example" tvg-name="Cinema",'
-        'Authorized Cinema\\n'
-        'https://cdn.example/channel/index.m3u8?signature=QwErTy\\n'
+        'Authorized Cinema\n'
+        'https://cdn.example/channel/index.m3u8?signature=QwErTy\n'
     )
     assert [item.name for item in channels] == ["Authorized News", "Authorized Cinema"]
     assert channels[0].tvg_name == "News HD"
@@ -86,8 +86,8 @@ def test_iptv_library_allows_case_sensitive_source_paths_and_resets_attestation(
 
 def test_network_m3u_falls_back_to_windows_1251(monkeypatch):
     payload = (
-        "#EXTM3U\\n#EXTINF:-1,Первый канал\\n"
-        "https://stream.example/live.m3u8\\n"
+        "#EXTM3U\n#EXTINF:-1,Первый канал\n"
+        "https://stream.example/live.m3u8\n"
     ).encode("cp1251")
 
     class FakeResponse:
