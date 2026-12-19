@@ -7861,11 +7861,23 @@ class KraiMainWindow(QMainWindow):
         self._sync_music_list_current_track()
         self._sync_online_list_current_track()
         media_info = getattr(self.engine, "current_media_info", {}) or {}
-        if (
-            media_info.get("provider") == "Radio Browser"
-            and state in ("paused", "stopped", "ended", "error")
-        ):
-            self._set_radio_playing_state(False)
+        if media_info.get("provider") == "Radio Browser":
+            if state == "playing":
+                try:
+                    player = self.engine.player
+                    vlc = self.engine.vlc
+                    confirmed = bool(
+                        player is not None
+                        and vlc is not None
+                        and player.get_state() == vlc.State.Playing
+                    )
+                except Exception:
+                    logger.exception("Could not confirm resumed Radio Browser playback")
+                    confirmed = False
+                if confirmed:
+                    self._set_radio_playing_state(True)
+            elif state in ("paused", "stopped", "ended", "error"):
+                self._set_radio_playing_state(False)
         # The WASAPI analyser only captures music output. Do not let video
         # playback start phase-only animation that could look like a live FFT.
         visualizer_active = (
