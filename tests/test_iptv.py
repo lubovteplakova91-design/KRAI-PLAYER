@@ -37,8 +37,17 @@ https://host.example/a/index.m3u8
     assert channels[0].url == "https://host.example/a/index.m3u8"
 
 
-@pytest.mark.parametrize("url", ["file:///etc/passwd", "rtsp://example/live", "javascript:alert(1)"])
-def test_parse_m3u_rejects_non_http_streams(url):
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///etc/passwd",
+        "smb://media.example/share/channel",
+        "ftp://media.example/live",
+        "javascript:alert(1)",
+        "rtsp://user:password@media.example/live",
+    ],
+)
+def test_parse_m3u_rejects_unsafe_or_credentialed_streams(url):
     assert parse_m3u(f"#EXTM3U\n#EXTINF:-1,Unsafe\n{url}\n") == []
 
 
