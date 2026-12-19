@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from PySide6.QtGui import QImage
 import sys
 import tempfile
 import time
@@ -116,6 +115,7 @@ def enrich_authorized_russian_channels(channels, public_russian_catalog):
 def _valid_png_snapshot(path):
     """Decode the snapshot instead of trusting an extension, signature or file size."""
     try:
+        from PySide6.QtGui import QImage
         image = QImage(str(path))
         return not image.isNull() and image.width() > 0 and image.height() > 0
     except (OSError, RuntimeError, TypeError, ValueError):
@@ -420,40 +420,41 @@ def main():
             epg_result["error"] = f"{type(exc).__name__}: {exc}"
 
     records = []
-    try:
-        from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import QApplication, QWidget
-        os.environ["QT_QPA_PLATFORM"] = "windows" if os.name == "nt" else "offscreen"
-        app = QApplication.instance() or QApplication([])
-        widget = QWidget()
-        widget.setAttribute(Qt.WA_NativeWindow, True)
-        widget.resize(960, 540)
-        widget.setWindowTitle("KRAI IPTV Live Audit")
-        widget.show()
-        app.processEvents()
-        pause_resume_tested = False
-        for channel in selected:
-            result = probe_channel(
-                channel, args.vlc_dir, app, widget,
-                test_pause_resume=False,
-                seconds=args.seconds,
-            )
-            if result.get("verified") and not pause_resume_tested:
-                # A failed first candidate must not prevent a later working
-                # channel from being used for the real pause/resume check.
-                pause_result = probe_channel(
+    if selected:
+        try:
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QApplication, QWidget
+            os.environ["QT_QPA_PLATFORM"] = "windows" if os.name == "nt" else "offscreen"
+            app = QApplication.instance() or QApplication([])
+            widget = QWidget()
+            widget.setAttribute(Qt.WA_NativeWindow, True)
+            widget.resize(960, 540)
+            widget.setWindowTitle("KRAI IPTV Live Audit")
+            widget.show()
+            app.processEvents()
+            pause_resume_tested = False
+            for channel in selected:
+                result = probe_channel(
                     channel, args.vlc_dir, app, widget,
-                    test_pause_resume=True,
+                    test_pause_resume=False,
                     seconds=args.seconds,
                 )
-                result["pause_confirmed"] = bool(pause_result.get("pause_confirmed"))
-                result["resume_confirmed"] = bool(pause_result.get("resume_confirmed"))
-                if pause_result.get("reason"):
-                    result["pause_resume_reason"] = pause_result["reason"]
-                pause_resume_tested = True
-            records.append(result)
-    except Exception as exc:
-        records.append({"verified": False, "reason": f"Audit environment: {type(exc).__name__}: {exc}"})
+                if result.get("verified") and not pause_resume_tested:
+                    # A failed first candidate must not prevent a later working
+                    # channel from being used for the real pause/resume check.
+                    pause_result = probe_channel(
+                        channel, args.vlc_dir, app, widget,
+                        test_pause_resume=True,
+                        seconds=args.seconds,
+                    )
+                    result["pause_confirmed"] = bool(pause_result.get("pause_confirmed"))
+                    result["resume_confirmed"] = bool(pause_result.get("resume_confirmed"))
+                    if pause_result.get("reason"):
+                        result["pause_resume_reason"] = pause_result["reason"]
+                    pause_resume_tested = True
+                records.append(result)
+        except Exception as exc:
+            records.append({"verified": False, "reason": f"Audit environment: {type(exc).__name__}: {exc}"})
 
     verified = [item for item in records if item.get("verified")]
     verified_categories = {
