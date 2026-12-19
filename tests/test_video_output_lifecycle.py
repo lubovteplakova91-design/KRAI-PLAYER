@@ -608,10 +608,9 @@ def test_qt_native_video_surface_and_library_container_survive_20_fullscreen_cyc
     app.processEvents()
     original_hwnd = int(surface.winId())
     original_parent = surface.parentWidget()
-    windowed_lower_row_height = page.height() - surface.height()
-    assert windowed_lower_row_height > 0
-
     for cycle in range(20):
+        windowed_lower_row_height = page.height() - surface.height()
+        assert windowed_lower_row_height > 0, f"library row must be visible before cycle {cycle + 1}"
         saved = _set_fullscreen_video_layout_stretch(
             layout, surface, container, True
         )
