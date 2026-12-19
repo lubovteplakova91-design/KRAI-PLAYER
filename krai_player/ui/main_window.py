@@ -5982,7 +5982,7 @@ class KraiMainWindow(QMainWindow):
                 self._last_windows_muted = False
                 # Avoid two cascaded gain stages (e.g. 50% x 50% = 25%).
                 # In sync mode Windows owns the gain; LibVLC remains at unity.
-                if not getattr(self, "_windows_engine_unity_set", True):
+                if not getattr(self, "_windows_engine_unity_set", False):
                     self.engine.set_volume(100)
                     self._windows_engine_unity_set = True
                 if self.engine.is_muted():
@@ -6058,7 +6058,7 @@ class KraiMainWindow(QMainWindow):
             self.engine.set_mute(muted)
             self._sync_mute_buttons(muted)
         # When Windows owns output gain, keep the application mixer at unity.
-        if not getattr(self, "_windows_engine_unity_set", True):
+        if not getattr(self, "_windows_engine_unity_set", False):
             self.engine.set_volume(100)
             self._windows_engine_unity_set = True
         return value
