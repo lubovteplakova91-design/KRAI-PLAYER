@@ -174,7 +174,7 @@ def _sustained_playback_confirmed(duration_seconds, requested_seconds=5.0):
 
 
 def select_test_channels(channels, limit=20):
-    """Choose distinct HTTPS channels while spreading picks across categories."""
+    """Choose distinct supported network channels while spreading picks across categories."""
     candidates = []
     seen_urls = set()
     seen_channels = set()
