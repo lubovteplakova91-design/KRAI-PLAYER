@@ -174,10 +174,34 @@ class WindowsMasterVolume:
     def __init__(self):
         if platform.system() != "Windows" or AudioUtilities is None or comtypes is None:
             raise RuntimeError("Windows Core Audio is unavailable")
+        self._com_initialized = False
+        self._closed = False
         comtypes.CoInitialize()
-        self._device = AudioUtilities.GetSpeakers()
-        self._device_id = getattr(self._device, "id", None)
-        self._endpoint = self._device.EndpointVolume
+        self._com_initialized = True
+        self._device = None
+        self._device_id = None
+        self._endpoint = None
+        try:
+            self._device = AudioUtilities.GetSpeakers()
+            self._device_id = getattr(self._device, "id", None)
+            self._endpoint = self._device.EndpointVolume
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        """Release Core Audio references and balance this thread's COM apartment."""
+        if self._closed:
+            return
+        self._closed = True
+        self._endpoint = None
+        self._device = None
+        if self._com_initialized:
+            self._com_initialized = False
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                logger.exception("Could not uninitialize the Windows Core Audio COM apartment")
 
     def refresh_endpoint(self):
         """Follow Windows default-device changes instead of polling a stale endpoint."""
@@ -6013,7 +6037,14 @@ class KraiMainWindow(QMainWindow):
         timer = getattr(self, "_volume_sync_timer", None)
         if timer is not None:
             timer.stop()
+        endpoint = getattr(self, "_windows_volume", None)
         self._windows_volume = None
+        close_endpoint = getattr(endpoint, "close", None)
+        if callable(close_endpoint):
+            try:
+                close_endpoint()
+            except Exception:
+                logger.exception("Could not release the Windows master-volume endpoint")
         self._last_windows_volume = None
         self._last_windows_muted = None
         self._windows_engine_unity_set = False
@@ -9345,6 +9376,20 @@ class KraiMainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event):
+        # Stop periodic COM polling before waiting for background workers or
+        # releasing LibVLC. Re-entering closeEvent after worker shutdown is safe.
+        volume_timer = getattr(self, "_volume_sync_timer", None)
+        if volume_timer is not None:
+            volume_timer.stop()
+        volume_endpoint = getattr(self, "_windows_volume", None)
+        self._windows_volume = None
+        close_volume_endpoint = getattr(volume_endpoint, "close", None)
+        if callable(close_volume_endpoint):
+            try:
+                close_volume_endpoint()
+            except Exception:
+                logger.exception("Could not release Windows master volume endpoint")
+
         if self._request_background_worker_shutdown():
             event.ignore()
             return
