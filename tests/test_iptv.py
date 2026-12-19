@@ -345,3 +345,39 @@ def test_identical_playlist_refresh_preserves_rights_and_live_verification():
     assert saved_channel["playing_duration_seconds"] == 18.4
     assert library.favorites() == [channel["url"]]
     assert library.history()[0]["url"] == channel["url"]
+
+
+def test_xmltv_matching_uses_alternative_tvg_ids_and_source_tvg_name():
+    from krai_player.core.iptv import match_xmltv_channel_id
+
+    epg_channels = {
+        "provider.news": {
+            "id": "provider.news",
+            "name": "International News",
+            "names": ["International News", "News HD"],
+        }
+    }
+    by_alternative_id = IPTVChannel(
+        "Локальное название", "https://stream.example/news",
+        tvg_id="unknown.id|provider.news",
+    )
+    by_tvg_name = IPTVChannel(
+        "Канал 7", "https://stream.example/news",
+        tvg_id="not.present", tvg_name="News HD",
+    )
+    assert match_xmltv_channel_id(by_alternative_id, epg_channels) == "provider.news"
+    assert match_xmltv_channel_id(by_tvg_name, epg_channels) == "provider.news"
+
+
+def test_xmltv_matching_does_not_guess_ambiguous_tvg_name():
+    from krai_player.core.iptv import match_xmltv_channel_id
+
+    epg_channels = {
+        "news.one": {"id": "news.one", "name": "News HD", "names": ["News HD"]},
+        "news.two": {"id": "news.two", "name": "News HD", "names": ["News HD"]},
+    }
+    channel = IPTVChannel(
+        "Другое название", "https://stream.example/news",
+        tvg_id="missing", tvg_name="News HD",
+    )
+    assert match_xmltv_channel_id(channel, epg_channels) == ""
