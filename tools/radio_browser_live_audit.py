@@ -55,18 +55,24 @@ def main() -> int:
         print(json.dumps(record, ensure_ascii=False))
         return 0
 
+    dll_cookie = None
+    instance = None
+    player = None
     if args.vlc_dir:
-        vlc_dir = Path(args.vlc_dir)
-        if vlc_dir.is_dir():
+        vlc_dir = Path(args.vlc_dir).resolve()
+        if vlc_dir.is_dir() and (vlc_dir / "libvlc.dll").is_file():
             os.environ["PYTHON_VLC_MODULE_PATH"] = str(vlc_dir)
             os.environ["PYTHON_VLC_LIB_PATH"] = str(vlc_dir / "libvlc.dll")
             os.environ["VLC_PLUGIN_PATH"] = str(vlc_dir / "plugins")
-            if hasattr(os, "add_dll_directory"):
-                os.add_dll_directory(str(vlc_dir))
+            add_dll_directory = getattr(os, "add_dll_directory", None)
+            if callable(add_dll_directory):
+                dll_cookie = add_dll_directory(str(vlc_dir))
             os.environ["PATH"] = str(vlc_dir) + os.pathsep + os.environ.get("PATH", "")
 
     decoded = None
     try:
+        # Import only after preparing the installed VLC directory and keeping
+        # the AddDllDirectory handle alive for the lifetime of LibVLC.
         import vlc
         instance = vlc.Instance("--intf=dummy", "--no-video", "--quiet", "--aout=dummy")
         if instance is None:
@@ -99,11 +105,22 @@ def main() -> int:
                     break
             except Exception:
                 continue
-        player.stop()
-        player.release()
-        instance.release()
     except Exception as exc:
         record["libvlc_error"] = str(exc)
+    finally:
+        if player is not None:
+            try:
+                player.stop()
+                player.release()
+            except Exception:
+                pass
+        if instance is not None:
+            try:
+                instance.release()
+            except Exception:
+                pass
+        if dll_cookie is not None:
+            dll_cookie.close()
 
     record["libvlc_stream_decode"] = "confirmed" if decoded else "not_confirmed"
     record["decoded_station"] = decoded
