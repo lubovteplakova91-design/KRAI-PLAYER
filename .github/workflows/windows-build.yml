@@ -50,7 +50,7 @@ jobs:
           Remove-Item Env:QT_SCALE_FACTOR -ErrorAction SilentlyContinue
           Remove-Item Env:KRAI_RADIO_SCREENSHOT_DIR -ErrorAction SilentlyContinue
           Write-Host "Running targeted fullscreen/VideoSurface integration regressions"
-          python -m pytest -vv --tb=short -x tests/test_video_output_lifecycle.py -k "fullscreen or qt_native_video_surface_layout_survives_20 or video_page and music equalizer have disjoint widget ownership"
+          python -m pytest -vv --tb=short -x tests/test_video_output_lifecycle.py -k "fullscreen or qt_native_video_surface_layout_survives_20 or video_page_and_music_equalizer_have_disjoint_widget_ownership"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest -vv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
