@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -99,6 +100,31 @@ def test_radio_text_and_disabled_button_tokens_keep_readable_contrast():
     assert all(_contrast(foreground, background) >= 4.5 for foreground, background in pairs)
 
 
+
+
+def test_all_supported_palettes_keep_radio_text_and_selected_rows_contrast_safe():
+    for _label, palette in PALETTE_OPTIONS:
+        stylesheet = build_theme_qss(palette)
+
+        page_rule = stylesheet.split("QWidget#OnlineRadioPage {", 1)[1]
+        page_background = re.search(
+            r"background:\\s*(#[0-9A-Fa-f]{6})", page_rule
+        )
+        assert page_background is not None, palette
+        surface = page_background.group(1)
+        for foreground in ("#F5F8FA", "#BFC9D1", "#D7E0E7"):
+            assert _contrast(foreground, surface) >= 4.5, (palette, foreground, surface)
+
+        selected_rule = stylesheet.split(
+            "QListWidget#RadioStationResults::item:selected", 1
+        )[1]
+        selected_background = re.search(
+            r"background:\\s*(#[0-9A-Fa-f]{6})", selected_rule
+        )
+        assert selected_background is not None, palette
+        assert _contrast("#151B21", selected_background.group(1)) >= 4.5, palette
+
+
 def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
     required = (
         "QWidget#OnlineRadioPage",
@@ -115,8 +141,10 @@ def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
         "QLabel#RadioDetailsLabel",
         "QPushButton#RadioPlayButton:disabled",
         "QPushButton#RadioPlayButton[playing=\"true\"]:disabled",
+        "QPushButton:hover",
+        "QPushButton:pressed",
+        "QPushButton:disabled",
         "QLineEdit#RadioNameSearch",
-        "QLineEdit#RadioNameSearch::placeholder",
         "QLineEdit#RadioNameSearch::placeholder",
     )
     for _label, palette in PALETTE_OPTIONS:
