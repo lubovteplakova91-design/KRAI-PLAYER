@@ -2841,6 +2841,7 @@ class KraiMainWindow(QMainWindow):
             "Сейчас играет: ожидаем подключения к станции"
         )
         self.radio_now_playing_lbl.setObjectName("RadioNowPlaying")
+        self.radio_now_playing_lbl.setProperty("playing", False)
         self.radio_now_playing_lbl.setWordWrap(True)
         self.radio_details_lbl = QLabel("Выберите радиостанцию")
         self.radio_details_lbl.setObjectName("RadioDetailsLabel")
@@ -5119,6 +5120,7 @@ class KraiMainWindow(QMainWindow):
             "stream_url": stream_url,
             "duration_ms": 0,
         }
+        self._set_radio_playing_state(False)
         self.engine.load_and_play(stream_url, media_info, resume_ms=0)
         self.radio_now_playing_lbl.setText(
             "Подключаемся к станции: " + media_info["title"]
@@ -8047,6 +8049,7 @@ class KraiMainWindow(QMainWindow):
         self.music_artist_lbl.setToolTip(audio_details)
         if getattr(self, "radio_now_playing_lbl", None):
             if info.get("provider") == "Radio Browser":
+                self._set_radio_playing_state(False)
                 self.radio_now_playing_lbl.setText("Сейчас играет: ожидание метаданных станции…")
             else:
                 self.radio_now_playing_lbl.setText("Сейчас играет: —")
@@ -8081,6 +8084,15 @@ class KraiMainWindow(QMainWindow):
         visualizer_window = getattr(self, "_visualizer_fullscreen_window", None)
         if visualizer_window and visualizer_window.isVisible():
             visualizer_window.set_now_playing(info.get("title", "Без названия"))
+
+    def _set_radio_playing_state(self, playing: bool):
+        label = getattr(self, "radio_now_playing_lbl", None)
+        if label is None:
+            return
+        label.setProperty("playing", bool(playing))
+        label.style().unpolish(label)
+        label.style().polish(label)
+        label.update()
 
     def _on_engine_metadata_changed(self, metadata: dict):
         if not KraiMainWindow._is_radio_playback(self):
@@ -8166,6 +8178,7 @@ class KraiMainWindow(QMainWindow):
         self._radio_reconnect_attempt = 0
         self._radio_reconnect_enabled = True
         self._radio_reconnect_pending = False
+        self._set_radio_playing_state(True)
         if getattr(self, "radio_status_lbl", None):
             self.radio_status_lbl.setText("В эфире: " + str(station.get("title") or "Radio Browser"))
         try:
@@ -8186,6 +8199,7 @@ class KraiMainWindow(QMainWindow):
     def _on_engine_error(self, message: str):
         NeonToast(self, message, is_error=True)
         if KraiMainWindow._is_radio_playback(self):
+            self._set_radio_playing_state(False)
             self._schedule_radio_reconnect(message)
 
     def _schedule_radio_reconnect(self, reason: str = ""):

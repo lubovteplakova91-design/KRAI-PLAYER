@@ -40,6 +40,7 @@ class _RadioPageHarness:
     _on_radio_selection_changed = KraiMainWindow._on_radio_selection_changed
     _selected_radio_station = KraiMainWindow._selected_radio_station
     _radio_current_list = KraiMainWindow._radio_current_list
+    _set_radio_playing_state = KraiMainWindow._set_radio_playing_state
 
     def __init__(self):
         self.radio_library = _EmptyRadioLibrary()
@@ -155,6 +156,11 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
         qapp.processEvents()
 
         assert host.radio_tabs.count() == 3
+        assert host.radio_now_playing_lbl.property("playing") is False
+        host._set_radio_playing_state(True)
+        assert host.radio_now_playing_lbl.property("playing") is True
+        host._set_radio_playing_state(False)
+        assert host.radio_now_playing_lbl.property("playing") is False
         assert host.radio_tabs.tabText(0) == "Поиск"
         assert host.radio_tabs.tabText(1) == "Избранное"
         assert host.radio_tabs.tabText(2) == "История"

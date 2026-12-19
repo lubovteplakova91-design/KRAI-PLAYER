@@ -205,6 +205,11 @@ QLabel#RadioNowPlaying {
     font-size: 14px;
     font-weight: 700;
 }
+QLabel#RadioNowPlaying[playing="true"] {
+    background: rgba(83,97,111,0.92);
+    border: 1px solid #E5EBF0;
+    border-top: 1px solid #FFFFFF;
+}
 QLabel#RadioStatusLabel {
     color: #D7E0E7;
     font-size: 12px;
