@@ -38,7 +38,7 @@ def test_controlled_local_http_fixture_supports_libvlc_byte_ranges():
             assert response.status == 206
             assert response.headers["Content-Range"] == f"bytes 0-63/{len(media)}"
             assert len(payload) == 64
-            assert payload[:12] == b"RIFF" + len(media).to_bytes(4, "little") + b"AVI "
+            assert payload[:12] == b"RIFF" + (len(media) - 8).to_bytes(4, "little") + b"AVI "
 
 
 def test_controlled_local_http_playlist_serves_two_distinct_stream_urls():

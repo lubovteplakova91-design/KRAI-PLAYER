@@ -95,6 +95,9 @@ def test_network_m3u_falls_back_to_windows_1251(monkeypatch):
     class FakeResponse:
         headers = {"Content-Encoding": ""}
 
+        def __init__(self):
+            self.offset = 0
+
         def __enter__(self):
             return self
 
@@ -105,7 +108,11 @@ def test_network_m3u_falls_back_to_windows_1251(monkeypatch):
             return "https://list.example/playlist.m3u"
 
         def read(self, size=-1):
-            return payload[:size]
+            if size < 0:
+                size = len(payload) - self.offset
+            chunk = payload[self.offset:self.offset + size]
+            self.offset += len(chunk)
+            return chunk
 
     monkeypatch.setattr(iptv, "urlopen", lambda *_args, **_kwargs: FakeResponse())
     channels = load_m3u_url("https://list.example/playlist.m3u")

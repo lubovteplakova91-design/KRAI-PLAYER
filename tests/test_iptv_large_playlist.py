@@ -24,5 +24,5 @@ def test_invalid_or_empty_m3u_fails_with_user_readable_error():
 
     with pytest.raises(IPTVError, match="Плейлист пуст"):
         parse_m3u("")
-    with pytest.raises(IPTVError, match="не содержит #EXTM3U"):
+    with pytest.raises(IPTVError, match="отсутствует заголовок #EXTM3U"):
         parse_m3u("#EXTINF:-1,No header\nhttps://streams.example/live.m3u8")

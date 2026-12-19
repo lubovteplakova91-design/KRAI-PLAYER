@@ -197,14 +197,24 @@ def test_fetch_text_decompresses_bounded_gzip_payload(monkeypatch):
 
     class FakeResponse:
         headers = {"Content-Encoding": "gzip"}
+        def __init__(self):
+            self.offset = 0
+
         def __enter__(self):
             return self
+
         def __exit__(self, *_args):
             return False
+
         def geturl(self):
             return "https://guide.example/guide.xml.gz"
+
         def read(self, size=-1):
-            return payload[:size]
+            if size < 0:
+                size = len(payload) - self.offset
+            chunk = payload[self.offset:self.offset + size]
+            self.offset += len(chunk)
+            return chunk
 
     monkeypatch.setattr(iptv, "urlopen", lambda *_args, **_kwargs: FakeResponse())
     assert iptv.fetch_text("https://guide.example/guide.xml.gz", max_bytes=1024) == "<tv><channel id='x'/></tv>"

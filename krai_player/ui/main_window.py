@@ -3994,20 +3994,27 @@ class KraiMainWindow(QMainWindow):
         self.iptv_pending_source_url = str(url or "")
         self.iptv_status_lbl.setText("Загружаем источник в фоне…")
         worker = IPTVImportWorker(kind, url, self)
-        worker.completed.connect(
-            lambda completed_kind, result, error, token=generation:
-                self._on_iptv_import_completed(completed_kind, result, error)
-                if token == self.iptv_import_generation and not self._shutdown_requested
-                else None
-        )
-        worker.finished.connect(
-            lambda current=worker, token=generation:
-                self._on_iptv_import_worker_finished(current, token)
-        )
+        worker._iptv_import_generation = generation
+        # Connect to QObject-bound receivers. Qt then applies AutoConnection's
+        # queued delivery into the GUI thread instead of running a contextless
+        # lambda from the worker thread.
+        worker.completed.connect(self._on_iptv_import_worker_completed)
+        worker.finished.connect(self._on_iptv_import_worker_finished)
         self.iptv_import_worker = worker
         worker.start()
 
-    def _on_iptv_import_worker_finished(self, worker, generation):
+    def _on_iptv_import_worker_completed(self, kind, result, error):
+        worker = self.sender()
+        generation = getattr(worker, "_iptv_import_generation", self.iptv_import_generation)
+        if self._shutdown_requested or generation != self.iptv_import_generation:
+            return
+        self._on_iptv_import_completed(kind, result, error)
+
+    def _on_iptv_import_worker_finished(self):
+        worker = self.sender()
+        if worker is None:
+            return
+        generation = getattr(worker, "_iptv_import_generation", self.iptv_import_generation)
         if self.iptv_import_worker is worker:
             self.iptv_import_worker = None
         worker.deleteLater()
@@ -9620,7 +9627,7 @@ class KraiMainWindow(QMainWindow):
             for worker in active:
                 # The online worker checks interruption between providers;
                 # the scanner checks its cancellation flag while walking files.
-                if worker is self.scanner or worker is self.iptv_import_worker:
+                if worker is self.scanner or worker is getattr(self, "iptv_import_worker", None):
                     worker.cancel()
                 else:
                     worker.requestInterruption()

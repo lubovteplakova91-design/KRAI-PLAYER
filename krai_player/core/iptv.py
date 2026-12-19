@@ -299,12 +299,14 @@ def fetch_text(
             response.headers.get("Content-Encoding", "").casefold() == "gzip"
             or urlparse(safe_url).path.casefold().endswith(".gz")
         )
+        try:
+            expected_length = int(response.headers.get("Content-Length") or -1)
+        except (TypeError, ValueError):
+            expected_length = -1
 
         raw = getattr(getattr(response, "fp", None), "raw", None)
         sock = getattr(raw, "_sock", None)
         idle_timeout = max(0.1, min(float(read_timeout), float(timeout)))
-        if sock is not None:
-            sock.settimeout(idle_timeout)
         read_chunk = getattr(response, "read1", None)
         if not callable(read_chunk):
             read_chunk = response.read
@@ -312,13 +314,32 @@ def fetch_text(
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 raise IPTVCancelled("Загрузка источника отменена.")
+            # http.client closes response.fp as soon as Content-Length bytes have
+            # been consumed. On Windows the underlying socket then becomes an
+            # invalid SOCKET handle; never settimeout() on it again.
+            try:
+                if callable(getattr(response, "isclosed", None)) and response.isclosed():
+                    break
+            except Exception:
+                pass
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise IPTVError(
                     f"Истекло общее время ожидания источника ({operation_timeout:.1f} с)."
                 )
             if sock is not None:
-                sock.settimeout(max(0.1, min(idle_timeout, remaining)))
+                try:
+                    if callable(getattr(sock, "fileno", None)) and sock.fileno() < 0:
+                        if callable(getattr(response, "isclosed", None)) and response.isclosed():
+                            break
+                        raise OSError("HTTP response socket is closed before the response body ended.")
+                    sock.settimeout(max(0.1, min(idle_timeout, remaining)))
+                except OSError as exc:
+                    if callable(getattr(response, "isclosed", None)) and response.isclosed():
+                        break
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise IPTVCancelled("Загрузка источника отменена.") from exc
+                    raise IPTVError(f"Соединение с источником закрыто: {exc}") from exc
             try:
                 chunk = read_chunk(min(65536, max_bytes + 1 - len(payload_buffer)))
             except (TimeoutError, socket.timeout) as exc:
@@ -338,6 +359,11 @@ def fetch_text(
                 raise IPTVError(
                     f"Источник превышает лимит {max_bytes // (1024 * 1024)} МБ."
                 )
+        if expected_length >= 0 and len(payload_buffer) != expected_length:
+            raise IPTVError(
+                "Источник передал неполные данные: "
+                f"получено {len(payload_buffer)} из {expected_length} байт."
+            )
     except IPTVCancelled:
         raise
     except IPTVError:
