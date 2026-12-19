@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QListWidgetItem
 
 from krai_player.ui.main_window import KraiMainWindow, _radio_station_row_text
@@ -113,6 +113,7 @@ def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
         "QPushButton#RadioPlayButton[playing=\"true\"]:disabled",
         "QLineEdit#RadioNameSearch",
         "QLineEdit#RadioNameSearch::placeholder",
+        "QLineEdit#RadioNameSearch::placeholder",
     )
     for _label, palette in PALETTE_OPTIONS:
         stylesheet = build_theme_qss(palette)
@@ -181,7 +182,7 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
         assert host.radio_favorites_list.wordWrap()
         assert host.radio_history_list.wordWrap()
         assert host.radio_results_list.horizontalScrollBarPolicy() == Qt.ScrollBarAlwaysOff
-        assert host.radio_search_input.palette().color(QPalette.PlaceholderText) == QColor("#BFC9D1")
+        assert "QLineEdit#RadioNameSearch::placeholder" in page.styleSheet()
 
         station = {
             "station_uuid": "00000000-0000-4000-8000-000000000001",

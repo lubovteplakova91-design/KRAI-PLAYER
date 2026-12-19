@@ -2743,10 +2743,6 @@ class KraiMainWindow(QMainWindow):
         ):
             field.setClearButtonEnabled(True)
             field.setMinimumHeight(40)
-            palette = field.palette()
-            palette.setColor(QPalette.PlaceholderText, QColor("#BFC9D1"))
-            field.setPalette(palette)
-
         filters.addWidget(self.radio_search_input, 0, 0, 1, 2)
         filters.addWidget(self.radio_country_input, 1, 0)
         filters.addWidget(self.radio_language_input, 1, 1)
