@@ -10,15 +10,21 @@ from urllib.parse import urlparse
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 from .audio_visualizer import AudioSpectrumWorker
 from .constants import DEFAULT_VOLUME
+from .iptv import ALLOWED_STREAM_SCHEMES
 
 logger = logging.getLogger(__name__)
+
+
+def _is_remote_media_url(value: str) -> bool:
+    """Return true for an allowed network VLC stream URL, never a local path."""
+    parsed = urlparse(str(value or ""))
+    return parsed.scheme.casefold() in ALLOWED_STREAM_SCHEMES and bool(parsed.netloc)
 
 
 def _normalize_media_path(file_path: str) -> str:
     """Normalize local filesystem paths without corrupting remote media URLs."""
     value = str(file_path or "")
-    parsed = urlparse(value)
-    if parsed.scheme in ("http", "https") and parsed.netloc:
+    if _is_remote_media_url(value):
         return value
     return os.path.normpath(value)
 
@@ -400,7 +406,7 @@ class KraiPlaybackEngine(QObject):
             self._settle_crossfade_for_new_target()
 
         parsed_location = urlparse(str(file_path))
-        is_remote = parsed_location.scheme in ("http", "https") and bool(parsed_location.netloc)
+        is_remote = _is_remote_media_url(file_path)
         if (
             self.player is None
             or self.instance is None
@@ -713,7 +719,7 @@ class KraiPlaybackEngine(QObject):
             self.error_occurred.emit("Движок воспроизведения не инициализирован.")
             return
         parsed_location = urlparse(str(file_path))
-        is_remote = parsed_location.scheme in ("http", "https") and bool(parsed_location.netloc)
+        is_remote = _is_remote_media_url(file_path)
         if not is_remote and not os.path.exists(file_path):
             self.error_occurred.emit(f"Файл не найден: {file_path}")
             return
@@ -751,7 +757,8 @@ class KraiPlaybackEngine(QObject):
                 network_cache = 1500
             network_cache = max(500, min(10000, network_cache))
             media.add_option(f":network-caching={network_cache}")
-            media.add_option(":http-reconnect")
+            if parsed_location.scheme.casefold() in ("http", "https"):
+                media.add_option(":http-reconnect")
         self.player.set_media(media)
         if target_video_hwnd:
             # Explicitly reapply even when the HWND value is unchanged. The
@@ -784,7 +791,7 @@ class KraiPlaybackEngine(QObject):
 
     def _autodetect_external_subtitle(self, media_path: str):
         parsed_location = urlparse(str(media_path))
-        if parsed_location.scheme in ("http", "https") and parsed_location.netloc:
+        if _is_remote_media_url(media_path):
             return
         p = Path(media_path)
         for ext in (".srt", ".ass", ".ssa", ".sub", ".vtt"):
