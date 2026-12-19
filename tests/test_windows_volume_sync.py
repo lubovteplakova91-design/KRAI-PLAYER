@@ -112,6 +112,8 @@ def test_volume_up_unmutes_windows_even_when_slider_value_cannot_increase():
     endpoint = FakeEndpoint(volume=1.0, muted=True)
     volume = SimpleNamespace(
         refresh_endpoint=lambda: None,
+        get_percent=lambda: int(round(endpoint.volume * 100)),
+        set_percent=lambda value: setattr(endpoint, "volume", float(value) / 100.0),
         get_muted=lambda: endpoint.muted,
         set_muted=lambda value: setattr(endpoint, "muted", bool(value)),
     )
