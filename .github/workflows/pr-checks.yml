@@ -29,6 +29,20 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install pytest pytest-qt
+      - name: Prepare Segoe UI for Qt offscreen rendering
+        shell: pwsh
+        run: |
+          $fontDir = python -c "import pathlib, PySide6; print(pathlib.Path(PySide6.__file__).parent / 'lib' / 'fonts')"
+          New-Item -ItemType Directory -Path $fontDir -Force | Out-Null
+          $windowsFonts = Join-Path $env:WINDIR "Fonts"
+          $requiredFont = Join-Path $windowsFonts "segoeui.ttf"
+          if (!(Test-Path $requiredFont)) { throw "Segoe UI font is missing from the Windows runner: $requiredFont" }
+          foreach ($font in @("segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf", "seguisb.ttf")) {
+            $source = Join-Path $windowsFonts $font
+            if (Test-Path $source) { Copy-Item $source (Join-Path $fontDir $font) -Force }
+          }
+          $env:QT_QPA_PLATFORM = "offscreen"
+          python -c "from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QFontDatabase; app = QApplication([]); families = QFontDatabase.families(); print('Qt offscreen font families:', families); assert any(name.casefold() == 'segoe ui' for name in families), 'Segoe UI was not loaded by Qt'"
       - name: Compile application package
         run: python -m compileall -q .
       - name: Run Online Radio UI regressions at 100%, 125% and 150% DPI

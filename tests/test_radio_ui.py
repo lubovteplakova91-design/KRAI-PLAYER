@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics
 from PySide6.QtWidgets import QApplication, QListWidgetItem
 
 from krai_player.ui.main_window import KraiMainWindow, _radio_station_row_text
@@ -139,6 +139,18 @@ def test_radio_action_icons_render_non_empty_pixels(qapp, icon_name):
         if image.pixelColor(x, y).alpha() > 0
     )
     assert visible_pixels >= 8
+
+
+
+
+def test_qt_offscreen_theme_font_contains_cyrillic_glyphs(qapp):
+    if os.name != "nt":
+        pytest.skip("This is a Windows offscreen font deployment check")
+    families = {family.casefold() for family in QFontDatabase.families()}
+    assert "segoe ui" in families
+    metrics = QFontMetrics(QFont("Segoe UI", 13))
+    assert metrics.inFontUcs4(ord("Р"))
+    assert metrics.inFontUcs4(ord("я"))
 
 
 def test_radio_station_rows_separate_title_from_directory_metadata():
