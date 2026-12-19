@@ -38,6 +38,7 @@ from ..core.radio_library import RadioLibrary
 from ..core.iptv import (
     IPTVLibrary, parse_xmltv, load_m3u_file, current_programme,
     match_xmltv_channel_id, stream_url_identity, ALLOWED_STREAM_SCHEMES,
+    RUSSIAN_CATALOG_URL,
 )
 from ..core.audio_visualizer import AudioSpectrumWorker
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
@@ -1544,7 +1545,17 @@ class KraiMainWindow(QMainWindow):
         self.iptv_programmes = []
         self.iptv_current_channel = None
         self.iptv_import_worker = None
+        self.iptv_import_generation = 0
+        self.iptv_queued_import = None
         self.iptv_refresh_queue = []
+        self.iptv_filter_debounce = QTimer(self)
+        self.iptv_filter_debounce.setSingleShot(True)
+        self.iptv_filter_debounce.setInterval(180)
+        self.iptv_filter_debounce.timeout.connect(self._refresh_iptv_lists_now)
+        self.iptv_epg_filter_debounce = QTimer(self)
+        self.iptv_epg_filter_debounce.setSingleShot(True)
+        self.iptv_epg_filter_debounce.setInterval(180)
+        self.iptv_epg_filter_debounce.timeout.connect(self._refresh_iptv_epg_list_now)
         self.iptv_reconnect_attempt = 0
         self.iptv_reconnect_generation = 0
         self.iptv_playback_generation = 0
@@ -1593,6 +1604,8 @@ class KraiMainWindow(QMainWindow):
         self._online_artwork_replies = {}
         self._radio_artwork_replies = {}
         self.iptv_artwork_replies = {}
+        self.iptv_logo_cache = {}
+        self.iptv_logo_pending = set()
         self._radio_check_worker = None
         self._shutdown_requested = False
         self._ab_repeat_a_ms = None
@@ -2974,16 +2987,35 @@ class KraiMainWindow(QMainWindow):
 
 
         self.iptv_tabs.currentChanged.connect(
-            lambda _index: (self._refresh_iptv_sources(), self._on_iptv_selection_changed())
+            lambda _index: (
+                self._refresh_iptv_sources(),
+                self._refresh_iptv_lists(),
+                self._on_iptv_selection_changed(),
+            )
         )
         layout.addWidget(self.iptv_tabs, 2)
 
         self.iptv_programme_lbl = QLabel("EPG: программа передач не загружена")
+        self.iptv_programme_lbl.setObjectName("IPTVCurrentProgramme")
         self.iptv_programme_lbl.setWordWrap(True)
+        self.iptv_programme_lbl.setStyleSheet(
+            "color:#F2F6FA; font-size:14px; font-weight:700; padding:4px 8px;"
+        )
         layout.addWidget(self.iptv_programme_lbl)
         self.iptv_next_programme_lbl = QLabel("Далее: —")
+        self.iptv_next_programme_lbl.setObjectName("IPTVNextProgramme")
         self.iptv_next_programme_lbl.setWordWrap(True)
+        self.iptv_next_programme_lbl.setStyleSheet(
+            "color:#CAD4DE; font-size:12px; padding:2px 8px;"
+        )
         layout.addWidget(self.iptv_next_programme_lbl)
+        self.iptv_programme_description_lbl = QLabel("Описание: не предоставлено источником.")
+        self.iptv_programme_description_lbl.setObjectName("IPTVProgrammeDescription")
+        self.iptv_programme_description_lbl.setWordWrap(True)
+        self.iptv_programme_description_lbl.setStyleSheet(
+            "color:#AEBBC6; font-size:11px; padding:2px 8px;"
+        )
+        layout.addWidget(self.iptv_programme_description_lbl)
         self.iptv_programme_progress = QProgressBar()
         self.iptv_programme_progress.setRange(0, 100)
         self.iptv_programme_progress.setValue(0)
@@ -3023,7 +3055,7 @@ class KraiMainWindow(QMainWindow):
         layout.addLayout(actions)
         self.iptv_status_lbl = QLabel("Добавьте M3U/M3U8. Наличие канала в каталоге не гарантирует воспроизведение.")
         self.iptv_status_lbl.setWordWrap(True)
-        self.iptv_status_lbl.setStyleSheet("color:#AEBBC6; font-size:10px;")
+        self.iptv_status_lbl.setStyleSheet("color:#D8E0E8; font-size:12px; padding:4px 6px;")
         layout.addWidget(self.iptv_status_lbl)
         self._refresh_iptv_lists()
         self._refresh_iptv_sources()
@@ -3039,6 +3071,10 @@ class KraiMainWindow(QMainWindow):
                 "EPG: для выбранного канала нет однозначного сопоставления или программа не загружена."
             )
             self.iptv_next_programme_lbl.setText("Далее: —")
+            if hasattr(self, "iptv_programme_description_lbl"):
+                self.iptv_programme_description_lbl.setText(
+                    "Описание: программа передач или описание не предоставлены источником."
+                )
             self.iptv_programme_progress.setValue(0)
             self._refresh_iptv_epg_list()
             return
@@ -3059,6 +3095,11 @@ class KraiMainWindow(QMainWindow):
             start_label = display_time(current.start)
             stop_label = display_time(current.stop) if current.stop else "?"
             self.iptv_programme_lbl.setText(f"Сейчас: {current.title} · {start_label}–{stop_label}")
+            if hasattr(self, "iptv_programme_description_lbl"):
+                description = str(current.description or "").strip()
+                self.iptv_programme_description_lbl.setText(
+                    "Описание: " + (description if description else "не предоставлено источником.")
+                )
             if current.stop:
                 total = max(1.0, (current.stop - current.start).total_seconds())
                 elapsed = max(0.0, min(total, (now - current.start).total_seconds()))
@@ -3066,16 +3107,28 @@ class KraiMainWindow(QMainWindow):
             else:
                 self.iptv_programme_progress.setValue(0)
         else:
-            self.iptv_programme_lbl.setText("EPG: текущая передача не найдена.")
+            self.iptv_programme_lbl.setText("EPG: текущая передача не найдена для текущего времени канала.")
+            if hasattr(self, "iptv_programme_description_lbl"):
+                self.iptv_programme_description_lbl.setText("Описание: текущая передача отсутствует в XMLTV.")
             self.iptv_programme_progress.setValue(0)
         if future:
             next_item = future[0]
-            self.iptv_next_programme_lbl.setText(f"Далее: {display_time(next_item.start)} · {next_item.title}")
+            next_stop = display_time(next_item.stop) if next_item.stop else "?"
+            self.iptv_next_programme_lbl.setText(
+                f"Далее: {display_time(next_item.start)}–{next_stop} · {next_item.title}"
+            )
         else:
             self.iptv_next_programme_lbl.setText("Далее: программа не предоставлена источником.")
         self._refresh_iptv_epg_list()
 
     def _refresh_iptv_epg_list(self, *_args):
+        timer = getattr(self, "iptv_epg_filter_debounce", None)
+        if timer is not None:
+            timer.start()
+            return
+        self._refresh_iptv_epg_list_now()
+
+    def _refresh_iptv_epg_list_now(self):
         if not hasattr(self, "iptv_epg_list"):
             return
         self.iptv_epg_list.clear()
@@ -3083,26 +3136,47 @@ class KraiMainWindow(QMainWindow):
         channel_id = match_xmltv_channel_id(channel, self.iptv_epg_channels)
         query = self.iptv_epg_search.text().strip().casefold()
         mode = str(self.db.get_setting("iptv_epg_timezone", "local"))
-        if channel:
-            items = [
-                item for item in self.iptv_programmes
-                if channel_id and item.channel_id == channel_id
-            ]
-        else:
-            items = list(self.iptv_programmes)
-        if channel and not channel_id:
-            self.iptv_epg_list.addItem("Нет однозначного соответствия XMLTV для выбранного канала.")
-        for programme in sorted(items, key=lambda item: item.start):
+        if not channel_id:
+            if channel:
+                self.iptv_epg_list.addItem("Нет однозначного соответствия XMLTV для выбранного канала.")
+            elif not self.iptv_epg_channels:
+                self.iptv_epg_list.addItem("Программа передач не загружена. Добавьте URL XMLTV или откройте локальный файл.")
+            else:
+                self.iptv_epg_list.addItem("Выберите канал, чтобы показать его программу передач.")
+            return
+        # The XMLTV parser stores programmes sorted by channel/time. Filter only
+        # one channel and avoid sorting the provider's full schedule on each key.
+        items = [item for item in self.iptv_programmes if item.channel_id == channel_id]
+        visible = 0
+        self.iptv_epg_list.setUpdatesEnabled(False)
+        for programme in items:
             haystack = (programme.title + " " + programme.description + " " + programme.category).casefold()
             if query and query not in haystack:
                 continue
             start = programme.start.astimezone(timezone.utc) if mode == "utc" else programme.start.astimezone()
-            label = start.strftime("%Y-%m-%d %H:%M") + " · " + programme.title
+            stop = (
+                programme.stop.astimezone(timezone.utc) if mode == "utc"
+                else programme.stop.astimezone()
+            ) if programme.stop else None
+            label = start.strftime("%Y-%m-%d %H:%M")
+            if stop is not None:
+                label += "–" + stop.strftime("%H:%M")
+            label += " · " + programme.title
             if programme.category:
                 label += " · " + programme.category
             row = QListWidgetItem(label)
-            row.setToolTip(programme.description)
+            row.setToolTip(programme.description or "Описание не предоставлено источником.")
             self.iptv_epg_list.addItem(row)
+            visible += 1
+            if visible >= 500:
+                break
+        if visible == 0:
+            self.iptv_epg_list.addItem("Для выбранного канала в XMLTV нет передач, соответствующих фильтру.")
+        elif len(items) > visible:
+            self.iptv_epg_list.addItem(
+                f"Показано {visible} записей из {len(items)}. Уточните поиск для длинной программы."
+            )
+        self.iptv_epg_list.setUpdatesEnabled(True)
 
     def _on_iptv_epg_interval_changed(self, _index):
         minutes = int(self.iptv_epg_refresh_combo.currentData() or 0)
@@ -3455,6 +3529,14 @@ class KraiMainWindow(QMainWindow):
             self.iptv_tabs.setCurrentIndex(2)
 
     def _refresh_iptv_lists(self, *_args):
+        """Debounce expensive list rebuilds while a user types or changes filters."""
+        timer = getattr(self, "iptv_filter_debounce", None)
+        if timer is not None:
+            timer.start()
+            return
+        self._refresh_iptv_lists_now()
+
+    def _refresh_iptv_lists_now(self):
         if not hasattr(self, "iptv_channel_list"):
             return
         selected = self._selected_iptv_channel()
@@ -3733,7 +3815,12 @@ class KraiMainWindow(QMainWindow):
     def load_iptv_playlist_url(self):
         url = self.iptv_playlist_url.text().strip()
         if url:
-            self._start_iptv_import("playlist", url)
+            kind = (
+                "russian_catalog"
+                if stream_url_identity(url) == stream_url_identity(RUSSIAN_CATALOG_URL)
+                else "playlist"
+            )
+            self._start_iptv_import(kind, url)
         else:
             self.iptv_status_lbl.setText("Укажите URL M3U/M3U8.")
 
