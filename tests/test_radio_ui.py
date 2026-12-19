@@ -204,18 +204,30 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
         station = {
             "station_uuid": "00000000-0000-4000-8000-000000000001",
             "title": "North Sea Jazz",
+            "country": "Norway",
+            "state": "Oslo",
+            "language": "Norwegian",
+            "tags": "jazz, soul",
+            "codec": "MP3",
+            "bitrate": 128,
             "stream_url": "https://radio.example/live",
             "source_url": "https://radio.example",
         }
-        station_item = QListWidgetItem("North Sea Jazz")
+        host.current_radio_station = station
+        station_label = _radio_station_row_text(station)
+        station_item = QListWidgetItem(station_label)
+        station_item.setToolTip(station_label.replace("\\n", "  ·  "))
+        station_item.setSizeHint(QSize(0, 68))
         station_item.setData(Qt.UserRole, station)
         host.radio_results_list.addItem(station_item)
         host.radio_results_list.setCurrentItem(station_item)
-        host.current_radio_station = station
+        host._on_radio_selection_changed()
         if screenshot_root is not None:
             qapp.processEvents()
             assert page.grab().save(str(screenshot_root / f"radio-selected-{width}.png"))
         host._set_radio_playing_state(True)
+        host.radio_now_playing_lbl.setText("Сейчас играет: North Sea Jazz")
+        host.radio_status_lbl.setText("В эфире: North Sea Jazz")
         qapp.processEvents()
         if screenshot_root is not None:
             assert page.grab().save(str(screenshot_root / f"radio-playing-{width}.png"))
