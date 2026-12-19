@@ -111,7 +111,7 @@ def test_all_supported_palettes_keep_radio_text_and_selected_rows_contrast_safe(
 
         page_rule = stylesheet.split("QWidget#OnlineRadioPage {", 1)[1]
         page_background = re.search(
-            r"background:\\s*(#[0-9A-Fa-f]{6})", page_rule
+            r"background:\s*(#[0-9A-Fa-f]{6})", page_rule
         )
         assert page_background is not None, palette
         surface = page_background.group(1)
@@ -122,7 +122,7 @@ def test_all_supported_palettes_keep_radio_text_and_selected_rows_contrast_safe(
             "QListWidget#RadioStationResults::item:selected", 1
         )[1]
         selected_background = re.search(
-            r"background:\\s*(#[0-9A-Fa-f]{6})", selected_rule
+            r"background:\s*(#[0-9A-Fa-f]{6})", selected_rule
         )
         assert selected_background is not None, palette
         assert _contrast("#151B21", selected_background.group(1)) >= 4.5, palette
