@@ -154,16 +154,17 @@ def test_vlc_runtime_paths_are_registered_before_python_vlc_import(tmp_path, mon
     assert cookie.closed is True
 
 
-def test_authorized_iptv_audit_channel_selector_accepts_http_and_https():
+def test_authorized_iptv_audit_channel_selector_accepts_supported_vlc_protocols():
     channels = [
         {"name": "Secure", "url": "https://secure.example/live.m3u8", "group": "News"},
         {"name": "HTTP", "url": "http://clear.example/live.m3u8", "group": "Sports"},
+        {"name": "RTSP", "url": "rtsp://camera.example/live", "group": "Cameras"},
+        {"name": "UDP", "url": "udp://239.1.1.1:1234", "group": "Multicast"},
         {"name": "Duplicate", "url": "http://clear.example/live.m3u8", "group": "Other"},
     ]
     selected, categories = iptv_live_audit.select_test_channels(channels)
-    assert {item["name"] for item in selected} == {"Secure", "HTTP"}
-    assert "News" in categories
-    assert "Sports" in categories
+    assert {item["name"] for item in selected} == {"Secure", "HTTP", "RTSP", "UDP"}
+    assert {"News", "Sports", "Cameras", "Multicast"}.issubset(set(categories))
 
 
 
