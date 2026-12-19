@@ -69,6 +69,8 @@ jobs:
           $previousQt = $env:QT_QPA_PLATFORM
           $env:QT_QPA_PLATFORM = "offscreen"
           try {
+            $smoke = Start-Process -FilePath $appExe -ArgumentList @("--smoke-test") -Wait -PassThru
+            if ($smoke.ExitCode -ne 0) { throw "Installed application page/VLC smoke test failed with exit code $($smoke.ExitCode)." }
             $app = Start-Process -FilePath $appExe -PassThru
             Start-Sleep -Seconds 10
             $app.Refresh()
