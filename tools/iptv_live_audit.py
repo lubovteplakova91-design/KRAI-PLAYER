@@ -30,6 +30,7 @@ from krai_player.core.iptv import (
     load_russian_catalog,
     load_xmltv_url,
     match_xmltv_channel_id,
+    stream_url_identity,
 )
 
 
@@ -93,7 +94,7 @@ def _channel_identity(channel):
     name = "".join(char for char in name if char.isalnum())
     if name:
         return "name:" + name
-    return "url:" + str(channel.get("url") or "").strip().casefold()
+    return "url:" + stream_url_identity(str(channel.get("url") or ""))
 
 
 def unique_channel_records(channels):
@@ -179,13 +180,14 @@ def select_test_channels(channels, limit=20):
     for channel in channels:
         url = str(channel.get("url") or "").strip()
         identity = _channel_identity(channel)
+        url_key = stream_url_identity(url)
         if (
             not url.startswith(("https://", "http://"))
-            or url.casefold() in seen_urls
+            or url_key in seen_urls
             or identity in seen_channels
         ):
             continue
-        seen_urls.add(url.casefold())
+        seen_urls.add(url_key)
         seen_channels.add(identity)
         candidates.append(channel)
     categories = sorted({
@@ -198,19 +200,19 @@ def select_test_channels(channels, limit=20):
         channel = next(
             (item for item in candidates
              if category in _channel_categories(item)
-             and str(item.get("url") or "").casefold() not in selected_urls),
+             and stream_url_identity(str(item.get("url") or "")) not in selected_urls),
             None,
         )
         if channel is not None:
             selected.append(channel)
-            selected_urls.add(str(channel.get("url") or "").casefold())
+            selected_urls.add(stream_url_identity(str(channel.get("url") or "")))
         if len(selected) >= min(limit, 5):
             break
     # Second pass fills the sample without repeating stream URLs.
     for channel in candidates:
         if len(selected) >= limit:
             break
-        url = str(channel.get("url") or "").casefold()
+        url = stream_url_identity(str(channel.get("url") or ""))
         if url not in selected_urls:
             selected.append(channel)
             selected_urls.add(url)
