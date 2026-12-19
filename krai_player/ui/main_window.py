@@ -37,7 +37,7 @@ from ..core.radio_browser import RadioBrowserProvider
 from ..core.radio_library import RadioLibrary
 from ..core.iptv import (
     IPTVLibrary, parse_xmltv, load_m3u_file, current_programme,
-    match_xmltv_channel_id,
+    match_xmltv_channel_id, stream_url_identity,
 )
 from ..core.audio_visualizer import AudioSpectrumWorker
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
@@ -3669,7 +3669,7 @@ class KraiMainWindow(QMainWindow):
             source_url = str(getattr(self, "iptv_pending_source_url", "") or "")
             source = next((item for item in self.iptv_library.sources()
                            if (source_id and str(item.get("id")) == source_id)
-                           or (source_url and str(item.get("url") or "").casefold() == source_url.casefold())), None)
+                           or (source_url and stream_url_identity(str(item.get("url") or "")) == stream_url_identity(source_url))), None)
             if source is None and source_url:
                 source_name = "Российский каталог IPTV-org" if kind == "russian_catalog" else source_url
                 try:
