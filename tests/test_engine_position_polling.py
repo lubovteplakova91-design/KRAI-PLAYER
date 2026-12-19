@@ -60,3 +60,26 @@ def test_monotonic_fallback_emits_elapsed_time_when_vlc_clock_is_stuck(monkeypat
     assert updates == [(2_500, 0)]
     assert engine._last_media_position_ms == 2_500
     engine.poll_timer.stop()
+
+
+
+def test_libvlc_time_position_is_polled_and_emitted_on_each_playback_tick(monkeypatch):
+    player = _FakePlayer(position=15_000, duration=90_000)
+    engine = _engine(monkeypatch, player)
+    updates = []
+    engine.position_changed.connect(
+        lambda current, duration: updates.append((current, duration))
+    )
+
+    engine._on_poll()
+    player.position = 32_000
+    engine._on_poll()
+    player.position = 44_000
+    engine._on_poll()
+
+    assert updates == [
+        (15_000, 90_000),
+        (32_000, 90_000),
+        (44_000, 90_000),
+    ]
+    engine.poll_timer.stop()
