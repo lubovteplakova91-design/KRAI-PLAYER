@@ -89,6 +89,7 @@ def test_radio_text_and_disabled_button_tokens_keep_readable_contrast():
         ("#F5F8FA", "#232C36"),
         ("#BFC9D1", "#11171D"),
         ("#151B21", "#E5EBF0"),
+        ("#151B21", "#AEBBC6"),
         ("#C5CFD8", "#2D363F"),
     )
     assert all(_contrast(foreground, background) >= 4.5 for foreground, background in pairs)
@@ -101,6 +102,10 @@ def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
         "QTabWidget#RadioLibraryTabs QTabBar::tab:selected",
         "QTabWidget#RadioLibraryTabs QTabBar::tab:disabled",
         "QLabel#RadioNowPlaying",
+        "QLabel#RadioNowPlaying[playing=\"true\"]",
+        "QListWidget#RadioStationResults::item:selected",
+        "QListWidget#RadioFavoritesList::item:selected",
+        "QListWidget#RadioHistoryList::item:selected",
         "QLabel#RadioStatusLabel",
         "QLabel#RadioDetailsLabel",
         "QPushButton#RadioPlayButton:disabled",

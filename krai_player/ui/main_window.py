@@ -5066,6 +5066,9 @@ class KraiMainWindow(QMainWindow):
         self.radio_favorite_button.setText(
             "Убрать из избранного" if is_favorite else "В избранное"
         )
+        self.radio_favorite_button.setIcon(
+            make_premium_icon("favorite-active" if is_favorite else "favorite")
+        )
         self.radio_favorite_button.setVisible(not (in_favorites and is_favorite))
         self.radio_favorite_button.setEnabled(bool(station))
         self.radio_remove_favorite_button.setVisible(in_favorites and is_favorite)
@@ -8048,8 +8051,8 @@ class KraiMainWindow(QMainWindow):
         self.music_artist_lbl.setText(audio_details)
         self.music_artist_lbl.setToolTip(audio_details)
         if getattr(self, "radio_now_playing_lbl", None):
+            self._set_radio_playing_state(False)
             if info.get("provider") == "Radio Browser":
-                self._set_radio_playing_state(False)
                 self.radio_now_playing_lbl.setText("Сейчас играет: ожидание метаданных станции…")
             else:
                 self.radio_now_playing_lbl.setText("Сейчас играет: —")

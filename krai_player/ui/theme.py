@@ -181,6 +181,18 @@ QListWidget#RadioHistoryList::item {
     padding: 8px 12px;
     border-radius: 9px;
 }
+QListWidget#RadioStationResults::item:hover,
+QListWidget#RadioFavoritesList::item:hover,
+QListWidget#RadioHistoryList::item:hover {
+    background: rgba(174,187,198,0.16);
+}
+QListWidget#RadioStationResults::item:selected,
+QListWidget#RadioFavoritesList::item:selected,
+QListWidget#RadioHistoryList::item:selected {
+    background: #AEBBC6;
+    color: #151B21;
+    border: 1px solid #E5EBF0;
+}
 QLabel#RadioPageTitle {
     color: #F5F8FA;
     font-size: 20px;
