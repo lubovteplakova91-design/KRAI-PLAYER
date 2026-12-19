@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -153,6 +154,11 @@ def test_radio_station_rows_separate_title_from_directory_metadata():
 
 
 def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive_widths(qapp):
+    screenshot_dir = os.environ.get("KRAI_RADIO_SCREENSHOT_DIR")
+    screenshot_root = Path(screenshot_dir) if screenshot_dir else None
+    if screenshot_root is not None:
+        screenshot_root.mkdir(parents=True, exist_ok=True)
+
     for width in (680, 820, 1120):
         host = _RadioPageHarness()
         page = KraiMainWindow._build_radio_page(host)
@@ -187,7 +193,13 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
         host.radio_results_list.addItem(station_item)
         host.radio_results_list.setCurrentItem(station_item)
         host.current_radio_station = station
+        if screenshot_root is not None:
+            qapp.processEvents()
+            assert page.grab().save(str(screenshot_root / f"radio-selected-{width}.png"))
         host._set_radio_playing_state(True)
+        qapp.processEvents()
+        if screenshot_root is not None:
+            assert page.grab().save(str(screenshot_root / f"radio-playing-{width}.png"))
         assert host.radio_play_button.text() == "В эфире"
         assert not host.radio_play_button.isEnabled()
         host._set_radio_playing_state(False)

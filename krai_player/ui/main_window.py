@@ -5057,9 +5057,8 @@ class KraiMainWindow(QMainWindow):
             station and str(station.get("stream_url") or "").startswith(("http://", "https://"))
         )
         station_uuid = str((station or {}).get("station_uuid") or "")
-        current_station_uuid = str(
-            getattr(self, "current_radio_station", {}).get("station_uuid") or ""
-        )
+        current_station = getattr(self, "current_radio_station", None) or {}
+        current_station_uuid = str(current_station.get("station_uuid") or "")
         is_current_playing = bool(
             station_uuid
             and self.radio_now_playing_lbl.property("playing")
