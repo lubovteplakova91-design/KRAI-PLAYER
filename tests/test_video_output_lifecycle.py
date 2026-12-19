@@ -185,39 +185,84 @@ def _ensure_qt_application():
     return app
 
 
-def test_fullscreen_collapses_hidden_list_row_stretch_and_restores_it():
-    from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+def test_fullscreen_hides_the_entire_video_library_container_and_restores_stretch():
+    from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
     from krai_player.ui.main_window import _set_fullscreen_video_layout_stretch
 
     app = _ensure_qt_application()
     page = QWidget()
     layout = QVBoxLayout(page)
+    layout.setContentsMargins(0, 0, 0, 0)
     surface = QWidget(page)
-    lists_row = QHBoxLayout()
+    surface.setMinimumSize(0, 0)
+    container = QFrame(page)
+    container.setObjectName("VideoListsContainer")
+    row = QHBoxLayout(container)
     library = QWidget()
     queue = QWidget()
-    lists_row.addWidget(library)
-    lists_row.addWidget(queue)
+    library.setMinimumHeight(240)
+    queue.setMinimumHeight(240)
+    row.addWidget(library)
+    row.addWidget(queue)
     layout.addWidget(surface, 3)
-    layout.addLayout(lists_row, 2)
+    layout.addWidget(container, 2)
+    page.resize(1280, 720)
+    page.show()
+    app.processEvents()
+    layout.activate()
 
-    library.hide()
-    queue.hide()
+    assert layout.indexOf(container) >= 0
+    assert container.isVisible()
     saved = _set_fullscreen_video_layout_stretch(
-        layout, surface, lists_row, True
+        layout, surface, container, True
     )
-    lists_index = next(i for i in range(layout.count()) if layout.itemAt(i).layout() is lists_row)
     assert saved == (3, 2)
-    assert layout.stretch(lists_index) == 0
+    container.hide()
+    layout.activate()
+    app.processEvents()
+    assert container.isHidden()
+    assert layout.stretch(layout.indexOf(container)) == 0
     assert layout.stretch(layout.indexOf(surface)) == 1
+    assert surface.geometry() == page.rect()
 
     _set_fullscreen_video_layout_stretch(
-        layout, surface, lists_row, False, saved=saved
+        layout, surface, container, False, saved=saved
     )
-    assert layout.stretch(lists_index) == 2
+    container.show()
+    layout.activate()
+    app.processEvents()
+    assert not container.isHidden()
+    assert layout.stretch(layout.indexOf(container)) == 2
     assert layout.stretch(layout.indexOf(surface)) == 3
 
     page.deleteLater()
+    app.processEvents()
+
+
+def test_fullscreen_visibility_snapshot_ignores_hidden_ancestor_but_respects_explicit_hide():
+    from PySide6.QtWidgets import QWidget
+    from krai_player.ui.main_window import _fullscreen_widget_visible
+
+    app = _ensure_qt_application()
+    parent = QWidget()
+    child = QWidget(parent)
+    parent.show()
+    child.show()
+    app.processEvents()
+    assert _fullscreen_widget_visible(child) is True
+
+    parent.hide()
+    app.processEvents()
+    assert child.isVisible() is False
+    assert child.isHidden() is False
+    assert _fullscreen_widget_visible(child) is True
+
+    parent.show()
+    child.hide()
+    app.processEvents()
+    assert _fullscreen_widget_visible(child) is False
+
+    parent.deleteLater()
     app.processEvents()
 
 
@@ -535,9 +580,9 @@ def test_fullscreen_sync_does_not_rebind_an_already_current_hwnd(monkeypatch):
     app.processEvents()
 
 
-def test_qt_native_video_surface_layout_survives_20_fullscreen_cycles_offscreen():
-    from PySide6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
-    from krai_player.ui.main_window import VideoSurface
+def test_qt_native_video_surface_and_library_container_survive_20_fullscreen_cycles_offscreen():
+    from PySide6.QtWidgets import QFrame, QHBoxLayout, QMainWindow, QVBoxLayout, QWidget
+    from krai_player.ui.main_window import VideoSurface, _set_fullscreen_video_layout_stretch
 
     app = _ensure_qt_application()
     host = QMainWindow()
@@ -547,27 +592,50 @@ def test_qt_native_video_surface_layout_survives_20_fullscreen_cycles_offscreen(
     layout.setContentsMargins(0, 0, 0, 0)
     surface = VideoSurface(lambda: None, parent=page)
     surface.setMinimumSize(0, 0)
-    layout.addWidget(surface)
+    container = QFrame(page)
+    container.setObjectName("VideoListsContainer")
+    row = QHBoxLayout(container)
+    library = QWidget()
+    queue = QWidget()
+    library.setMinimumHeight(220)
+    queue.setMinimumHeight(220)
+    row.addWidget(library)
+    row.addWidget(queue)
+    layout.addWidget(surface, 3)
+    layout.addWidget(container, 2)
     host.setCentralWidget(page)
     host.show()
     app.processEvents()
     original_hwnd = int(surface.winId())
+    original_parent = surface.parentWidget()
 
     for cycle in range(20):
+        saved = _set_fullscreen_video_layout_stretch(
+            layout, surface, container, True
+        )
+        container.hide()
         host.showFullScreen()
         app.processEvents()
         layout.activate()
         app.processEvents()
+        assert container.isHidden(), f"library row remained visible in fullscreen cycle {cycle + 1}"
         assert surface.geometry() == page.rect(), f"fullscreen cycle {cycle + 1}"
-        assert int(surface.winId()) == original_hwnd, f"HWND changed in cycle {cycle + 1}"
+        assert int(surface.winId()) == original_hwnd, f"HWND changed in fullscreen cycle {cycle + 1}"
+        assert surface.parentWidget() is original_parent
 
         host.showNormal()
         host.resize(1280 + (cycle % 3) * 80, 720 + (cycle % 2) * 60)
+        container.show()
+        _set_fullscreen_video_layout_stretch(
+            layout, surface, container, False, saved=saved
+        )
         app.processEvents()
         layout.activate()
         app.processEvents()
+        assert not container.isHidden(), f"library row was not restored after cycle {cycle + 1}"
         assert surface.geometry() == page.rect(), f"windowed cycle {cycle + 1}"
         assert int(surface.winId()) == original_hwnd, f"HWND changed after exit {cycle + 1}"
+        assert surface.parentWidget() is original_parent
 
     host.hide()
     host.deleteLater()
@@ -1307,3 +1375,354 @@ def test_switching_to_video_closes_music_visualizer_fullscreen_before_page_chang
     assert ("capture", "music") in events
     assert ("restore", "video") in events
     assert events[-1] == ("video-layout-sync",)
+
+
+
+def test_iptv_fullscreen_layout_sync_activates_outer_to_inner_and_binds_once():
+    class FakeLayout:
+        def __init__(self):
+            self.calls = 0
+
+        def activate(self):
+            self.calls += 1
+            return True
+
+    class FakeSurface:
+        def __init__(self):
+            self.visible = False
+            self.update_calls = 0
+            self.raise_calls = 0
+
+        def updateGeometry(self):
+            self.update_calls += 1
+
+        def isVisible(self):
+            return self.visible
+
+        def show(self):
+            self.visible = True
+
+        def raise_(self):
+            self.raise_calls += 1
+
+    class FakePage:
+        def __init__(self, layout):
+            self._layout = layout
+
+        def layout(self):
+            return self._layout
+
+    class FakeOwner:
+        def __init__(self):
+            self._shutdown_requested = False
+            self._current_page_key = "iptv"
+            self._iptv_layout_sync_generation = 5
+            self._iptv_layout_sync_pending = True
+            self.iptv_video_surface = FakeSurface()
+            self.outer = FakeLayout()
+            self.inner = FakeLayout()
+            self.right = FakeLayout()
+            self.pages = FakeLayout()
+            self.page_layout = FakeLayout()
+            self.main_content = FakePage(self.inner)
+            self._iptv_page = FakePage(self.page_layout)
+            self.binds = []
+            self.snapshots = []
+
+        def centralWidget(self):
+            return self.outer
+
+        def _bind_iptv_video_output(self, force=True):
+            self.binds.append(bool(force))
+            return True
+
+        def _log_fullscreen_geometry_snapshot(self, *args):
+            self.snapshots.append(args[0])
+
+    owner = FakeOwner()
+    owner._right_col_layout = owner.right
+
+    assert KraiMainWindow._sync_iptv_fullscreen_layout(owner, 5, force=True) is True
+    assert owner._iptv_layout_sync_pending is False
+    assert owner.outer.calls == 1
+    assert owner.inner.calls == 1
+    assert owner.right.calls == 1
+    assert owner.pages.calls == 1
+    assert owner.page_layout.calls == 1
+    assert owner.iptv_video_surface.update_calls == 1
+    assert owner.iptv_video_surface.visible is True
+    assert owner.iptv_video_surface.raise_calls == 1
+    assert owner.binds == [True]
+    assert owner.snapshots == ["iptv-layout-settled"]
+
+
+def test_iptv_fullscreen_layout_sync_rejects_stale_generation_before_touching_surface():
+    class FakeSurface:
+        def updateGeometry(self):
+            raise AssertionError("stale fullscreen callback touched the VideoSurface")
+
+    owner = SimpleNamespace(
+        _iptv_layout_sync_generation=9,
+        _iptv_layout_sync_pending=True,
+        _shutdown_requested=False,
+        _current_page_key="iptv",
+        iptv_video_surface=FakeSurface(),
+    )
+
+    assert KraiMainWindow._sync_iptv_fullscreen_layout(owner, 8, force=True) is False
+    assert owner._iptv_layout_sync_pending is True
+
+
+
+def test_main_window_fullscreen_enter_exit_restores_video_library_after_20_cycles(monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFrame, QHBoxLayout, QMainWindow, QStackedWidget, QVBoxLayout, QWidget, QSizePolicy
+    from krai_player.ui import main_window as ui_module
+    from krai_player.ui.main_window import VideoSurface
+
+    app = _ensure_qt_application()
+
+    class FakeFullscreenWindow(QWidget):
+        def __init__(self, exit_callback, volume_callback=None, parent=None, transparent_overlay=False):
+            super().__init__(parent, Qt.Window)
+            self.exit_callback = exit_callback
+            self.overlay = None
+            self.tracking = False
+
+        def set_controls_overlay(self, overlay):
+            self.overlay = overlay
+
+        def start_mouse_tracking(self):
+            self.tracking = True
+
+        def stop_mouse_tracking(self):
+            self.tracking = False
+
+        def _position_controls_overlay(self):
+            return None
+
+    monkeypatch.setattr(ui_module, "FullscreenWindow", FakeFullscreenWindow)
+
+    host = QMainWindow()
+    host.resize(1280, 720)
+    central = QWidget(host)
+    root = QVBoxLayout(central)
+    main_content = QWidget(central)
+    root.addWidget(main_content)
+    right_layout = QVBoxLayout(main_content)
+    chrome = [QWidget(main_content) for _ in range(6)]
+    for widget in chrome:
+        right_layout.addWidget(widget)
+    pages = QStackedWidget(main_content)
+    right_layout.addWidget(pages, 1)
+
+    video_page = QWidget()
+    video_layout = QVBoxLayout(video_page)
+    surface = VideoSurface(lambda: None, parent=video_page)
+    surface.setMinimumSize(0, 220)
+    surface.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+    seek_panel = QFrame(video_page)
+    seek_panel.setFixedHeight(42)
+    tools_panel = QFrame(video_page)
+    lists_container = QFrame(video_page)
+    lists_container.setObjectName("VideoListsContainer")
+    lists_layout = QHBoxLayout(lists_container)
+    library_panel = QFrame(lists_container)
+    queue_panel = QFrame(lists_container)
+    library_panel.setMinimumHeight(190)
+    queue_panel.setMinimumHeight(190)
+    lists_layout.addWidget(library_panel)
+    lists_layout.addWidget(queue_panel)
+    video_layout.addWidget(surface, 3)
+    video_layout.addWidget(seek_panel)
+    video_layout.addWidget(tools_panel)
+    video_layout.addWidget(lists_container, 2)
+    pages.addWidget(video_page)
+    host.setCentralWidget(central)
+
+    bind_calls = []
+    engine = SimpleNamespace(
+        current_path="sample.mp4",
+        current_media_info={"media_type": "video"},
+        video_widget_id=0,
+        player=SimpleNamespace(has_vout=lambda: True),
+        set_video_output=lambda hwnd, force=False: bind_calls.append((int(hwnd), bool(force))) or True,
+    )
+    host.engine = engine
+    host.video_surface = surface
+    host.pages = pages
+    host.main_content = main_content
+    host._right_col_layout = right_layout
+    host._video_page = video_page
+    host._video_page_layout = video_layout
+    host._video_lists_layout = lists_layout
+    host._video_lists_container = lists_container
+    host.sidebar = chrome[0]
+    host.page_header_lbl = chrome[1]
+    host.scan_status_lbl = chrome[2]
+    host.search_input = chrome[3]
+    host.sort_combo = chrome[4]
+    host.transport_bar = chrome[5]
+    host.video_seek_panel = seek_panel
+    host._video_tools_panel = tools_panel
+    host._is_fullscreen = False
+    host._iptv_fullscreen = False
+    host._visualizer_fullscreen = False
+    host._current_page_key = "video"
+    host._video_geometry_sync_pending = False
+    host._video_output_rebind_generation = 0
+    host._shutdown_requested = False
+    host._log_fullscreen_geometry_snapshot = lambda *_args: None
+    host.handle_media_key = lambda *_args: None
+    host._build_fullscreen_controls = lambda parent: QWidget(parent)
+    host._queue_fullscreen_video_geometry_sync = lambda: None
+    host._schedule_video_page_layout_sync = lambda: video_layout.activate()
+    host._invalidate_video_output_rebind = lambda: None
+
+    host.show()
+    app.processEvents()
+    original_parent = surface.parentWidget()
+    original_hwnd = int(surface.winId())
+    assert lists_container.isVisible()
+    assert original_hwnd > 0
+
+    for cycle in range(20):
+        windowed_surface_rect = surface.geometry()
+        KraiMainWindow.toggle_fullscreen(host)
+        app.processEvents()
+        right_layout.activate()
+        video_layout.activate()
+        app.processEvents()
+
+        assert host._is_fullscreen is True, f"fullscreen flag, cycle {cycle + 1}"
+        assert lists_container.isHidden(), f"list row visible in fullscreen, cycle {cycle + 1}"
+        assert surface.geometry() == video_page.rect(), (
+            f"fullscreen surface, cycle {cycle + 1}: "
+            f"{surface.geometry().getRect()} != {video_page.rect().getRect()}"
+        )
+        assert surface.parentWidget() is original_parent
+        assert int(surface.winId()) == original_hwnd
+        assert engine.video_widget_id in (0, original_hwnd)
+
+        KraiMainWindow.exit_fullscreen(host)
+        app.processEvents()
+        right_layout.activate()
+        video_layout.activate()
+        app.processEvents()
+
+        assert host._is_fullscreen is False, f"fullscreen flag not reset, cycle {cycle + 1}"
+        assert lists_container.isVisible(), f"list row not restored, cycle {cycle + 1}"
+        assert surface.parentWidget() is original_parent
+        assert int(surface.winId()) == original_hwnd
+        assert surface.geometry() == windowed_surface_rect, (
+            f"windowed surface geometry drifted in cycle {cycle + 1}: "
+            f"{surface.geometry().getRect()} != {windowed_surface_rect.getRect()}"
+        )
+        assert library_panel.isVisible() and queue_panel.isVisible()
+
+    assert len(bind_calls) == 0  # same HWND retained; no unnecessary native rebinding
+    host.hide()
+    host.deleteLater()
+    app.processEvents()
+
+
+
+def test_fullscreen_geometry_snapshot_logs_widget_layout_hwnd_and_monitor_dpi(caplog):
+    import logging
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
+
+    app = _ensure_qt_application()
+    host = QMainWindow()
+    central = QWidget(host)
+    host.setCentralWidget(central)
+    layout = QVBoxLayout(central)
+    page = QWidget(central)
+    page.setObjectName("VideoPage")
+    surface = QWidget(page)
+    surface.setObjectName("VideoSurface")
+    page_layout = QVBoxLayout(page)
+    page_layout.addWidget(surface)
+    layout.addWidget(page)
+    surface.setAttribute(Qt.WA_NativeWindow, True)
+
+    host.engine = SimpleNamespace(
+        current_path="snapshot-test.mp4",
+        video_widget_id=int(surface.winId()),
+        player=SimpleNamespace(has_vout=lambda: True),
+    )
+    host.main_content = central
+    host.pages = SimpleNamespace(objectName=lambda: "MainPageStack")
+    host._video_page_layout = page_layout
+    host._right_col_layout = layout
+
+    host.show()
+    app.processEvents()
+    with caplog.at_level(logging.INFO):
+        KraiMainWindow._log_fullscreen_geometry_snapshot(
+            host, "test-snapshot", surface, page
+        )
+
+    message = "\n".join(record.getMessage() for record in caplog.records)
+    assert "Fullscreen geometry snapshot" in message
+    assert "surface_parent_chain" in message
+    assert "libvlc" in message
+    assert "snapshot-test.mp4" in message
+    assert "screen" in message
+    assert "dpr" in message
+    assert "VideoListsContainer" in message or "video_lists_container" in message
+
+    host.hide()
+    host.deleteLater()
+    app.processEvents()
+
+
+def test_screen_change_repositions_fullscreen_overlay_and_schedules_video_sync():
+    from types import SimpleNamespace
+    from PySide6.QtCore import QRect
+
+    class FakeScreen:
+        def name(self):
+            return "Secondary"
+
+        def geometry(self):
+            return QRect(1920, 0, 2560, 1440)
+
+        def availableGeometry(self):
+            return QRect(1920, 0, 2560, 1400)
+
+        def devicePixelRatio(self):
+            return 1.5
+
+        def logicalDotsPerInch(self):
+            return 144.0
+
+    class FakeOverlay:
+        def __init__(self):
+            self.geometry = None
+            self.position_calls = 0
+
+        def setGeometry(self, value):
+            self.geometry = value
+
+        def _position_controls_overlay(self):
+            self.position_calls += 1
+
+    overlay = FakeOverlay()
+    scheduled = []
+    owner = SimpleNamespace(
+        _is_fullscreen=True,
+        _iptv_fullscreen=False,
+        _fullscreen_window=overlay,
+        _iptv_fullscreen_window=None,
+        video_surface=SimpleNamespace(),
+        _video_page=SimpleNamespace(),
+        _queue_fullscreen_video_geometry_sync=lambda: scheduled.append("video"),
+        _log_fullscreen_geometry_snapshot=lambda phase, *_args: scheduled.append(phase),
+    )
+
+    KraiMainWindow._on_main_window_screen_changed(owner, FakeScreen())
+
+    assert overlay.geometry.getRect() == (1920, 0, 2560, 1440)
+    assert overlay.position_calls == 1
+    assert scheduled == ["video", "screen-changed"]

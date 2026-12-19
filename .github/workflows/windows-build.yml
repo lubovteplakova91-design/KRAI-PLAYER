@@ -47,6 +47,9 @@ jobs:
             $env:QT_SCALE_FACTOR = $scale
             python -m pytest -q tests/test_responsive_layout.py
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "Running fullscreen/VideoSurface regression tests at QT_SCALE_FACTOR=$scale"
+            python -m pytest -q tests/test_video_output_lifecycle.py -k "fullscreen or qt_native_video_surface_layout_survives_20"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           Remove-Item Env:QT_SCALE_FACTOR -ErrorAction SilentlyContinue
       - name: Build standalone application and offline installer

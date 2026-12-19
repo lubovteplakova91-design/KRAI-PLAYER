@@ -281,16 +281,10 @@ def _wheel_notches(delta):
     return int(int(delta) / 120)
 
 
-def _set_fullscreen_video_layout_stretch(layout, surface, lists_layout, fullscreen, saved=None):
-    """Collapse the now-empty video library row and restore windowed proportions."""
+def _set_fullscreen_video_layout_stretch(layout, surface, lists_container, fullscreen, saved=None):
+    """Give the video the whole page and restore its library-row proportions."""
     surface_index = layout.indexOf(surface)
-    lists_index = next(
-        (
-            index for index in range(layout.count())
-            if layout.itemAt(index).layout() is lists_layout
-        ),
-        -1,
-    )
+    lists_index = layout.indexOf(lists_container)
     if surface_index < 0 or lists_index < 0:
         return saved
 
@@ -308,6 +302,14 @@ def _set_fullscreen_video_layout_stretch(layout, surface, lists_layout, fullscre
         layout.invalidate()
         layout.activate()
     return saved
+
+
+def _fullscreen_widget_visible(widget) -> bool:
+    """Return explicit Qt visibility, independent of hidden ancestor windows."""
+    try:
+        return not bool(widget.isHidden())
+    except (RuntimeError, AttributeError):
+        return False
 
 
 def _iptv_playback_duration_confirmed(duration_seconds, required_seconds=5.0) -> bool:
@@ -1689,6 +1691,15 @@ class KraiMainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        # Follow monitor/DPI changes; Qt may recreate native video HWNDs when
+        # the window crosses screens, so remeasure and bind after that event.
+        handle = self.windowHandle()
+        if handle is not None and getattr(self, "_screen_signal_window", None) is not handle:
+            try:
+                handle.screenChanged.connect(self._on_main_window_screen_changed)
+                self._screen_signal_window = handle
+            except (RuntimeError, AttributeError):
+                logger.debug("Could not connect fullscreen screen-change signal", exc_info=True)
         # The first visible page gets its final size only after QMainWindow's
         # show/layout pass. Re-activate nested layouts and bind LibVLC to the
         # surface that is actually on screen; construction-time geometry can
@@ -1696,10 +1707,43 @@ class KraiMainWindow(QMainWindow):
         if getattr(self, "_current_page_key", "video") == "video":
             self._schedule_video_page_layout_sync()
 
+    def _on_main_window_screen_changed(self, screen):
+        logger.info(
+            "Main window screen changed: name=%s geometry=%s available=%s dpr=%s dpi=%s",
+            screen.name() if screen else None,
+            screen.geometry().getRect() if screen else None,
+            screen.availableGeometry().getRect() if screen else None,
+            screen.devicePixelRatio() if screen else None,
+            screen.logicalDotsPerInch() if screen else None,
+        )
+        if getattr(self, "_is_fullscreen", False):
+            overlay = getattr(self, "_fullscreen_window", None)
+            if overlay is not None and screen is not None:
+                overlay.setGeometry(screen.geometry())
+                overlay._position_controls_overlay()
+            self._queue_fullscreen_video_geometry_sync()
+        if getattr(self, "_iptv_fullscreen", False):
+            overlay = getattr(self, "_iptv_fullscreen_window", None)
+            if overlay is not None and screen is not None:
+                overlay.setGeometry(screen.geometry())
+                overlay._position_controls_overlay()
+            if not getattr(self, "_iptv_layout_sync_pending", False):
+                self._schedule_iptv_fullscreen_layout_sync(force=False)
+        surface = (
+            self.iptv_video_surface if getattr(self, "_iptv_fullscreen", False)
+            else self.video_surface
+        )
+        page = self._iptv_page if getattr(self, "_iptv_fullscreen", False) else self._video_page
+        self._log_fullscreen_geometry_snapshot("screen-changed", surface, page)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._refresh_transport_text_elision()
         self._sync_video_action_layouts()
+        if getattr(self, "_is_fullscreen", False):
+            self._queue_fullscreen_video_geometry_sync()
+        if getattr(self, "_iptv_fullscreen", False) and not getattr(self, "_iptv_layout_sync_pending", False):
+            self._schedule_iptv_fullscreen_layout_sync(force=False)
         splitter = getattr(self, "music_splitter", None)
         pages = getattr(self, "pages", None)
         if splitter is None or pages is None:
@@ -2012,12 +2056,20 @@ class KraiMainWindow(QMainWindow):
 
         # Keep the library and the current series queue separate: clearing the
         # queue must never remove media from the library or from disk.
-        lists_row = QHBoxLayout()
+        # A QWidget wrapper is required here: hiding only the two child panels
+        # leaves their nested QHBoxLayout in the page layout's size negotiation.
+        # On Windows that row can keep a stale minimum/size hint and reappear as
+        # a large blank strip after leaving fullscreen.
+        lists_container = QFrame(page)
+        lists_container.setObjectName("VideoListsContainer")
+        lists_container.setFrameShape(QFrame.NoFrame)
+        lists_container.setStyleSheet(
+            "QFrame#VideoListsContainer { background:transparent; border:none; }"
+        )
+        self._video_lists_container = lists_container
+        lists_row = QHBoxLayout(lists_container)
+        lists_row.setContentsMargins(0, 0, 0, 0)
         lists_row.setSpacing(10)
-        # Keep a reference to the row layout itself. Hiding its child panels
-        # during fullscreen does not remove this nested layout from the parent
-        # QVBoxLayout; its stretch factor would otherwise reserve a large blank
-        # region below the video surface.
         self._video_lists_layout = lists_row
 
         library_panel = QFrame()
@@ -2132,7 +2184,7 @@ class KraiMainWindow(QMainWindow):
         queue_layout.addWidget(self.video_queue_list, 1)
         self._video_queue_panel = queue_panel
         lists_row.addWidget(queue_panel, 1)
-        lay.addLayout(lists_row, 2)
+        lay.addWidget(lists_container, 2)
         return page
 
     def _build_music_content_page(self) -> QWidget:
@@ -4473,6 +4525,12 @@ class KraiMainWindow(QMainWindow):
             return
         page = self._iptv_page
         surface = self.iptv_video_surface
+        # Select the IPTV page before recording descendant visibility. QWidget.isVisible()
+        # is false for every child when an ancestor page is hidden; isHidden() records
+        # only explicit child visibility and prevents an empty page on restore.
+        self.pages.setCurrentWidget(page)
+        self._current_page_key = "iptv"
+        self._log_fullscreen_geometry_snapshot("iptv-enter-before", surface, page)
         self._iptv_fullscreen_saved = {
             "maximized": self.isMaximized(),
             "right_margins": self._right_col_layout.getContentsMargins(),
@@ -4487,12 +4545,12 @@ class KraiMainWindow(QMainWindow):
         chrome = [self.sidebar, self.page_header_lbl, self.scan_status_lbl,
                   self.search_input, self.sort_combo, self.transport_bar]
         for widget in chrome:
-            self._iptv_fullscreen_saved["chrome"].append((widget, widget.isVisible()))
+            self._iptv_fullscreen_saved["chrome"].append((widget, _fullscreen_widget_visible(widget)))
             widget.hide()
         for widget in page.findChildren(QWidget):
             if widget is surface:
                 continue
-            self._iptv_fullscreen_saved["page_widgets"].append((widget, widget.isVisible()))
+            self._iptv_fullscreen_saved["page_widgets"].append((widget, _fullscreen_widget_visible(widget)))
             widget.hide()
         self._right_col_layout.setContentsMargins(0, 0, 0, 0)
         self._right_col_layout.setSpacing(0)
@@ -4500,13 +4558,11 @@ class KraiMainWindow(QMainWindow):
         self._iptv_page_layout.setSpacing(0)
         surface.setMinimumSize(0, 0)
         surface.setMaximumSize(16777215, 16777215)
-        self.pages.setCurrentWidget(page)
-        self._current_page_key = "iptv"
         self._iptv_fullscreen = True
         self.showFullScreen()
         surface.show()
         surface.raise_()
-        self._bind_iptv_video_output()
+        self._schedule_iptv_fullscreen_layout_sync(force=True)
         window = FullscreenWindow(
             self.exit_fullscreen, self.handle_media_key,
             parent=self, transparent_overlay=True,
@@ -4555,10 +4611,15 @@ class KraiMainWindow(QMainWindow):
         window.start_mouse_tracking()
         self.raise_()
         self.activateWindow()
+        self._log_fullscreen_geometry_snapshot("iptv-enter-after", surface, page)
 
     def exit_iptv_fullscreen(self):
         if not self._iptv_fullscreen:
             return
+        surface = self.iptv_video_surface
+        self._log_fullscreen_geometry_snapshot(
+            "iptv-exit-before", surface, self._iptv_page
+        )
         self._iptv_fullscreen = False
         window = getattr(self, "_iptv_fullscreen_window", None)
         if window is not None:
@@ -4589,9 +4650,56 @@ class KraiMainWindow(QMainWindow):
             self.showNormal()
         self._iptv_fullscreen_saved = None
         surface.show()
-        QTimer.singleShot(0, self._bind_iptv_video_output)
+        self._schedule_iptv_fullscreen_layout_sync(force=True)
         self.raise_()
         self.activateWindow()
+        self._log_fullscreen_geometry_snapshot(
+            "iptv-exit-queued", surface, self._iptv_page
+        )
+
+    def _schedule_iptv_fullscreen_layout_sync(self, force=False):
+        """Reflow IPTV after the native window-state transition, then bind LibVLC."""
+        self._iptv_layout_sync_generation = int(
+            getattr(self, "_iptv_layout_sync_generation", 0)
+        ) + 1
+        self._iptv_layout_sync_pending = True
+        generation = self._iptv_layout_sync_generation
+        QTimer.singleShot(
+            0,
+            lambda token=generation, rebind=bool(force):
+                self._sync_iptv_fullscreen_layout(token, force=rebind),
+        )
+        return generation
+
+    def _sync_iptv_fullscreen_layout(self, generation=None, force=False):
+        if (
+            generation is not None
+            and generation != getattr(self, "_iptv_layout_sync_generation", 0)
+        ):
+            return False
+        self._iptv_layout_sync_pending = False
+        if getattr(self, "_shutdown_requested", False) or self._current_page_key != "iptv":
+            return False
+        page = self._iptv_page
+        surface = self.iptv_video_surface
+        for owner in (
+            self.centralWidget(), self.main_content,
+            getattr(self, "_right_col_layout", None), self.pages, page,
+        ):
+            layout = owner if hasattr(owner, "activate") else (
+                owner.layout() if owner is not None else None
+            )
+            if layout is not None:
+                layout.activate()
+        surface.updateGeometry()
+        if not surface.isVisible():
+            surface.show()
+        surface.raise_()
+        bound = self._bind_iptv_video_output(force=force)
+        self._log_fullscreen_geometry_snapshot(
+            "iptv-layout-settled", surface, page
+        )
+        return bool(bound)
 
     def _step_iptv_channel(self, direction):
         enabled_ids = {str(item.get("id")) for item in self.iptv_library.sources() if item.get("enabled", True)}
@@ -6746,7 +6854,7 @@ class KraiMainWindow(QMainWindow):
         elif key == "iptv":
             QTimer.singleShot(0, self._bind_iptv_video_output)
 
-    def _bind_iptv_video_output(self):
+    def _bind_iptv_video_output(self, force=True):
         if self._current_page_key != "iptv":
             return False
         if (getattr(self.engine, "current_media_info", {}) or {}).get("provider") != "IPTV":
@@ -6754,7 +6862,9 @@ class KraiMainWindow(QMainWindow):
         try:
             self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
             self.iptv_video_surface.show()
-            return self.engine.set_video_output(int(self.iptv_video_surface.winId()), force=True)
+            return self.engine.set_video_output(
+                int(self.iptv_video_surface.winId()), force=bool(force)
+            )
         except Exception:
             logger.exception("Could not bind LibVLC to IPTV video surface")
             return False
@@ -8378,6 +8488,9 @@ class KraiMainWindow(QMainWindow):
         # HWND floating above its former parent and make fullscreen look like
         # a detached picture. Fullscreen the existing player window instead.
         self._window_was_maximized = self.isMaximized()
+        self._log_fullscreen_geometry_snapshot(
+            "video-enter-before", self.video_surface, self._video_page
+        )
         self._video_fullscreen_saved = {
             "right_margins": self._right_col_layout.getContentsMargins(),
             "right_spacing": self._right_col_layout.spacing(),
@@ -8385,6 +8498,7 @@ class KraiMainWindow(QMainWindow):
             "page_spacing": self._video_page_layout.spacing(),
             "surface_minimum_size": self.video_surface.minimumSize(),
             "surface_maximum_size": self.video_surface.maximumSize(),
+            "lists_container_visible": _fullscreen_widget_visible(self._video_lists_container),
             "layout_stretch": None,
             "widgets": [],
         }
@@ -8397,12 +8511,10 @@ class KraiMainWindow(QMainWindow):
             self.transport_bar,
             self.video_seek_panel,
             self._video_tools_panel,
-            self._video_library_panel,
-            self._video_queue_panel,
         ]
         for widget in chrome:
             self._video_fullscreen_saved["widgets"].append(
-                (widget, widget.isVisible())
+                (widget, _fullscreen_widget_visible(widget))
             )
             widget.hide()
 
@@ -8410,14 +8522,13 @@ class KraiMainWindow(QMainWindow):
         self._right_col_layout.setSpacing(0)
         self._video_page_layout.setContentsMargins(0, 0, 0, 0)
         self._video_page_layout.setSpacing(0)
-        # The list panels below the video are hidden in fullscreen, but their
-        # nested layout remains in the QVBoxLayout. A non-zero stretch on that
-        # now-empty layout reserves a blank/grey band at the bottom of the
-        # monitor. Give all available vertical space to VideoSurface instead.
+        # Remove the complete library/queue row from layout geometry
+        # negotiation. Hiding only its children preserves stale row size hints
+        # and can leave a large blank strip below the video on Windows.
         self._video_fullscreen_saved["layout_stretch"] = (
             _set_fullscreen_video_layout_stretch(
                 self._video_page_layout, self.video_surface,
-                self._video_lists_layout, True,
+                self._video_lists_container, True,
             )
         )
         # Remove stale windowed minimum constraints from the native child surface.
@@ -8425,6 +8536,7 @@ class KraiMainWindow(QMainWindow):
         # is created and the original size constraints are restored on exit.
         self.video_surface.setMinimumSize(0, 0)
         self.video_surface.setMaximumSize(16777215, 16777215)
+        self._video_lists_container.hide()
         self.pages.setCurrentIndex(0)
         self._current_page_key = "video"
         self._is_fullscreen = True
@@ -8438,7 +8550,10 @@ class KraiMainWindow(QMainWindow):
             self.pages,
             self._video_page,
         ):
-            layout = layout_owner.layout() if layout_owner is not None else None
+            layout = (
+                layout_owner if hasattr(layout_owner, "activate")
+                else (layout_owner.layout() if layout_owner is not None else None)
+            )
             if layout is not None:
                 layout.activate()
         self._right_col_layout.activate()
@@ -8476,6 +8591,9 @@ class KraiMainWindow(QMainWindow):
         self._fullscreen_window.raise_()
         self._fullscreen_window._position_controls_overlay()
         self._fullscreen_window.start_mouse_tracking()
+        self._log_fullscreen_geometry_snapshot(
+            "video-enter-after", self.video_surface, self._video_page
+        )
         # The native WM_SIZE/Qt resize events are the synchronization source.
         # Queue one coalesced geometry audit after showFullScreen() dispatch;
         # subsequent VideoSurface resize events repeat it only when geometry changes.
@@ -8484,6 +8602,128 @@ class KraiMainWindow(QMainWindow):
         # because VLC may own keyboard focus while its native surface is active.
         self._fullscreen_escape = None
         self._fullscreen_space = None
+
+    def _log_fullscreen_geometry_snapshot(self, phase, surface, page):
+        """Log Qt geometry/layout, native HWNDs and monitor DPI for fullscreen transitions."""
+        def widget_state(widget):
+            if widget is None:
+                return None
+            try:
+                parent = widget.parentWidget()
+                handle = int(widget.internalWinId() or 0)
+                return {
+                    "class": widget.metaObject().className(),
+                    "name": widget.objectName(),
+                    "geometry": widget.geometry().getRect(),
+                    "frame_geometry": widget.frameGeometry().getRect(),
+                    "contents": widget.contentsRect().getRect(),
+                    "minimum": widget.minimumSize().toTuple(),
+                    "maximum": widget.maximumSize().toTuple(),
+                    "visible": widget.isVisible(),
+                    "explicitly_hidden": widget.isHidden(),
+                    "parent": parent.objectName() if parent else None,
+                    "parent_geometry": parent.geometry().getRect() if parent else None,
+                    "hwnd": hex(handle) if handle else None,
+                }
+            except (RuntimeError, TypeError, ValueError, AttributeError):
+                return {"deleted_or_unavailable": True}
+
+        def layout_state(layout):
+            if layout is None:
+                return None
+            rows = []
+            try:
+                for index in range(layout.count()):
+                    item = layout.itemAt(index)
+                    widget = item.widget()
+                    child_layout = item.layout()
+                    target = widget if widget is not None else child_layout
+                    rows.append({
+                        "index": index,
+                        "stretch": layout.stretch(index),
+                        "type": "widget" if widget is not None else "layout",
+                        "name": (
+                            widget.objectName() if widget is not None
+                            else type(child_layout).__name__ if child_layout is not None
+                            else "spacer"
+                        ),
+                        "geometry": target.geometry().getRect() if target is not None else None,
+                        "minimum": target.minimumSize().toTuple() if target is not None else None,
+                        "visible": widget.isVisible() if widget is not None else None,
+                        "explicitly_hidden": widget.isHidden() if widget is not None else None,
+                    })
+                return {
+                    "geometry": layout.geometry().getRect(),
+                    "minimum": layout.minimumSize().toTuple(),
+                    "margins": layout.getContentsMargins(),
+                    "spacing": layout.spacing(),
+                    "items": rows,
+                }
+            except (RuntimeError, TypeError, ValueError, AttributeError):
+                return {"unavailable": True}
+
+        try:
+            window = self.window()
+            engine = getattr(self, "engine", None)
+            player = getattr(engine, "player", None)
+            screen = surface.screen() if surface is not None else None
+            parent_chain = []
+            parent = surface.parentWidget() if surface is not None else None
+            while parent is not None and len(parent_chain) < 10:
+                parent_chain.append(widget_state(parent))
+                parent = parent.parentWidget()
+            overlay = (
+                getattr(self, "_iptv_fullscreen_window", None)
+                or getattr(self, "_fullscreen_window", None)
+            )
+            try:
+                has_vout = bool(player.has_vout()) if player is not None else None
+            except Exception:
+                has_vout = None
+            bound_handle = int(getattr(engine, "video_widget_id", 0) or 0)
+            snapshot = {
+                "phase": str(phase),
+                "fullscreen_flags": {
+                    "video": bool(getattr(self, "_is_fullscreen", False)),
+                    "iptv": bool(getattr(self, "_iptv_fullscreen", False)),
+                    "main_window_fullscreen": bool(self.isFullScreen()),
+                    "maximized": bool(self.isMaximized()),
+                },
+                "window": widget_state(window),
+                "central_widget": widget_state(self.centralWidget()),
+                "main_content": widget_state(getattr(self, "main_content", None)),
+                "pages": widget_state(getattr(self, "pages", None)),
+                "page": widget_state(page),
+                "surface": widget_state(surface),
+                "surface_parent_chain": parent_chain,
+                "video_lists_container": widget_state(getattr(self, "_video_lists_container", None)),
+                "layouts": {
+                    "right": layout_state(getattr(self, "_right_col_layout", None)),
+                    "video_page": layout_state(getattr(self, "_video_page_layout", None)),
+                    "iptv_page": layout_state(getattr(self, "_iptv_page_layout", None)),
+                },
+                "fullscreen_overlay": widget_state(overlay),
+                "fullscreen_controls": widget_state(
+                    getattr(self, "_iptv_fullscreen_controls", None)
+                    or getattr(self, "_fullscreen_controls", None)
+                ),
+                "libvlc": {
+                    "path": getattr(engine, "current_path", None),
+                    "hwnd": hex(bound_handle) if bound_handle else None,
+                    "has_vout": has_vout,
+                },
+                "screen": {
+                    "name": screen.name(),
+                    "geometry": screen.geometry().getRect(),
+                    "available_geometry": screen.availableGeometry().getRect(),
+                    "dpr": screen.devicePixelRatio(),
+                    "logical_dpi": screen.logicalDotsPerInch(),
+                    "physical_dpi": screen.physicalDotsPerInch(),
+                } if screen is not None else None,
+            }
+            logger.info("Fullscreen geometry snapshot: %s", snapshot)
+        except (RuntimeError, TypeError, ValueError, AttributeError):
+            logger.exception("Could not record fullscreen geometry snapshot (%s)", phase)
 
     def _bind_fullscreen_video_output(self):
         """Audit the final Qt layout geometry and bind only a newly-created HWND.
@@ -8576,6 +8816,9 @@ class KraiMainWindow(QMainWindow):
         if not self._is_fullscreen:
             return
 
+        self._log_fullscreen_geometry_snapshot(
+            "video-exit-before", self.video_surface, self._video_page
+        )
         logger.info(
             "Video fullscreen exit requested: main_hwnd=%s surface_hwnd=%s "
             "surface_geometry=%s libvlc_hwnd=%s current_path=%r",
@@ -8613,7 +8856,7 @@ class KraiMainWindow(QMainWindow):
         self._video_page_layout.setSpacing(saved.get("page_spacing", 6))
         _set_fullscreen_video_layout_stretch(
             self._video_page_layout, self.video_surface,
-            self._video_lists_layout, False,
+            self._video_lists_container, False,
             saved=saved.get("layout_stretch"),
         )
         if self.video_surface:
@@ -8625,12 +8868,16 @@ class KraiMainWindow(QMainWindow):
                 self.video_surface.setMaximumSize(maximum)
         for widget, was_visible in saved.get("widgets", []):
             widget.setVisible(bool(was_visible))
+        self._video_lists_container.setVisible(
+            bool(saved.get("lists_container_visible", True))
+        )
 
         # No setParent(), winId() or LibVLC set_hwnd() round-trip is needed:
         # the playback target has remained the same native window throughout.
         self.video_surface.show()
-        self._video_page_layout.activate()
         self.video_surface.raise_()
+        # Restore the native window state before reactivating layouts. showNormal()
+        # can apply normalGeometry asynchronously on Windows.
         if getattr(self, "_window_was_maximized", False):
             self.showMaximized()
         else:
@@ -8641,6 +8888,9 @@ class KraiMainWindow(QMainWindow):
         # Restore the windowed layout and force a fresh bind after Qt completes
         # the post-fullscreen geometry transition.
         self._schedule_video_page_layout_sync()
+        self._log_fullscreen_geometry_snapshot(
+            "video-exit-queued", self.video_surface, self._video_page
+        )
 
     def toggle_visualizer_fullscreen(self):
         if getattr(self, "_visualizer_fullscreen", False):
