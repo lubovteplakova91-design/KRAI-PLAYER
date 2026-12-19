@@ -41,7 +41,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           Write-Host "Running targeted fullscreen/VideoSurface integration regressions first"
-          python -m pytest -vv tests/test_video_output_lifecycle.py -k "fullscreen or qt_native_video_surface_layout_survives_20 or video_page_and_music_equalizer_have_disjoint_widget_ownership"
+          python -m pytest -vv --tb=short -x tests/test_video_output_lifecycle.py -k "fullscreen or qt_native_video_surface_layout_survives_20 or video_page_and_music_equalizer_have_disjoint_widget_ownership"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest -vv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

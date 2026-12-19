@@ -1697,9 +1697,18 @@ class KraiMainWindow(QMainWindow):
         # has completed. On Windows screenChanged can fire from inside showEvent;
         # querying HWND/layout or repositioning a tool window re-entrantly there
         # can crash Qt's native window procedure.
-        if not getattr(self, "_screen_tracking_connect_pending", False):
+        if not getattr(self, "_screen_tracking_connect_pending", False) and getattr(
+            self, "_screen_signal_window", None
+        ) is None:
             self._screen_tracking_connect_pending = True
-            QTimer.singleShot(0, self._connect_main_window_screen_tracking)
+            timer = getattr(self, "_screen_tracking_connect_timer", None)
+            if timer is None:
+                timer = QTimer(self)
+                timer.setSingleShot(True)
+                timer.setInterval(250)
+                timer.timeout.connect(self._connect_main_window_screen_tracking)
+                self._screen_tracking_connect_timer = timer
+            timer.start()
         # The first visible page gets its final size only after QMainWindow's
         # show/layout pass. Re-activate nested layouts and bind LibVLC to the
         # surface that is actually on screen; construction-time geometry can
@@ -1754,21 +1763,35 @@ class KraiMainWindow(QMainWindow):
             overlay = getattr(self, "_fullscreen_window", None)
             if overlay is not None and screen is not None:
                 overlay.setGeometry(screen.geometry())
-                overlay._position_controls_overlay()
-            self._queue_fullscreen_video_geometry_sync()
+                position = getattr(overlay, "_position_controls_overlay", None)
+                if callable(position):
+                    position()
+            queue_sync = getattr(self, "_queue_fullscreen_video_geometry_sync", None)
+            if callable(queue_sync):
+                queue_sync()
         if getattr(self, "_iptv_fullscreen", False):
             overlay = getattr(self, "_iptv_fullscreen_window", None)
             if overlay is not None and screen is not None:
                 overlay.setGeometry(screen.geometry())
-                overlay._position_controls_overlay()
-            if not getattr(self, "_iptv_layout_sync_pending", False):
-                self._schedule_iptv_fullscreen_layout_sync(force=False)
+                position = getattr(overlay, "_position_controls_overlay", None)
+                if callable(position):
+                    position()
+            schedule_sync = getattr(self, "_schedule_iptv_fullscreen_layout_sync", None)
+            if callable(schedule_sync) and not getattr(self, "_iptv_layout_sync_pending", False):
+                schedule_sync(force=False)
         surface = (
-            self.iptv_video_surface if getattr(self, "_iptv_fullscreen", False)
-            else self.video_surface
+            getattr(self, "iptv_video_surface", None)
+            if getattr(self, "_iptv_fullscreen", False)
+            else getattr(self, "video_surface", None)
         )
-        page = self._iptv_page if getattr(self, "_iptv_fullscreen", False) else self._video_page
-        self._log_fullscreen_geometry_snapshot("screen-changed", surface, page)
+        page = (
+            getattr(self, "_iptv_page", None)
+            if getattr(self, "_iptv_fullscreen", False)
+            else getattr(self, "_video_page", None)
+        )
+        log_snapshot = getattr(self, "_log_fullscreen_geometry_snapshot", None)
+        if surface is not None and page is not None and callable(log_snapshot):
+            log_snapshot("screen-changed", surface, page)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
