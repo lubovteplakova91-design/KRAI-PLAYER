@@ -31,6 +31,7 @@ from krai_player.core.iptv import (
     load_xmltv_url,
     match_xmltv_channel_id,
     stream_url_identity,
+    ALLOWED_STREAM_SCHEMES,
 )
 
 
@@ -182,7 +183,7 @@ def select_test_channels(channels, limit=20):
         identity = _channel_identity(channel)
         url_key = stream_url_identity(url)
         if (
-            not url.startswith(("https://", "http://"))
+            urlparse(url).scheme.casefold() not in ALLOWED_STREAM_SCHEMES
             or url_key in seen_urls
             or identity in seen_channels
         ):
