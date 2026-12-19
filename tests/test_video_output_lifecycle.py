@@ -608,6 +608,8 @@ def test_qt_native_video_surface_and_library_container_survive_20_fullscreen_cyc
     app.processEvents()
     original_hwnd = int(surface.winId())
     original_parent = surface.parentWidget()
+    windowed_lower_row_height = page.height() - surface.height()
+    assert windowed_lower_row_height > 0
 
     for cycle in range(20):
         saved = _set_fullscreen_video_layout_stretch(
@@ -633,7 +635,15 @@ def test_qt_native_video_surface_and_library_container_survive_20_fullscreen_cyc
         layout.activate()
         app.processEvents()
         assert not container.isHidden(), f"library row was not restored after cycle {cycle + 1}"
-        assert surface.geometry() == page.rect(), f"windowed cycle {cycle + 1}"
+        # In windowed mode the lower library/queue row must retain its
+        # original height; only fullscreen collapses that row and gives the
+        # entire page client rect to VideoSurface.
+        assert surface.x() == 0 and surface.y() == 0, f"windowed origin cycle {cycle + 1}"
+        assert surface.width() == page.width(), f"windowed width cycle {cycle + 1}"
+        assert page.height() - surface.height() == windowed_lower_row_height, (
+            f"windowed library-row height drifted in cycle {cycle + 1}: "
+            f"{page.height() - surface.height()} != {windowed_lower_row_height}"
+        )
         assert int(surface.winId()) == original_hwnd, f"HWND changed after exit {cycle + 1}"
         assert surface.parentWidget() is original_parent
 
