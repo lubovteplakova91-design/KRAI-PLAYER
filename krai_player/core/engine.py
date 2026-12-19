@@ -127,7 +127,7 @@ class KraiPlaybackEngine(QObject):
         self._pending_start_paused: bool = False
         self._last_state: str = "stopped"
         self._opening_started_at: float = 0.0
-        self._opening_timeout_seconds: float = 30.0
+        self._opening_timeout_seconds: float = 20.0
         self._eq_preamp: float = 0.0
         self._eq_bands: list[float] = [0.0] * 10
         self._spectrum_worker: AudioSpectrumWorker | None = None
@@ -759,6 +759,19 @@ class KraiPlaybackEngine(QObject):
             media.add_option(f":network-caching={network_cache}")
             if parsed_location.scheme.casefold() in ("http", "https"):
                 media.add_option(":http-reconnect")
+        # Explicitly stop the preceding input before replacing its media. This
+        # closes the previous demux/network session instead of relying on the
+        # next set_media() call to eventually tear it down.
+        try:
+            previous_state = self.player.get_state()
+            inactive_states = tuple(
+                getattr(self.vlc.State, name, None)
+                for name in ("NothingSpecial", "Stopped", "Ended", "Error")
+            )
+            if previous_state not in inactive_states:
+                self.player.stop()
+        except Exception:
+            logger.debug("Could not stop previous LibVLC input before media replacement", exc_info=True)
         self.player.set_media(media)
         if target_video_hwnd:
             # Explicitly reapply even when the HWND value is unchanged. The
@@ -862,9 +875,13 @@ class KraiPlaybackEngine(QObject):
                 self._last_state = "error"
                 self._pending_start_paused = False
                 self._set_audio_spectrum_active(False)
+                try:
+                    self.player.stop()
+                except Exception:
+                    logger.debug("Could not stop a timed-out LibVLC input", exc_info=True)
                 self.error_occurred.emit(
                     "Поток не перешёл к воспроизведению за "
-                    f"{self._opening_timeout_seconds:.0f} секунд."
+                    f"{self._opening_timeout_seconds:.0f} секунд. Входной поток остановлен."
                 )
                 self.state_changed.emit("error")
 
@@ -1384,9 +1401,13 @@ class KraiPlaybackEngine(QObject):
                 self._last_state = "error"
                 self._pending_start_paused = False
                 self._set_audio_spectrum_active(False)
+                try:
+                    self.player.stop()
+                except Exception:
+                    logger.debug("Could not stop a timed-out LibVLC input", exc_info=True)
                 self.error_occurred.emit(
                     "Поток не перешёл к воспроизведению за "
-                    f"{self._opening_timeout_seconds:.0f} секунд."
+                    f"{self._opening_timeout_seconds:.0f} секунд. Входной поток остановлен."
                 )
                 self.state_changed.emit("error")
             return
@@ -1515,9 +1536,13 @@ class KraiPlaybackEngine(QObject):
                 self._last_state = "error"
                 self._pending_start_paused = False
                 self._set_audio_spectrum_active(False)
+                try:
+                    self.player.stop()
+                except Exception:
+                    logger.debug("Could not stop a timed-out LibVLC input", exc_info=True)
                 self.error_occurred.emit(
                     "Поток не перешёл к воспроизведению за "
-                    f"{self._opening_timeout_seconds:.0f} секунд."
+                    f"{self._opening_timeout_seconds:.0f} секунд. Входной поток остановлен."
                 )
                 self.state_changed.emit("error")
 

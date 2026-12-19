@@ -54,13 +54,13 @@ class IPTVImportWorker(QThread):
                 "response_callback": self._set_active_response,
             }
             if self.kind == "playlist":
-                result = load_m3u_url(self.url, **options)
+                result = load_m3u_url(self.url, timeout=6.0, **options)
             elif self.kind == "local_playlist":
                 result = load_m3u_file(self.url, cancel_event=self._cancel_event)
             elif self.kind == "russian_catalog":
-                result = load_russian_catalog(**options)
+                result = load_russian_catalog(timeout=6.0, **options)
             elif self.kind == "epg":
-                result = load_xmltv_url(self.url, **options)
+                result = load_xmltv_url(self.url, timeout=6.0, **options)
             elif self.kind == "epg_file":
                 result = load_xmltv_file(self.url, cancel_event=self._cancel_event)
             else:

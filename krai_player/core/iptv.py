@@ -629,6 +629,9 @@ def enrich_channel_metadata(channels: Iterable[IPTVChannel | dict], metadata: di
         "auto": "Познавательные",
         "legislative": "Общественно-политические",
         "business": "Общественно-политические",
+        "religious": "Религиозные",
+        "weather": "Познавательные",
+        "outdoor": "Познавательные",
     }
     output = []
     for value in channels:
@@ -647,14 +650,19 @@ def enrich_channel_metadata(channels: Iterable[IPTVChannel | dict], metadata: di
 
         # Attach the federal category only to real IDs already present in the
         # imported M3U. This creates no channels and invents no stream URLs.
+        country_value = str(item.get("country") or record.get("country") or "").upper()
         if channel_id in RUSSIAN_FEDERAL_CHANNEL_IDS:
             if "Россия — федеральные" not in categories:
                 categories.insert(0, "Россия — федеральные")
-            item["country"] = item.get("country") or record.get("country") or "RU"
+            country_value = country_value or "RU"
+        elif country_value and country_value not in {"RU", "RUS", "RUSSIA", "РОССИЯ"}:
+            if "Другие страны" not in categories:
+                categories.insert(0, "Другие страны")
 
         if categories and item.get("group") in ("", "Без категории"):
             fallback_group = next(
-                (category for category in categories if category != "Россия — федеральные"),
+                (category for category in categories
+                 if category not in {"Россия — федеральные", "Другие страны"}),
                 categories[0],
             )
             item["group"] = fallback_group
@@ -663,7 +671,7 @@ def enrich_channel_metadata(channels: Iterable[IPTVChannel | dict], metadata: di
             item["official_website"] = record["website"]
         if record.get("owners"):
             item["channel_owners"] = record["owners"]
-        item["country"] = item.get("country") or record.get("country", "")
+        item["country"] = country_value or item.get("country") or record.get("country", "")
         item["availability_status"] = item.get("availability_status") or "Не проверен"
         item["rights_confirmed_by_user"] = bool(item.get("rights_confirmed_by_user", False))
         item["rights_status"] = (

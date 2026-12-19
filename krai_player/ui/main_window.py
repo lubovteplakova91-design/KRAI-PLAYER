@@ -1547,6 +1547,7 @@ class KraiMainWindow(QMainWindow):
         self.iptv_import_worker = None
         self.iptv_import_generation = 0
         self.iptv_queued_import = None
+        self.iptv_selected_channel_url = ""
         self.iptv_refresh_queue = []
         self.iptv_filter_debounce = QTimer(self)
         self.iptv_filter_debounce.setSingleShot(True)
@@ -3057,11 +3058,71 @@ class KraiMainWindow(QMainWindow):
         self.iptv_status_lbl.setWordWrap(True)
         self.iptv_status_lbl.setStyleSheet("color:#D8E0E8; font-size:12px; padding:4px 6px;")
         layout.addWidget(self.iptv_status_lbl)
+        self._apply_iptv_accessibility_styles()
         self._refresh_iptv_lists()
         self._refresh_iptv_sources()
         return page
 
 
+
+    def _apply_iptv_accessibility_styles(self):
+        """High-contrast, scalable IPTV list/navigation styles in Premium Silver."""
+        list_names = (
+            "iptv_channel_list", "iptv_all_channels_list",
+            "iptv_search_results_list", "iptv_categories_list",
+            "iptv_favorites_list", "iptv_history_list",
+            "iptv_epg_list", "iptv_countries_list",
+            "iptv_sources_list", "iptv_source_channels_list",
+            "iptv_availability_list",
+        )
+        list_style = (
+            "QListWidget {"
+            " background:rgba(15,22,32,220); color:#E9F0F6;"
+            " border:1px solid rgba(180,198,215,.28); border-radius:8px;"
+            " font-size:12px; selection-background-color:rgba(91,145,190,.48);"
+            " selection-color:#FFFFFF; }"
+            "QListWidget::item { padding:7px 10px; min-height:28px;"
+            " border-bottom:1px solid rgba(180,198,215,.10); }"
+            "QListWidget::item:selected { background:rgba(88,144,191,.52);"
+            " color:#FFFFFF; border-left:3px solid #DCE7F1; }"
+        )
+        for name in list_names:
+            widget = getattr(self, name, None)
+            if widget is None:
+                continue
+            widget.setStyleSheet(list_style)
+            widget.setUniformItemSizes(True)
+            widget.setTextElideMode(Qt.TextElideMode.ElideRight)
+
+        self.iptv_tabs.setStyleSheet(
+            "QTabBar::tab { background:#202A36; color:#C2CDD8;"
+            " padding:8px 11px; min-height:30px; border:1px solid #354354; }"
+            "QTabBar::tab:selected { background:#3C5369; color:#FFFFFF;"
+            " border-bottom:3px solid #E1EAF2; font-weight:700; }"
+            "QTabBar::tab:!selected:hover { background:#2B3A4A; color:#F3F6F9; }"
+        )
+        for button in self._iptv_page.findChildren(QPushButton):
+            button.setMinimumHeight(max(34, button.minimumHeight()))
+            button.setStyleSheet(
+                "QPushButton { color:#F0F4F8; background:#34475A;"
+                " border:1px solid #657B91; border-radius:7px;"
+                " padding:6px 10px; font-size:12px; font-weight:600; }"
+                "QPushButton:hover { background:#46617A; border-color:#D7E2EC; }"
+                "QPushButton:pressed { background:#263747; }"
+                "QPushButton:disabled { color:#7E8B98; background:#252F39; border-color:#394754; }"
+            )
+        for widget in (
+            self.iptv_playlist_url, self.iptv_epg_url,
+            self.iptv_search_input, self.iptv_epg_search,
+            self.iptv_group_combo, self.iptv_country_combo,
+            self.iptv_language_combo,
+        ):
+            widget.setStyleSheet(
+                "QLineEdit, QComboBox { color:#F0F4F8; background:#17222E;"
+                " border:1px solid #647B91; border-radius:7px;"
+                " padding:7px 9px; font-size:12px; min-height:28px; }"
+                "QLineEdit:focus, QComboBox:focus { border:2px solid #C7D6E4; }"
+            )
 
     def _refresh_iptv_epg_display(self):
         channel = self._selected_iptv_channel() or self.iptv_current_channel or {}
@@ -3500,6 +3561,8 @@ class KraiMainWindow(QMainWindow):
         return self.iptv_channel_list
 
     def _populate_iptv_channel_view(self, target, channels, selected_url=""):
+        target.setUpdatesEnabled(False)
+        target.blockSignals(True)
         target.clear()
         for channel in channels:
             status = str(channel.get("availability_status") or "Не проверен")
@@ -3509,10 +3572,21 @@ class KraiMainWindow(QMainWindow):
                 f"{channel.get('country') or '—'} · "
                 f"{channel.get('group') or 'Без категории'} · {status} · {rights}"
             )
+            item.setToolTip(
+                f"{channel.get('name') or 'Без названия'}\n"
+                f"Категория: {channel.get('group') or 'Без категории'}\n"
+                f"Источник: {channel.get('source') or '—'}\n"
+                f"Состояние: {status}\n{rights}"
+            )
             item.setData(Qt.UserRole, channel)
             target.addItem(item)
+            logo_url = str(channel.get("logo") or "")
+            if logo_url.startswith("https://"):
+                self._load_iptv_logo(item, logo_url)
             if str(channel.get("url") or "") == selected_url:
                 target.setCurrentItem(item)
+        target.blockSignals(False)
+        target.setUpdatesEnabled(True)
 
     def _select_iptv_category_item(self, item):
         category = str(item.data(Qt.UserRole) or "") if item is not None else ""
@@ -3540,7 +3614,11 @@ class KraiMainWindow(QMainWindow):
         if not hasattr(self, "iptv_channel_list"):
             return
         selected = self._selected_iptv_channel()
-        selected_url = str(selected.get("url") or "") if selected else ""
+        selected_url = (
+            str(selected.get("url") or "") if selected
+            else str(getattr(self, "iptv_selected_channel_url", "") or
+                     (self.iptv_current_channel or {}).get("url") or "")
+        )
         query = self.iptv_search_input.text().strip().casefold()
         old_group = self.iptv_group_combo.currentData()
         old_country = self.iptv_country_combo.currentData()
@@ -3566,7 +3644,8 @@ class KraiMainWindow(QMainWindow):
         unique_channels = []
         seen_urls = set()
         for channel in channels:
-            url_key = str(channel.get("url") or "").casefold()
+            # URL paths and query parameters can be case-sensitive.
+            url_key = stream_url_identity(str(channel.get("url") or ""))
             if not url_key or url_key in seen_urls:
                 continue
             seen_urls.add(url_key)
@@ -3622,90 +3701,139 @@ class KraiMainWindow(QMainWindow):
             if language and str(channel.get("language") or "").casefold() != language:
                 continue
             filtered.append(channel)
-        self.iptv_channel_list.clear()
-        for channel in filtered:
-            status = str(channel.get("availability_status") or "Не проверен")
-            rights = str(channel.get("rights_status") or "Права не подтверждены")
-            item = QListWidgetItem(f"{channel.get('name') or 'Без названия'} · {channel.get('country') or '—'} · {channel.get('group') or 'Без категории'} · {status} · {rights}")
-            item.setData(Qt.UserRole, channel)
-            if os.path.exists(self.logo_path):
-                item.setIcon(QIcon(self.logo_path))
-            self.iptv_channel_list.addItem(item)
-            logo_url = str(channel.get("logo") or "")
-            if logo_url.startswith("https://"):
-                self._load_iptv_logo(item, logo_url)
-            if channel.get("url") == selected_url:
-                self.iptv_channel_list.setCurrentItem(item)
-        self._populate_iptv_channel_view(
-            self.iptv_all_channels_list, channels, selected_url
-        )
-        self._populate_iptv_channel_view(
-            self.iptv_search_results_list, filtered, selected_url
-        )
-        self._populate_iptv_channel_view(
-            self.iptv_availability_list, channels, selected_url
-        )
-
-        category_counts = {}
-        country_counts = {}
-        for channel in channels:
-            category_values = set(channel.get("categories") or [])
-            category_values.add(str(channel.get("group") or "Без категории"))
-            for category in category_values:
-                category = str(category or "").strip()
-                if category:
-                    category_counts[category] = category_counts.get(category, 0) + 1
-            country_value = str(channel.get("country") or "").upper()
-            if country_value:
-                country_counts[country_value] = country_counts.get(country_value, 0) + 1
-
-        self.iptv_categories_list.clear()
-        for category, count in sorted(category_counts.items(), key=lambda pair: pair[0].casefold()):
-            category_item = QListWidgetItem(f"{category} · {count}")
-            category_item.setData(Qt.UserRole, category)
-            self.iptv_categories_list.addItem(category_item)
-
-        self.iptv_countries_list.clear()
-        for country_value, count in sorted(country_counts.items(), key=lambda pair: pair[0].casefold()):
-            country_item = QListWidgetItem(f"{country_value} · {count}")
-            country_item.setData(Qt.UserRole, country_value)
-            self.iptv_countries_list.addItem(country_item)
-
-        favorite_urls = set(self.iptv_library.favorites())
-        self.iptv_favorites_list.clear()
-        for channel in channels:
-            if channel.get("url") in favorite_urls:
+        active_tab = self.iptv_tabs.currentIndex()
+        if active_tab == 0:
+            self.iptv_channel_list.setUpdatesEnabled(False)
+            self.iptv_channel_list.blockSignals(True)
+            self.iptv_channel_list.clear()
+            for channel in filtered:
+                status = str(channel.get("availability_status") or "Не проверен")
+                rights = str(channel.get("rights_status") or "Права не подтверждены")
+                item = QListWidgetItem(
+                    f"{channel.get('name') or 'Без названия'} · "
+                    f"{channel.get('country') or '—'} · "
+                    f"{channel.get('group') or 'Без категории'} · {status} · {rights}"
+                )
+                item.setToolTip(
+                    f"{channel.get('name') or 'Без названия'}\n"
+                    f"Категория: {channel.get('group') or 'Без категории'}\n"
+                    f"Источник: {channel.get('source') or '—'}\n"
+                    f"Состояние: {status}\n{rights}"
+                )
+                item.setData(Qt.UserRole, channel)
+                if os.path.exists(self.logo_path):
+                    item.setIcon(QIcon(self.logo_path))
+                self.iptv_channel_list.addItem(item)
+                logo_url = str(channel.get("logo") or "")
+                if logo_url.startswith("https://"):
+                    self._load_iptv_logo(item, logo_url)
+                if channel.get("url") == selected_url:
+                    self.iptv_channel_list.setCurrentItem(item)
+            self.iptv_channel_list.blockSignals(False)
+            self.iptv_channel_list.setUpdatesEnabled(True)
+        elif active_tab == 1:
+            self._populate_iptv_channel_view(self.iptv_all_channels_list, channels, selected_url)
+        elif active_tab == 2:
+            self._populate_iptv_channel_view(self.iptv_search_results_list, filtered, selected_url)
+        elif active_tab == 3:
+            category_counts = {}
+            for channel in channels:
+                for category in set(channel.get("categories") or []) | {str(channel.get("group") or "Без категории")}:
+                    category = str(category or "").strip()
+                    if category:
+                        category_counts[category] = category_counts.get(category, 0) + 1
+                if str(channel.get("country") or "").upper() not in ("", "RU", "RUS", "RUSSIA", "РОССИЯ"):
+                    category_counts["Другие страны"] = category_counts.get("Другие страны", 0) + 1
+            self.iptv_categories_list.clear()
+            self.iptv_categories_list.setUpdatesEnabled(False)
+            for category, count in sorted(category_counts.items(), key=lambda pair: pair[0].casefold()):
+                item = QListWidgetItem(f"{category} · {count}")
+                item.setData(Qt.UserRole, category)
+                self.iptv_categories_list.addItem(item)
+            self.iptv_categories_list.setUpdatesEnabled(True)
+        elif active_tab == 4:
+            favorite_urls = set(self.iptv_library.favorites())
+            self.iptv_favorites_list.clear()
+            self.iptv_favorites_list.setUpdatesEnabled(False)
+            for channel in channels:
+                if channel.get("url") in favorite_urls:
+                    item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
+                    item.setData(Qt.UserRole, channel)
+                    self.iptv_favorites_list.addItem(item)
+            self.iptv_favorites_list.setUpdatesEnabled(True)
+        elif active_tab == 5:
+            self.iptv_history_list.clear()
+            self.iptv_history_list.setUpdatesEnabled(False)
+            known = {str(c.get("url")): c for c in channels}
+            for entry in self.iptv_library.history():
+                channel = dict(known.get(str(entry.get("url")), entry))
                 item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
                 item.setData(Qt.UserRole, channel)
-                self.iptv_favorites_list.addItem(item)
-        self.iptv_history_list.clear()
-        known = {str(c.get("url")): c for c in channels}
-        for entry in self.iptv_library.history():
-            channel = dict(known.get(str(entry.get("url")), entry))
-            item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
-            item.setData(Qt.UserRole, channel)
-            self.iptv_history_list.addItem(item)
+                self.iptv_history_list.addItem(item)
+            self.iptv_history_list.setUpdatesEnabled(True)
+        elif active_tab == 7:
+            country_counts = {}
+            for channel in channels:
+                country_value = str(channel.get("country") or "").upper()
+                if country_value:
+                    country_counts[country_value] = country_counts.get(country_value, 0) + 1
+            self.iptv_countries_list.clear()
+            self.iptv_countries_list.setUpdatesEnabled(False)
+            for country_value, count in sorted(country_counts.items(), key=lambda pair: pair[0].casefold()):
+                item = QListWidgetItem(f"{country_value} · {count}")
+                item.setData(Qt.UserRole, country_value)
+                self.iptv_countries_list.addItem(item)
+            self.iptv_countries_list.setUpdatesEnabled(True)
+        elif active_tab == 10:
+            self._populate_iptv_channel_view(self.iptv_availability_list, channels, selected_url)
+
         self.iptv_status_lbl.setText(f"Каналов: {len(channels)} · по фильтру: {len(filtered)}. Поток ещё не проверен.")
         self._on_iptv_selection_changed()
 
 
     def _load_iptv_logo(self, item, url):
+        """Load each HTTPS channel logo once; list rebuilds reuse the cache."""
         if not url.startswith("https://"):
             return
+        cached = self.iptv_logo_cache.get(url)
+        if cached is not None:
+            item.setIcon(cached)
+            return
+        if url in self.iptv_logo_pending:
+            return
         try:
-            reply = self._online_artwork_manager.get(QNetworkRequest(QUrl(url)))
-            self.iptv_artwork_replies[reply] = item
+            request = QNetworkRequest(QUrl(url))
+            request.setTransferTimeout(5000)
+            reply = self._online_artwork_manager.get(request)
+            self.iptv_artwork_replies[reply] = url
+            self.iptv_logo_pending.add(url)
             reply.finished.connect(lambda current=reply: self._finish_iptv_logo(current))
         except Exception:
             logger.debug("Could not request IPTV channel logo", exc_info=True)
 
     def _finish_iptv_logo(self, reply):
-        item = self.iptv_artwork_replies.pop(reply, None)
+        url = self.iptv_artwork_replies.pop(reply, "")
+        if url:
+            self.iptv_logo_pending.discard(url)
         try:
             payload = bytes(reply.readAll())
             pixmap = QPixmap()
-            if item is not None and item.listWidget() is not None and pixmap.loadFromData(payload):
-                item.setIcon(QIcon(pixmap.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+            if url and pixmap.loadFromData(payload):
+                icon = QIcon(pixmap.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.iptv_logo_cache[url] = icon
+                for widget_name in (
+                    "iptv_channel_list", "iptv_all_channels_list",
+                    "iptv_search_results_list", "iptv_favorites_list",
+                    "iptv_history_list", "iptv_availability_list",
+                ):
+                    widget = getattr(self, widget_name, None)
+                    if widget is None:
+                        continue
+                    for row_index in range(widget.count()):
+                        item = widget.item(row_index)
+                        data = item.data(Qt.UserRole)
+                        if isinstance(data, dict) and str(data.get("logo") or "") == url:
+                            item.setIcon(icon)
         except (RuntimeError, TypeError, ValueError):
             logger.debug("Could not apply IPTV logo", exc_info=True)
         finally:
@@ -3718,11 +3846,17 @@ class KraiMainWindow(QMainWindow):
 
     def _on_iptv_selection_changed(self):
         channel = self._selected_iptv_channel()
+        if channel and channel.get("url"):
+            self.iptv_selected_channel_url = str(channel.get("url"))
         self.iptv_play_button.setEnabled(bool(channel and channel.get("url")))
         self.iptv_favorite_button.setEnabled(bool(channel))
         if not channel:
             self.iptv_programme_lbl.setText("EPG: выберите канал")
             self.iptv_next_programme_lbl.setText("Далее: —")
+            if hasattr(self, "iptv_programme_description_lbl"):
+                self.iptv_programme_description_lbl.setText(
+                    "Описание: выберите канал, чтобы показать описание передачи."
+                )
             self.iptv_programme_progress.setValue(0)
             self._refresh_iptv_epg_list()
             return
@@ -3835,18 +3969,57 @@ class KraiMainWindow(QMainWindow):
             self.iptv_status_lbl.setText("Укажите URL XMLTV.")
 
     def _start_iptv_import(self, kind, url, source_id=""):
-        if self.iptv_import_worker is not None and self.iptv_import_worker.isRunning():
-            self.iptv_status_lbl.setText("Предыдущая загрузка IPTV/EPG ещё выполняется.")
+        if getattr(self, "_shutdown_requested", False):
             return
+        request = (str(kind), str(url or ""), str(source_id or ""))
+        current = getattr(self, "iptv_import_worker", None)
+        if current is not None and current.isRunning():
+            # Latest user request wins. Cancel the previous HTTP read before
+            # starting a replacement; never leave an invisible request queue.
+            self.iptv_import_generation += 1
+            self.iptv_queued_import = request
+            current.cancel()
+            self.iptv_status_lbl.setText(
+                "Отменяем предыдущую загрузку и запускаем последний запрос…"
+            )
+            return
+        self._launch_iptv_import(*request)
+
+    def _launch_iptv_import(self, kind, url, source_id=""):
+        if getattr(self, "_shutdown_requested", False):
+            return
+        self.iptv_import_generation += 1
+        generation = self.iptv_import_generation
         self.iptv_pending_source_id = str(source_id or "")
         self.iptv_pending_source_url = str(url or "")
-        self.iptv_status_lbl.setText("Загружаем источник в фоновом потоке…")
+        self.iptv_status_lbl.setText("Загружаем источник в фоне…")
         worker = IPTVImportWorker(kind, url, self)
-        worker.completed.connect(self._on_iptv_import_completed)
-        worker.finished.connect(lambda: setattr(self, "iptv_import_worker", None))
-        worker.finished.connect(self._load_next_iptv_source)
+        worker.completed.connect(
+            lambda completed_kind, result, error, token=generation:
+                self._on_iptv_import_completed(completed_kind, result, error)
+                if token == self.iptv_import_generation and not self._shutdown_requested
+                else None
+        )
+        worker.finished.connect(
+            lambda current=worker, token=generation:
+                self._on_iptv_import_worker_finished(current, token)
+        )
         self.iptv_import_worker = worker
         worker.start()
+
+    def _on_iptv_import_worker_finished(self, worker, generation):
+        if self.iptv_import_worker is worker:
+            self.iptv_import_worker = None
+        worker.deleteLater()
+        if self._shutdown_requested:
+            return
+        queued = self.iptv_queued_import
+        if queued is not None:
+            self.iptv_queued_import = None
+            QTimer.singleShot(0, lambda request=queued: self._launch_iptv_import(*request))
+            return
+        if generation == self.iptv_import_generation:
+            QTimer.singleShot(0, self._load_next_iptv_source)
 
     def _on_iptv_import_completed(self, kind, result, error):
         if error:
@@ -9423,6 +9596,7 @@ class KraiMainWindow(QMainWindow):
                 *tuple(getattr(self, "radio_click_workers", ())),
                 getattr(self, "discovery_worker", None),
                 getattr(self, "scanner", None),
+                getattr(self, "iptv_import_worker", None),
                 # Both the main visualizer and IPTV acceptance probe own WASAPI
                 # QThreads. Keep the window alive until each worker emits finished.
                 getattr(getattr(self, "engine", None), "_spectrum_worker", None),
@@ -9446,7 +9620,7 @@ class KraiMainWindow(QMainWindow):
             for worker in active:
                 # The online worker checks interruption between providers;
                 # the scanner checks its cancellation flag while walking files.
-                if worker is self.scanner:
+                if worker is self.scanner or worker is self.iptv_import_worker:
                     worker.cancel()
                 else:
                     worker.requestInterruption()

@@ -122,6 +122,21 @@ jobs:
           if (!(Test-Path $buildPython)) { throw "The isolated build Python is missing." }
           & $buildPython -c "import PySide6, soundcard, numpy; print('IPTV audit Python dependencies verified; LibVLC is loaded from the installed VLC directory only when authorized streams are selected')"
           if ($LASTEXITCODE -ne 0) { throw "IPTV audit runtime dependencies are incomplete." }
+          # Required provider-independent IPTV integration gate. A local HTTP server
+          # serves M3U8, XMLTV, logos and two AVI channels; the installed LibVLC
+          # must decode frames and PCM, pause/resume, switch channels and stop.
+          New-Item -ItemType File -Force -Path release/iptv-local-stream-audit.jsonl | Out-Null
+          & $buildPython tools/iptv_local_stream_audit.py --output release/iptv-local-stream-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
+          $localIptvExitCode = $LASTEXITCODE
+          if ($localIptvExitCode -ne 0) { throw "Controlled local IPTV LibVLC acceptance failed; see release/iptv-local-stream-audit.jsonl." }
+          $localIptvSummary = Get-Content release/iptv-local-stream-audit.jsonl -Raw | ConvertFrom-Json
+          if ($localIptvSummary.acceptance_status -ne "passed") { throw "Controlled local IPTV audit did not return acceptance_status=passed." }
+          $localIptvPlayback = $localIptvSummary.libvlc_lifecycle
+          foreach ($check in @("first_channel_playing", "video_frame_decode_confirmed", "audio_pcm_decode_confirmed", "pause_confirmed", "resume_confirmed", "channel_switch_confirmed", "stop_confirmed")) {
+            if (-not [bool]$localIptvPlayback.$check) { throw "Controlled local IPTV check '$check' did not pass." }
+          }
+          if ($localIptvSummary.physical_speaker_output_confirmed -ne $false) { throw "Local PCM capture must not be reported as physical speaker output." }
+          Write-Host "Controlled local IPTV M3U8/XMLTV, metadata, video frames, PCM audio, pause/resume, channel switch and stop confirmed."
           & $buildPython tools/iptv_live_audit.py --output release/iptv-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
           $iptvAuditExitCode = $LASTEXITCODE
           if ($iptvAuditExitCode -ne 0) { Write-Warning "IPTV live audit exited with code $iptvAuditExitCode; preserving partial diagnostics." }
@@ -156,4 +171,5 @@ jobs:
             release/online-music-live-audit.jsonl
             release/radio-browser-live-audit.jsonl
             release/iptv-live-audit.jsonl
+            release/iptv-local-stream-audit.jsonl
           if-no-files-found: warn
