@@ -91,7 +91,7 @@ QLineEdit, QComboBox {
     selection-background-color: #8796A3; selection-color: #10161B;
 }
 QLineEdit:focus, QComboBox:focus { border: 1px solid #C7D3DE; background: #252E37; }
-QLineEdit::placeholder { color: #8F9AA5; }
+QLineEdit::placeholder { color: #BFC9D1; }
 QComboBox QAbstractItemView {
     background: #202831; color: #EAF0F5; selection-background-color: #687784;
     selection-color: #FFFFFF; border: 1px solid rgba(222,233,242,0.25); outline: 0;
@@ -125,6 +125,114 @@ QMenu::item:selected { background: #687784; color: #FFFFFF; }
 QMenu::item:disabled { color: #7D8994; }
 QMenu::separator { height: 1px; background: #4B5863; margin: 5px 8px; }
 QToolTip { background: #252F38; color: #F5F8FA; border: 1px solid rgba(218,230,240,0.40); border-radius: 7px; padding: 6px 8px; }
+
+/* Online Radio: do not leave these tabs and states to the native Windows theme. */
+QTabWidget#RadioLibraryTabs::pane {
+    background: rgba(15,21,27,0.84);
+    border: 1px solid rgba(211,223,234,0.22);
+    border-radius: 14px;
+    top: -1px;
+}
+QTabWidget#RadioLibraryTabs QTabBar {
+    background: transparent;
+}
+QTabWidget#RadioLibraryTabs QTabBar::tab {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(83,97,111,0.72), stop:1 rgba(35,44,54,0.88));
+    color: #E5EBF0;
+    border: 1px solid rgba(229,237,245,0.24);
+    border-top: 1px solid rgba(255,255,255,0.40);
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+    padding: 9px 18px;
+    margin-right: 5px;
+    min-height: 23px;
+    font-size: 13px;
+    font-weight: 650;
+}
+QTabWidget#RadioLibraryTabs QTabBar::tab:hover {
+    background: rgba(132,146,159,0.48);
+    color: #FFFFFF;
+    border-color: rgba(245,249,252,0.54);
+}
+QTabWidget#RadioLibraryTabs QTabBar::tab:selected {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #E5EBF0, stop:1 #AEBBC6);
+    color: #151B21;
+    border: 1px solid #FFFFFF;
+    border-bottom-color: #AEBBC6;
+}
+QTabWidget#RadioLibraryTabs QTabBar::tab:pressed {
+    background: #8493A0;
+    color: #10161B;
+}
+QTabWidget#RadioLibraryTabs QTabBar::tab:disabled {
+    color: #AAB4BD;
+    background: rgba(35,44,54,0.72);
+    border-color: rgba(255,255,255,0.10);
+}
+QLineEdit#RadioNameSearch, QLineEdit#RadioCountrySearch,
+QLineEdit#RadioLanguageSearch, QLineEdit#RadioCitySearch, QLineEdit#RadioTagSearch {
+    min-height: 22px;
+    font-size: 13px;
+    padding: 9px 12px;
+}
+QListWidget#RadioStationResults::item, QListWidget#RadioFavoritesList::item,
+QListWidget#RadioHistoryList::item {
+    min-height: 40px;
+    padding: 8px 12px;
+    border-radius: 9px;
+}
+QLabel#RadioPageTitle {
+    color: #F5F8FA;
+    font-size: 20px;
+    font-weight: 750;
+}
+QLabel#RadioPageSubtitle {
+    color: #BFC9D1;
+    font-size: 12px;
+}
+QLabel#RadioLibrarySectionTitle {
+    color: #E8EDF2;
+    font-size: 14px;
+    font-weight: 700;
+}
+QLabel#RadioNowPlaying {
+    color: #F5F8FA;
+    background: rgba(35,44,54,0.78);
+    border: 1px solid rgba(224,233,242,0.24);
+    border-top: 1px solid rgba(255,255,255,0.30);
+    border-radius: 12px;
+    padding: 9px 12px;
+    font-size: 14px;
+    font-weight: 700;
+}
+QLabel#RadioStatusLabel {
+    color: #D7E0E7;
+    font-size: 12px;
+    padding: 2px 3px;
+}
+QLabel#RadioDetailsLabel {
+    color: #BFC9D1;
+    font-size: 12px;
+    padding: 1px 3px;
+}
+QPushButton#RadioPlayButton, QPushButton#RadioFavoriteButton,
+QPushButton#RadioRemoveFavoriteButton, QPushButton#RadioOpenButton,
+QPushButton#RadioCheckButton, QPushButton#RadioSearchButton,
+QPushButton#RadioClearHistoryButton {
+    min-height: 22px;
+    padding: 8px 12px;
+    font-size: 13px;
+    font-weight: 650;
+}
+QPushButton#RadioPlayButton:disabled, QPushButton#RadioFavoriteButton:disabled,
+QPushButton#RadioRemoveFavoriteButton:disabled, QPushButton#RadioOpenButton:disabled,
+QPushButton#RadioCheckButton:disabled, QPushButton#RadioSearchButton:disabled,
+QPushButton#RadioClearHistoryButton:disabled {
+    background: rgba(45,54,63,0.92);
+    color: #C5CFD8;
+    border: 1px solid rgba(220,230,238,0.22);
+    border-top: 1px solid rgba(255,255,255,0.24);
+}
 """
 # Keep the old symbol as a compatibility alias for existing imports.
 BLACK_NEON_QSS = PREMIUM_SILVER_QSS

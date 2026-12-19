@@ -108,3 +108,11 @@ class RadioLibrary:
         history = [item for item in self.history() if item["station_uuid"] != station_uuid]
         history.insert(0, normalized)
         self._save(self.HISTORY_KEY, history[: self.max_history])
+
+    def clear_history(self) -> int:
+        """Remove all recently played stations and return the number removed."""
+        history = self.history()
+        if not history:
+            return 0
+        self._save(self.HISTORY_KEY, [])
+        return len(history)
