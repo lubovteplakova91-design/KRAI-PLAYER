@@ -91,7 +91,7 @@ QLineEdit, QComboBox {
     selection-background-color: #8796A3; selection-color: #10161B;
 }
 QLineEdit:focus, QComboBox:focus { border: 1px solid #C7D3DE; background: #252E37; }
-QLineEdit::placeholder { color: #BFC9D1; }
+QLineEdit::placeholder { color: #8F9AA5; }
 QComboBox QAbstractItemView {
     background: #202831; color: #EAF0F5; selection-background-color: #687784;
     selection-color: #FFFFFF; border: 1px solid rgba(222,233,242,0.25); outline: 0;
@@ -174,6 +174,11 @@ QLineEdit#RadioLanguageSearch, QLineEdit#RadioCitySearch, QLineEdit#RadioTagSear
     min-height: 22px;
     font-size: 13px;
     padding: 9px 12px;
+}
+QLineEdit#RadioNameSearch::placeholder, QLineEdit#RadioCountrySearch::placeholder,
+QLineEdit#RadioLanguageSearch::placeholder, QLineEdit#RadioCitySearch::placeholder,
+QLineEdit#RadioTagSearch::placeholder {
+    color: #BFC9D1;
 }
 QListWidget#RadioStationResults::item, QListWidget#RadioFavoritesList::item,
 QListWidget#RadioHistoryList::item {

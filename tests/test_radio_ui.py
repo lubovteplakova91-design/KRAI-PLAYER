@@ -112,6 +112,7 @@ def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
         "QPushButton#RadioPlayButton:disabled",
         "QPushButton#RadioPlayButton[playing=\"true\"]:disabled",
         "QLineEdit#RadioNameSearch",
+        "QLineEdit#RadioNameSearch::placeholder",
     )
     for _label, palette in PALETTE_OPTIONS:
         stylesheet = build_theme_qss(palette)
