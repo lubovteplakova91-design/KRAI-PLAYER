@@ -92,9 +92,34 @@ def main():
         app.processEvents()
         engine = getattr(window, "engine", None)
         engine_ready = engine is not None and getattr(engine, "player", None) is not None
+
+        # Visit every primary section without starting media or making network
+        # requests. This exercises the real page-switch/layout initialization
+        # path in both the build directory and the installed Windows package.
+        page_indices = {
+            "video": 0, "music": 1, "online": 2,
+            "radio": 3, "iptv": 4, "settings": 5,
+        }
+        page_checks = []
+        for page_key, expected_index in page_indices.items():
+            window.switch_page(page_key, restore_playback=False)
+            app.processEvents()
+            page_checks.append(
+                window.pages.currentIndex() == expected_index
+                and window.pages.currentWidget() is not None
+                and window.pages.currentWidget().isVisible()
+            )
+
+        try:
+            video_hwnd = int(window.video_surface.winId())
+            iptv_hwnd = int(window.iptv_video_surface.winId())
+            surfaces_ready = video_hwnd > 0 and iptv_hwnd > 0
+        except Exception:
+            surfaces_ready = False
+
         window.close()
         app.processEvents()
-        return 0 if engine_ready else 3
+        return 0 if engine_ready and all(page_checks) and surfaces_ready else 3
 
     instance_server = QLocalServer(app)
     if not force_new_instance:
