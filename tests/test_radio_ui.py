@@ -260,14 +260,28 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
         host._set_radio_playing_state(True)
         assert host.radio_stop_button.isEnabled()
         host.radio_now_playing_lbl.setText("Сейчас играет: North Sea Jazz")
-        host.radio_stop_button.click()
-        assert host.last_media_command == "stop"
         host.radio_status_lbl.setText("В эфире: North Sea Jazz")
         qapp.processEvents()
         if screenshot_root is not None:
             assert page.grab().save(str(screenshot_root / f"radio-playing-{width}.png"))
         assert host.radio_play_button.text() == "В эфире"
         assert not host.radio_play_button.isEnabled()
+
+        # Selecting another result must not hide Stop for the active radio stream.
+        other_station = dict(
+            station,
+            station_uuid="00000000-0000-4000-8000-000000000002",
+            title="Oslo Jazz FM",
+        )
+        other_item = QListWidgetItem("Oslo Jazz FM")
+        other_item.setData(Qt.UserRole, other_station)
+        host.radio_results_list.addItem(other_item)
+        host.radio_results_list.setCurrentItem(other_item)
+        host._on_radio_selection_changed()
+        assert host.radio_stop_button.isEnabled()
+        assert host.radio_play_button.text() == "Слушать"
+        host.radio_stop_button.click()
+        assert host.last_media_command == "stop"
         host._set_radio_playing_state(False)
         assert not host.radio_stop_button.isEnabled()
         assert host.radio_play_button.text() == "Слушать"

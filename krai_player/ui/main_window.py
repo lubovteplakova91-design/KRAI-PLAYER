@@ -5067,9 +5067,10 @@ class KraiMainWindow(QMainWindow):
         station_uuid = str((station or {}).get("station_uuid") or "")
         current_station = getattr(self, "current_radio_station", None) or {}
         current_station_uuid = str(current_station.get("station_uuid") or "")
+        radio_is_playing = bool(self.radio_now_playing_lbl.property("playing"))
         is_current_playing = bool(
             station_uuid
-            and self.radio_now_playing_lbl.property("playing")
+            and radio_is_playing
             and station_uuid == current_station_uuid
         ) if station else False
         self.radio_play_button.setText("В эфире" if is_current_playing else "Слушать")
@@ -5077,7 +5078,7 @@ class KraiMainWindow(QMainWindow):
         self.radio_play_button.style().unpolish(self.radio_play_button)
         self.radio_play_button.style().polish(self.radio_play_button)
         self.radio_play_button.setEnabled(playable and not is_current_playing)
-        self.radio_stop_button.setEnabled(is_current_playing)
+        self.radio_stop_button.setEnabled(radio_is_playing)
         homepage = str((station or {}).get("source_url") or "")
         self.radio_open_button.setEnabled(homepage.startswith(("http://", "https://")))
         is_favorite = bool(station_uuid and self.radio_library.is_favorite(station_uuid))
