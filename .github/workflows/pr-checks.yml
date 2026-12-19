@@ -31,10 +31,6 @@ jobs:
           python -m pip install pytest pytest-qt
       - name: Compile application package
         run: python -m compileall -q .
-      - name: Run tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q
       - name: Run Online Radio UI regressions at 100%, 125% and 150% DPI
         shell: pwsh
         env:
@@ -49,6 +45,10 @@ jobs:
           }
           Remove-Item Env:QT_SCALE_FACTOR -ErrorAction SilentlyContinue
           Remove-Item Env:KRAI_RADIO_SCREENSHOT_DIR -ErrorAction SilentlyContinue
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
       - name: Upload Online Radio offscreen screenshots
         if: always()
         uses: actions/upload-artifact@v4
