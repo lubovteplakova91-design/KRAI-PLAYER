@@ -8,9 +8,9 @@ paywall circumvention or geo-restriction bypass are used.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
-from PySide6.QtGui import QImage
 import sys
 import tempfile
 import time
@@ -30,12 +30,45 @@ from krai_player.core.iptv import (
     load_russian_catalog,
     load_xmltv_url,
     match_xmltv_channel_id,
+    stream_url_identity,
+    ALLOWED_STREAM_SCHEMES,
 )
 
 
 def emit(stream, **record):
     stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
     stream.flush()
+
+
+def _configure_vlc_runtime(vlc_dir, *, windows=None):
+    """Prepare bundled LibVLC paths before python-vlc resolves its DLL."""
+    is_windows = (os.name == "nt") if windows is None else bool(windows)
+    if not is_windows or not vlc_dir:
+        return None
+    directory = Path(vlc_dir).resolve()
+    library = directory / "libvlc.dll"
+    if not library.is_file():
+        raise RuntimeError(f"libvlc.dll not found in installed runtime: {library}")
+    os.environ["PYTHON_VLC_MODULE_PATH"] = str(directory)
+    os.environ["PYTHON_VLC_LIB_PATH"] = str(library)
+    os.environ["VLC_PLUGIN_PATH"] = str(directory / "plugins")
+    os.environ["PATH"] = str(directory) + os.pathsep + os.environ.get("PATH", "")
+    add_dll_directory = getattr(os, "add_dll_directory", None)
+    if callable(add_dll_directory):
+        return add_dll_directory(str(directory))
+    return None
+
+
+def _load_vlc_module(vlc_dir, *, windows=None, importer=None):
+    """Import LibVLC only after registering the installed directory with Windows."""
+    dll_cookie = _configure_vlc_runtime(vlc_dir, windows=windows)
+    loader = importer or importlib.import_module
+    try:
+        return loader("vlc"), dll_cookie
+    except Exception:
+        if dll_cookie is not None:
+            dll_cookie.close()
+        raise
 
 
 def _channel_categories(channel):
@@ -62,7 +95,7 @@ def _channel_identity(channel):
     name = "".join(char for char in name if char.isalnum())
     if name:
         return "name:" + name
-    return "url:" + str(channel.get("url") or "").strip().casefold()
+    return "url:" + stream_url_identity(str(channel.get("url") or ""))
 
 
 def unique_channel_records(channels):
@@ -116,6 +149,7 @@ def enrich_authorized_russian_channels(channels, public_russian_catalog):
 def _valid_png_snapshot(path):
     """Decode the snapshot instead of trusting an extension, signature or file size."""
     try:
+        from PySide6.QtGui import QImage
         image = QImage(str(path))
         return not image.isNull() and image.width() > 0 and image.height() > 0
     except (OSError, RuntimeError, TypeError, ValueError):
@@ -140,20 +174,21 @@ def _sustained_playback_confirmed(duration_seconds, requested_seconds=5.0):
 
 
 def select_test_channels(channels, limit=20):
-    """Choose distinct HTTPS channels while spreading picks across categories."""
+    """Choose distinct supported network channels while spreading picks across categories."""
     candidates = []
     seen_urls = set()
     seen_channels = set()
     for channel in channels:
         url = str(channel.get("url") or "").strip()
         identity = _channel_identity(channel)
+        url_key = stream_url_identity(url)
         if (
-            not url.startswith("https://")
-            or url.casefold() in seen_urls
+            urlparse(url).scheme.casefold() not in ALLOWED_STREAM_SCHEMES
+            or url_key in seen_urls
             or identity in seen_channels
         ):
             continue
-        seen_urls.add(url.casefold())
+        seen_urls.add(url_key)
         seen_channels.add(identity)
         candidates.append(channel)
     categories = sorted({
@@ -166,19 +201,19 @@ def select_test_channels(channels, limit=20):
         channel = next(
             (item for item in candidates
              if category in _channel_categories(item)
-             and str(item.get("url") or "").casefold() not in selected_urls),
+             and stream_url_identity(str(item.get("url") or "")) not in selected_urls),
             None,
         )
         if channel is not None:
             selected.append(channel)
-            selected_urls.add(str(channel.get("url") or "").casefold())
+            selected_urls.add(stream_url_identity(str(channel.get("url") or "")))
         if len(selected) >= min(limit, 5):
             break
     # Second pass fills the sample without repeating stream URLs.
     for channel in candidates:
         if len(selected) >= limit:
             break
-        url = str(channel.get("url") or "").casefold()
+        url = stream_url_identity(str(channel.get("url") or ""))
         if url not in selected_urls:
             selected.append(channel)
             selected_urls.add(url)
@@ -214,15 +249,9 @@ def probe_channel(channel, vlc_dir, app, widget, test_pause_resume=False, second
     try:
         import numpy as np
         import soundcard as sc
-        import vlc
-
-        if os.name == "nt" and vlc_dir:
-            directory = str(Path(vlc_dir).resolve())
-            if not Path(directory, "libvlc.dll").is_file():
-                raise RuntimeError("libvlc.dll not found in installed runtime")
-            dll_cookie = os.add_dll_directory(directory)
-            os.environ["PATH"] = directory + os.pathsep + os.environ.get("PATH", "")
-            os.environ["VLC_PLUGIN_PATH"] = str(Path(directory, "plugins"))
+        # python-vlc loads libvlc.dll during import; configure the installed
+        # runtime and retain the DLL search cookie before that import happens.
+        vlc, dll_cookie = _load_vlc_module(vlc_dir)
 
         speaker = sc.default_speaker()
         if speaker is None:
@@ -420,40 +449,41 @@ def main():
             epg_result["error"] = f"{type(exc).__name__}: {exc}"
 
     records = []
-    try:
-        from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import QApplication, QWidget
-        os.environ["QT_QPA_PLATFORM"] = "windows" if os.name == "nt" else "offscreen"
-        app = QApplication.instance() or QApplication([])
-        widget = QWidget()
-        widget.setAttribute(Qt.WA_NativeWindow, True)
-        widget.resize(960, 540)
-        widget.setWindowTitle("KRAI IPTV Live Audit")
-        widget.show()
-        app.processEvents()
-        pause_resume_tested = False
-        for channel in selected:
-            result = probe_channel(
-                channel, args.vlc_dir, app, widget,
-                test_pause_resume=False,
-                seconds=args.seconds,
-            )
-            if result.get("verified") and not pause_resume_tested:
-                # A failed first candidate must not prevent a later working
-                # channel from being used for the real pause/resume check.
-                pause_result = probe_channel(
+    if selected:
+        try:
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QApplication, QWidget
+            os.environ["QT_QPA_PLATFORM"] = "windows" if os.name == "nt" else "offscreen"
+            app = QApplication.instance() or QApplication([])
+            widget = QWidget()
+            widget.setAttribute(Qt.WA_NativeWindow, True)
+            widget.resize(960, 540)
+            widget.setWindowTitle("KRAI IPTV Live Audit")
+            widget.show()
+            app.processEvents()
+            pause_resume_tested = False
+            for channel in selected:
+                result = probe_channel(
                     channel, args.vlc_dir, app, widget,
-                    test_pause_resume=True,
+                    test_pause_resume=False,
                     seconds=args.seconds,
                 )
-                result["pause_confirmed"] = bool(pause_result.get("pause_confirmed"))
-                result["resume_confirmed"] = bool(pause_result.get("resume_confirmed"))
-                if pause_result.get("reason"):
-                    result["pause_resume_reason"] = pause_result["reason"]
-                pause_resume_tested = True
-            records.append(result)
-    except Exception as exc:
-        records.append({"verified": False, "reason": f"Audit environment: {type(exc).__name__}: {exc}"})
+                if result.get("verified") and not pause_resume_tested:
+                    # A failed first candidate must not prevent a later working
+                    # channel from being used for the real pause/resume check.
+                    pause_result = probe_channel(
+                        channel, args.vlc_dir, app, widget,
+                        test_pause_resume=True,
+                        seconds=args.seconds,
+                    )
+                    result["pause_confirmed"] = bool(pause_result.get("pause_confirmed"))
+                    result["resume_confirmed"] = bool(pause_result.get("resume_confirmed"))
+                    if pause_result.get("reason"):
+                        result["pause_resume_reason"] = pause_result["reason"]
+                    pause_resume_tested = True
+                records.append(result)
+        except Exception as exc:
+            records.append({"verified": False, "reason": f"Audit environment: {type(exc).__name__}: {exc}"})
 
     verified = [item for item in records if item.get("verified")]
     verified_categories = {

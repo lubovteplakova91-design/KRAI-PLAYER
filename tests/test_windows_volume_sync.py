@@ -73,7 +73,8 @@ def test_external_windows_mute_is_mirrored_without_changing_volume():
         engine=engine,
         db=SimpleNamespace(set_setting=lambda *_args: None),
         _last_windows_volume=63,
-        _set_volume_widgets=lambda _value: None,
+        _windows_engine_unity_set=True,
+        _set_volume_widgets=lambda _value, **_kwargs: None,
         _sync_mute_buttons=lambda _muted: None,
     )
 
@@ -112,6 +113,8 @@ def test_volume_up_unmutes_windows_even_when_slider_value_cannot_increase():
     endpoint = FakeEndpoint(volume=1.0, muted=True)
     volume = SimpleNamespace(
         refresh_endpoint=lambda: None,
+        get_percent=lambda: int(round(endpoint.volume * 100)),
+        set_percent=lambda value: setattr(endpoint, "volume", float(value) / 100.0),
         get_muted=lambda: endpoint.muted,
         set_muted=lambda value: setattr(endpoint, "muted", bool(value)),
     )
@@ -125,6 +128,11 @@ def test_volume_up_unmutes_windows_even_when_slider_value_cannot_increase():
         _windows_volume=volume,
         engine=engine,
         vol_slider=slider,
+        _set_volume_widgets=lambda *_args, **_kwargs: None,
+        db=SimpleNamespace(set_setting=lambda *_args: None),
+        _last_windows_volume=100,
+        _last_windows_muted=True,
+        _windows_engine_unity_set=True,
         _sync_mute_buttons=lambda _muted: None,
         _show_fullscreen_volume_osd=lambda: None,
     )

@@ -109,3 +109,26 @@ def test_crossfade_stores_exact_remote_url_for_handoff():
     assert engine._crossfade_target_path == url
     assert engine._crossfade_target_info["file_path"] == url
     assert engine._crossfade_timer.started is True
+
+
+
+def test_all_supported_vlc_stream_urls_are_remote_media_not_local_files():
+    from krai_player.core.engine import _is_remote_media_url
+
+    urls = [
+        "http://media.example/live",
+        "https://media.example/live",
+        "rtsp://media.example/live",
+        "rtsps://media.example/live",
+        "rtmp://media.example/live",
+        "rtmps://media.example/live",
+        "rtp://239.1.1.1:5004",
+        "udp://239.1.1.1:1234",
+        "mms://media.example/live",
+        "mmsh://media.example/live",
+        "mmsu://media.example/live",
+        "srt://media.example:9000",
+    ]
+    assert all(_is_remote_media_url(url) for url in urls)
+    assert not _is_remote_media_url("C:/Music/track.mp3")
+    assert not _is_remote_media_url("file:///C:/Music/track.mp3")

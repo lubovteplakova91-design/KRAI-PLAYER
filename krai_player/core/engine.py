@@ -10,15 +10,21 @@ from urllib.parse import urlparse
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 from .audio_visualizer import AudioSpectrumWorker
 from .constants import DEFAULT_VOLUME
+from .iptv import ALLOWED_STREAM_SCHEMES
 
 logger = logging.getLogger(__name__)
+
+
+def _is_remote_media_url(value: str) -> bool:
+    """Return true for an allowed network VLC stream URL, never a local path."""
+    parsed = urlparse(str(value or ""))
+    return parsed.scheme.casefold() in ALLOWED_STREAM_SCHEMES and bool(parsed.netloc)
 
 
 def _normalize_media_path(file_path: str) -> str:
     """Normalize local filesystem paths without corrupting remote media URLs."""
     value = str(file_path or "")
-    parsed = urlparse(value)
-    if parsed.scheme in ("http", "https") and parsed.netloc:
+    if _is_remote_media_url(value):
         return value
     return os.path.normpath(value)
 
@@ -38,8 +44,11 @@ def _is_valid_window_handle(handle: int) -> bool:
         return False
 
 
+_VLC_DLL_DIRECTORY_HANDLES: dict[str, object] = {}
+
+
 def setup_vlc_environment() -> str | None:
-    """Locate bundled LibVLC runtime on Windows (PyInstaller frozen or local directory)."""
+    """Locate bundled LibVLC runtime and keep its Windows DLL search handle alive."""
     candidates = []
     if getattr(sys, "frozen", False):
         base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
@@ -61,10 +70,14 @@ def setup_vlc_environment() -> str | None:
             os.environ["PYTHON_VLC_LIB_PATH"] = str(libvlc)
             os.environ["VLC_PLUGIN_PATH"] = str(cand / "plugins")
             if hasattr(os, "add_dll_directory"):
-                try:
-                    os.add_dll_directory(str(cand))
-                except Exception:
-                    pass
+                directory_key = str(cand.resolve())
+                if directory_key not in _VLC_DLL_DIRECTORY_HANDLES:
+                    try:
+                        # Keep the returned handle alive for as long as LibVLC may
+                        # load dependent DLLs; dropping it unregisters the directory.
+                        _VLC_DLL_DIRECTORY_HANDLES[directory_key] = os.add_dll_directory(directory_key)
+                    except Exception:
+                        logger.exception("Could not register LibVLC DLL directory: %s", directory_key)
             os.environ["PATH"] = str(cand) + os.pathsep + os.environ.get("PATH", "")
             return str(cand)
     return None
@@ -114,7 +127,7 @@ class KraiPlaybackEngine(QObject):
         self._pending_start_paused: bool = False
         self._last_state: str = "stopped"
         self._opening_started_at: float = 0.0
-        self._opening_timeout_seconds: float = 30.0
+        self._opening_timeout_seconds: float = 20.0
         self._eq_preamp: float = 0.0
         self._eq_bands: list[float] = [0.0] * 10
         self._spectrum_worker: AudioSpectrumWorker | None = None
@@ -393,7 +406,7 @@ class KraiPlaybackEngine(QObject):
             self._settle_crossfade_for_new_target()
 
         parsed_location = urlparse(str(file_path))
-        is_remote = parsed_location.scheme in ("http", "https") and bool(parsed_location.netloc)
+        is_remote = _is_remote_media_url(file_path)
         if (
             self.player is None
             or self.instance is None
@@ -706,7 +719,7 @@ class KraiPlaybackEngine(QObject):
             self.error_occurred.emit("Движок воспроизведения не инициализирован.")
             return
         parsed_location = urlparse(str(file_path))
-        is_remote = parsed_location.scheme in ("http", "https") and bool(parsed_location.netloc)
+        is_remote = _is_remote_media_url(file_path)
         if not is_remote and not os.path.exists(file_path):
             self.error_occurred.emit(f"Файл не найден: {file_path}")
             return
@@ -744,7 +757,21 @@ class KraiPlaybackEngine(QObject):
                 network_cache = 1500
             network_cache = max(500, min(10000, network_cache))
             media.add_option(f":network-caching={network_cache}")
-            media.add_option(":http-reconnect")
+            if parsed_location.scheme.casefold() in ("http", "https"):
+                media.add_option(":http-reconnect")
+        # Explicitly stop the preceding input before replacing its media. This
+        # closes the previous demux/network session instead of relying on the
+        # next set_media() call to eventually tear it down.
+        try:
+            previous_state = self.player.get_state()
+            inactive_states = tuple(
+                getattr(self.vlc.State, name, None)
+                for name in ("NothingSpecial", "Stopped", "Ended", "Error")
+            )
+            if previous_state not in inactive_states:
+                self.player.stop()
+        except Exception:
+            logger.debug("Could not stop previous LibVLC input before media replacement", exc_info=True)
         self.player.set_media(media)
         if target_video_hwnd:
             # Explicitly reapply even when the HWND value is unchanged. The
@@ -777,7 +804,7 @@ class KraiPlaybackEngine(QObject):
 
     def _autodetect_external_subtitle(self, media_path: str):
         parsed_location = urlparse(str(media_path))
-        if parsed_location.scheme in ("http", "https") and parsed_location.netloc:
+        if _is_remote_media_url(media_path):
             return
         p = Path(media_path)
         for ext in (".srt", ".ass", ".ssa", ".sub", ".vtt"):
@@ -848,9 +875,13 @@ class KraiPlaybackEngine(QObject):
                 self._last_state = "error"
                 self._pending_start_paused = False
                 self._set_audio_spectrum_active(False)
+                try:
+                    self.player.stop()
+                except Exception:
+                    logger.debug("Could not stop a timed-out LibVLC input", exc_info=True)
                 self.error_occurred.emit(
                     "Поток не перешёл к воспроизведению за "
-                    f"{self._opening_timeout_seconds:.0f} секунд."
+                    f"{self._opening_timeout_seconds:.0f} секунд. Входной поток остановлен."
                 )
                 self.state_changed.emit("error")
 
@@ -1370,9 +1401,13 @@ class KraiPlaybackEngine(QObject):
                 self._last_state = "error"
                 self._pending_start_paused = False
                 self._set_audio_spectrum_active(False)
+                try:
+                    self.player.stop()
+                except Exception:
+                    logger.debug("Could not stop a timed-out LibVLC input", exc_info=True)
                 self.error_occurred.emit(
                     "Поток не перешёл к воспроизведению за "
-                    f"{self._opening_timeout_seconds:.0f} секунд."
+                    f"{self._opening_timeout_seconds:.0f} секунд. Входной поток остановлен."
                 )
                 self.state_changed.emit("error")
             return
@@ -1501,9 +1536,13 @@ class KraiPlaybackEngine(QObject):
                 self._last_state = "error"
                 self._pending_start_paused = False
                 self._set_audio_spectrum_active(False)
+                try:
+                    self.player.stop()
+                except Exception:
+                    logger.debug("Could not stop a timed-out LibVLC input", exc_info=True)
                 self.error_occurred.emit(
                     "Поток не перешёл к воспроизведению за "
-                    f"{self._opening_timeout_seconds:.0f} секунд."
+                    f"{self._opening_timeout_seconds:.0f} секунд. Входной поток остановлен."
                 )
                 self.state_changed.emit("error")
 

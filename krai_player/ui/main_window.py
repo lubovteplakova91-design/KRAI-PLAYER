@@ -20,12 +20,12 @@ except Exception:
 
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QPropertyAnimation, QEasingCurve, QAbstractNativeEventFilter, QCoreApplication, QEvent, Signal, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter
+from PySide6.QtGui import QColor, QIcon, QPixmap, QImage, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QFont, QFontMetrics, QDesktopServices, QPainter, QPalette, QPen, QBrush
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QSplitter, QSizePolicy,
     QFrame, QStackedWidget, QLineEdit, QComboBox, QSlider, QProgressBar, QFileDialog,
     QScrollArea, QGridLayout, QListWidget, QListWidgetItem, QInputDialog,
-    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit, QStyledItemDelegate, QTabWidget
+    QCheckBox, QMenu, QGraphicsOpacityEffect, QMessageBox, QKeySequenceEdit, QStyledItemDelegate, QTabWidget, QStyle, QStyleOptionViewItem
 )
 from ..core.database import MediaDatabase
 from ..core.metadata import extract_metadata, classify_file, LibraryScannerWorker
@@ -37,7 +37,8 @@ from ..core.radio_browser import RadioBrowserProvider
 from ..core.radio_library import RadioLibrary
 from ..core.iptv import (
     IPTVLibrary, parse_xmltv, load_m3u_file, current_programme,
-    match_xmltv_channel_id,
+    match_xmltv_channel_id, stream_url_identity, ALLOWED_STREAM_SCHEMES,
+    RUSSIAN_CATALOG_URL,
 )
 from ..core.audio_visualizer import AudioSpectrumWorker
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
@@ -174,10 +175,34 @@ class WindowsMasterVolume:
     def __init__(self):
         if platform.system() != "Windows" or AudioUtilities is None or comtypes is None:
             raise RuntimeError("Windows Core Audio is unavailable")
+        self._com_initialized = False
+        self._closed = False
         comtypes.CoInitialize()
-        self._device = AudioUtilities.GetSpeakers()
-        self._device_id = getattr(self._device, "id", None)
-        self._endpoint = self._device.EndpointVolume
+        self._com_initialized = True
+        self._device = None
+        self._device_id = None
+        self._endpoint = None
+        try:
+            self._device = AudioUtilities.GetSpeakers()
+            self._device_id = getattr(self._device, "id", None)
+            self._endpoint = self._device.EndpointVolume
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        """Release Core Audio references and balance this thread's COM apartment."""
+        if self._closed:
+            return
+        self._closed = True
+        self._endpoint = None
+        self._device = None
+        if self._com_initialized:
+            self._com_initialized = False
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                logger.exception("Could not uninitialize the Windows Core Audio COM apartment")
 
     def refresh_endpoint(self):
         """Follow Windows default-device changes instead of polling a stale endpoint."""
@@ -209,7 +234,7 @@ class WindowsMasterVolume:
 
 
 def _decode_native_media_command(message_code, wparam, lparam):
-    """Map Windows media-key MSG fields to player commands; leave volume to Windows."""
+    """Map Windows media and hardware-volume messages to KRAI commands."""
     message_code = int(message_code)
     wparam = int(wparam)
     lparam = int(lparam)
@@ -217,26 +242,29 @@ def _decode_native_media_command(message_code, wparam, lparam):
     if message_code == 0x0319:  # WM_APPCOMMAND
         command = (lparam >> 16) & 0x07FF  # GET_APPCOMMAND_LPARAM / APPCOMMAND_MASK
         return {
-            11: "next",       # APPCOMMAND_MEDIA_NEXTTRACK
-            12: "previous",   # APPCOMMAND_MEDIA_PREVIOUSTRACK
-            13: "stop",       # APPCOMMAND_MEDIA_STOP
-            14: "toggle",     # APPCOMMAND_MEDIA_PLAY_PAUSE
+            8: "mute",                 # APPCOMMAND_VOLUME_MUTE
+            9: -KEYBOARD_VOLUME_STEP,  # APPCOMMAND_VOLUME_DOWN
+            10: KEYBOARD_VOLUME_STEP,  # APPCOMMAND_VOLUME_UP
+            11: "next",                # APPCOMMAND_MEDIA_NEXTTRACK
+            12: "previous",            # APPCOMMAND_MEDIA_PREVIOUSTRACK
+            13: "stop",                # APPCOMMAND_MEDIA_STOP
+            14: "toggle",              # APPCOMMAND_MEDIA_PLAY_PAUSE
         }.get(command)
 
-    if message_code == 0x0100:  # WM_KEYDOWN
-        # Bit 30 indicates that the key was already down; ignore repeats so
-        # holding a media key cannot skip an arbitrary number of tracks.
+    if message_code in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
+        # Bit 30 indicates that the key was already down; ignore repeats.
         if lparam & (1 << 30):
             return None
         return {
-            0xB0: "next",       # VK_MEDIA_NEXT_TRACK
-            0xB1: "previous",   # VK_MEDIA_PREV_TRACK
-            0xB2: "stop",       # VK_MEDIA_STOP
-            0xB3: "toggle",     # VK_MEDIA_PLAY_PAUSE
+            0xAD: "mute",                 # VK_VOLUME_MUTE
+            0xAE: -KEYBOARD_VOLUME_STEP,  # VK_VOLUME_DOWN
+            0xAF: KEYBOARD_VOLUME_STEP,   # VK_VOLUME_UP
+            0xB0: "next",                 # VK_MEDIA_NEXT_TRACK
+            0xB1: "previous",             # VK_MEDIA_PREV_TRACK
+            0xB2: "stop",                 # VK_MEDIA_STOP
+            0xB3: "toggle",               # VK_MEDIA_PLAY_PAUSE
         }.get(wparam)
 
-    # Windows owns its volume/mute commands. WindowsMasterVolume polls the
-    # actual endpoint and mirrors it into the KRAI controls and LibVLC.
     return None
 
 
@@ -253,16 +281,10 @@ def _wheel_notches(delta):
     return int(int(delta) / 120)
 
 
-def _set_fullscreen_video_layout_stretch(layout, surface, lists_layout, fullscreen, saved=None):
-    """Collapse the now-empty video library row and restore windowed proportions."""
+def _set_fullscreen_video_layout_stretch(layout, surface, lists_container, fullscreen, saved=None):
+    """Give the video the whole page and restore its library-row proportions."""
     surface_index = layout.indexOf(surface)
-    lists_index = next(
-        (
-            index for index in range(layout.count())
-            if layout.itemAt(index).layout() is lists_layout
-        ),
-        -1,
-    )
+    lists_index = layout.indexOf(lists_container)
     if surface_index < 0 or lists_index < 0:
         return saved
 
@@ -282,6 +304,14 @@ def _set_fullscreen_video_layout_stretch(layout, surface, lists_layout, fullscre
     return saved
 
 
+def _fullscreen_widget_visible(widget) -> bool:
+    """Return explicit Qt visibility, independent of hidden ancestor windows."""
+    try:
+        return not bool(widget.isHidden())
+    except (RuntimeError, AttributeError):
+        return False
+
+
 def _iptv_playback_duration_confirmed(duration_seconds, required_seconds=5.0) -> bool:
     """Return true only when LibVLC has sustained uninterrupted playback for the threshold."""
     try:
@@ -290,6 +320,16 @@ def _iptv_playback_duration_confirmed(duration_seconds, required_seconds=5.0) ->
     except (TypeError, ValueError):
         return False
     return duration >= required
+
+
+def _normalize_volume_percent(value) -> int:
+    """Clamp volume to 0–100 and snap every input method to an even 2% step."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        numeric = float(DEFAULT_VOLUME)
+    numeric = max(0.0, min(100.0, numeric))
+    return max(0, min(100, int(((numeric + 1.0) // 2.0) * 2)))
 
 
 def _normalize_opacity_percent(value) -> int:
@@ -500,22 +540,42 @@ class MusicPlaylistWidget(QListWidget):
 
 
 class PlayingTrackIndicatorDelegate(QStyledItemDelegate):
-    """Paint the playing-track marker independently from selection and hover."""
+    """Paint the complete playing row, independently from manual selection."""
 
     PLAYING_ROLE = Qt.UserRole + 1
+    PLAYING_BACKGROUND = QColor("#344B5C")
+    PLAYING_BORDER = QColor("#7898AD")
 
     def paint(self, painter, option, index):
-        super().paint(painter, option, index)
         if not bool(index.data(self.PLAYING_ROLE)):
+            super().paint(painter, option, index)
             return
+
+        # Draw the complete row explicitly. Some platform styles ignore
+        # backgroundBrush when an item is also selected or hovered.
         painter.save()
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#FFFFFF"))
-        marker_height = max(12, option.rect.height() - 16)
-        marker_y = option.rect.y() + (option.rect.height() - marker_height) // 2
-        painter.drawRoundedRect(
-            option.rect.x() + 3, marker_y, 3, marker_height, 1.5, 1.5
+        painter.fillRect(option.rect, self.PLAYING_BACKGROUND)
+        painter.restore()
+        content_option = QStyleOptionViewItem(option)
+        content_option.state &= ~(
+            QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver
         )
+        content_option.palette.setColor(QPalette.ColorRole.Base, self.PLAYING_BACKGROUND)
+        content_option.palette.setColor(QPalette.ColorRole.AlternateBase, self.PLAYING_BACKGROUND)
+        content_option.palette.setColor(QPalette.ColorRole.Text, QColor("#FFFFFF"))
+        content_option.palette.setColor(
+            QPalette.ColorRole.HighlightedText, QColor("#FFFFFF")
+        )
+        content_option.backgroundBrush = QBrush(self.PLAYING_BACKGROUND)
+        super().paint(painter, content_option, index)
+
+        # A subtle outline distinguishes the playback state from a plain
+        # manual selection without replacing the full-row fill with a stripe.
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(self.PLAYING_BORDER, 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(option.rect.adjusted(1, 1, -1, -1), 8, 8)
         painter.restore()
 
 
@@ -665,7 +725,7 @@ class VideoSurface(QWidget):
         notches = _wheel_notches(self._wheel_delta_accum)
         if notches:
             self._wheel_delta_accum -= notches * 120
-            self._volume_callback(notches * 5)
+            self._volume_callback(notches * KEYBOARD_VOLUME_STEP)
         return True
 
     def nativeEvent(self, eventType, message):
@@ -754,8 +814,8 @@ def _style_chrome_volume_slider(slider: QSlider):
     """Metallic capsule groove and silver circular thumb for the volume control."""
     slider.setObjectName("ChromeVolumeSlider")
     slider.setRange(0, 100)
-    slider.setSingleStep(1)
-    slider.setPageStep(5)
+    slider.setSingleStep(2)
+    slider.setPageStep(2)
     slider.setTracking(True)
     slider.setInvertedAppearance(False)
     slider.setInvertedControls(False)
@@ -1020,7 +1080,7 @@ class FullscreenWindow(QWidget):
         notches = _wheel_notches(self._wheel_delta_accum)
         if notches and self._volume_callback:
             self._wheel_delta_accum -= notches * 120
-            self._volume_callback(notches * 5)
+            self._volume_callback(notches * KEYBOARD_VOLUME_STEP)
 
     def set_controls_overlay(self, overlay):
         self._controls_overlay = overlay
@@ -1285,6 +1345,21 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
         # Track the physical Space press until WM_KEYUP. This is more reliable
         # than relying only on the Windows auto-repeat bit in lParam.
         self._space_key_down = False
+        self._last_volume_dispatch = None
+
+    def _consume_volume_command(self, command, message):
+        """Apply one physical volume press even if Windows reports both message forms."""
+        timestamp = getattr(message, "time", None)
+        if timestamp is not None:
+            current_time = int(timestamp) & 0xFFFFFFFF
+            previous = self._last_volume_dispatch
+            if previous is not None:
+                previous_time, previous_command = previous
+                elapsed = (current_time - previous_time) & 0xFFFFFFFF
+                if previous_command == command and elapsed <= 40:
+                    return
+            self._last_volume_dispatch = (current_time, command)
+        self._owner.handle_media_key(command)
 
     def nativeEventFilter(self, eventType, message):
         if sys.platform != "win32":
@@ -1295,6 +1370,28 @@ class FullscreenInputEventFilter(QAbstractNativeEventFilter):
 
         message_id = int(msg.message)
         video_window = getattr(self._owner, "_fullscreen_window", None)
+
+        # Handle hardware volume keys before LibVLC's child HWND or Windows'
+        # default app-command routing can apply a parallel gain. KRAI then
+        # deliberately updates the master endpoint, with LibVLC at unity gain.
+        volume_command = None
+        if message_id == 0x0319:  # WM_APPCOMMAND
+            volume_command = _decode_native_media_command(
+                message_id, msg.wParam, msg.lParam
+            )
+            if volume_command in ("mute", KEYBOARD_VOLUME_STEP, -KEYBOARD_VOLUME_STEP):
+                self._consume_volume_command(volume_command, msg)
+                return True, 0
+        elif message_id in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
+            # Consume both first presses and key-repeat messages for the three
+            # dedicated volume VKs so Windows never applies a parallel system gain.
+            if int(msg.wParam) in (0xAD, 0xAE, 0xAF):
+                volume_command = _decode_native_media_command(
+                    message_id, msg.wParam, msg.lParam
+                )
+                if volume_command is not None and not (int(msg.lParam) & (1 << 30)):
+                    self._consume_volume_command(volume_command, msg)
+                return True, 0
 
         # VLC can own the native HWND and consume mouse messages before the
         # QWidget handler. Catch the double-click globally while the Video page
@@ -1450,12 +1547,25 @@ class KraiMainWindow(QMainWindow):
         self.iptv_programmes = []
         self.iptv_current_channel = None
         self.iptv_import_worker = None
+        self.iptv_import_generation = 0
+        self.iptv_queued_import = None
+        self.iptv_selected_channel_url = ""
         self.iptv_refresh_queue = []
+        self.iptv_filter_debounce = QTimer(self)
+        self.iptv_filter_debounce.setSingleShot(True)
+        self.iptv_filter_debounce.setInterval(180)
+        self.iptv_filter_debounce.timeout.connect(self._refresh_iptv_lists_now)
+        self.iptv_epg_filter_debounce = QTimer(self)
+        self.iptv_epg_filter_debounce.setSingleShot(True)
+        self.iptv_epg_filter_debounce.setInterval(180)
+        self.iptv_epg_filter_debounce.timeout.connect(self._refresh_iptv_epg_list_now)
         self.iptv_reconnect_attempt = 0
         self.iptv_reconnect_generation = 0
         self.iptv_playback_generation = 0
         self.iptv_playing_since = 0.0
         self.iptv_audio_monitor = None
+        self._iptv_audio_probe_wanted = False
+        self._iptv_audio_probe_restart = False
         self.iptv_audio_probe_samples = 0
         self.iptv_audio_probe_peak = 0.0
         self.iptv_audio_probe_generation = 0
@@ -1497,6 +1607,8 @@ class KraiMainWindow(QMainWindow):
         self._online_artwork_replies = {}
         self._radio_artwork_replies = {}
         self.iptv_artwork_replies = {}
+        self.iptv_logo_cache = {}
+        self.iptv_logo_pending = set()
         self._radio_check_worker = None
         self._shutdown_requested = False
         self._ab_repeat_a_ms = None
@@ -1579,6 +1691,24 @@ class KraiMainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        # Follow monitor/DPI changes; Qt may recreate native video HWNDs when
+        # the window crosses screens, so remeasure and bind after that event.
+        # Defer QWindow.signal hookup until the native show/WM_SIZE dispatch
+        # has completed. On Windows screenChanged can fire from inside showEvent;
+        # querying HWND/layout or repositioning a tool window re-entrantly there
+        # can crash Qt's native window procedure.
+        if not getattr(self, "_screen_tracking_connect_pending", False) and getattr(
+            self, "_screen_signal_window", None
+        ) is None:
+            self._screen_tracking_connect_pending = True
+            timer = getattr(self, "_screen_tracking_connect_timer", None)
+            if timer is None:
+                timer = QTimer(self)
+                timer.setSingleShot(True)
+                timer.setInterval(250)
+                timer.timeout.connect(self._connect_main_window_screen_tracking)
+                self._screen_tracking_connect_timer = timer
+            timer.start()
         # The first visible page gets its final size only after QMainWindow's
         # show/layout pass. Re-activate nested layouts and bind LibVLC to the
         # surface that is actually on screen; construction-time geometry can
@@ -1586,10 +1716,91 @@ class KraiMainWindow(QMainWindow):
         if getattr(self, "_current_page_key", "video") == "video":
             self._schedule_video_page_layout_sync()
 
+    def _connect_main_window_screen_tracking(self):
+        self._screen_tracking_connect_pending = False
+        if getattr(self, "_shutdown_requested", False):
+            return False
+        try:
+            handle = self.windowHandle()
+            if handle is None or getattr(self, "_screen_signal_window", None) is handle:
+                return False
+            handle.screenChanged.connect(self._queue_main_window_screen_changed)
+            self._screen_signal_window = handle
+            return True
+        except (RuntimeError, AttributeError):
+            logger.debug("Could not connect fullscreen screen-change signal", exc_info=True)
+            return False
+
+    def _queue_main_window_screen_changed(self, screen):
+        # Coalesce to the latest monitor and run only after Qt completes its
+        # native QWindow::screenChanged event.
+        self._pending_main_window_screen = screen
+        timer = getattr(self, "_screen_change_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(0)
+            timer.timeout.connect(self._apply_pending_main_window_screen_change)
+            self._screen_change_timer = timer
+        timer.start()
+
+    def _apply_pending_main_window_screen_change(self):
+        screen = getattr(self, "_pending_main_window_screen", None)
+        self._pending_main_window_screen = None
+        if screen is not None:
+            self._on_main_window_screen_changed(screen)
+
+    def _on_main_window_screen_changed(self, screen):
+        logger.info(
+            "Main window screen changed: name=%s geometry=%s available=%s dpr=%s dpi=%s",
+            screen.name() if screen else None,
+            screen.geometry().getRect() if screen else None,
+            screen.availableGeometry().getRect() if screen else None,
+            screen.devicePixelRatio() if screen else None,
+            screen.logicalDotsPerInch() if screen else None,
+        )
+        if getattr(self, "_is_fullscreen", False):
+            overlay = getattr(self, "_fullscreen_window", None)
+            if overlay is not None and screen is not None:
+                overlay.setGeometry(screen.geometry())
+                position = getattr(overlay, "_position_controls_overlay", None)
+                if callable(position):
+                    position()
+            queue_sync = getattr(self, "_queue_fullscreen_video_geometry_sync", None)
+            if callable(queue_sync):
+                queue_sync()
+        if getattr(self, "_iptv_fullscreen", False):
+            overlay = getattr(self, "_iptv_fullscreen_window", None)
+            if overlay is not None and screen is not None:
+                overlay.setGeometry(screen.geometry())
+                position = getattr(overlay, "_position_controls_overlay", None)
+                if callable(position):
+                    position()
+            schedule_sync = getattr(self, "_schedule_iptv_fullscreen_layout_sync", None)
+            if callable(schedule_sync) and not getattr(self, "_iptv_layout_sync_pending", False):
+                schedule_sync(force=False)
+        surface = (
+            getattr(self, "iptv_video_surface", None)
+            if getattr(self, "_iptv_fullscreen", False)
+            else getattr(self, "video_surface", None)
+        )
+        page = (
+            getattr(self, "_iptv_page", None)
+            if getattr(self, "_iptv_fullscreen", False)
+            else getattr(self, "_video_page", None)
+        )
+        log_snapshot = getattr(self, "_log_fullscreen_geometry_snapshot", None)
+        if surface is not None and page is not None and callable(log_snapshot):
+            log_snapshot("screen-changed", surface, page)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._refresh_transport_text_elision()
         self._sync_video_action_layouts()
+        if getattr(self, "_is_fullscreen", False):
+            self._queue_fullscreen_video_geometry_sync()
+        if getattr(self, "_iptv_fullscreen", False) and not getattr(self, "_iptv_layout_sync_pending", False):
+            self._schedule_iptv_fullscreen_layout_sync(force=False)
         splitter = getattr(self, "music_splitter", None)
         pages = getattr(self, "pages", None)
         if splitter is None or pages is None:
@@ -1902,12 +2113,20 @@ class KraiMainWindow(QMainWindow):
 
         # Keep the library and the current series queue separate: clearing the
         # queue must never remove media from the library or from disk.
-        lists_row = QHBoxLayout()
+        # A QWidget wrapper is required here: hiding only the two child panels
+        # leaves their nested QHBoxLayout in the page layout's size negotiation.
+        # On Windows that row can keep a stale minimum/size hint and reappear as
+        # a large blank strip after leaving fullscreen.
+        lists_container = QFrame(page)
+        lists_container.setObjectName("VideoListsContainer")
+        lists_container.setFrameShape(QFrame.NoFrame)
+        lists_container.setStyleSheet(
+            "QFrame#VideoListsContainer { background:transparent; border:none; }"
+        )
+        self._video_lists_container = lists_container
+        lists_row = QHBoxLayout(lists_container)
+        lists_row.setContentsMargins(0, 0, 0, 0)
         lists_row.setSpacing(10)
-        # Keep a reference to the row layout itself. Hiding its child panels
-        # during fullscreen does not remove this nested layout from the parent
-        # QVBoxLayout; its stretch factor would otherwise reserve a large blank
-        # region below the video surface.
         self._video_lists_layout = lists_row
 
         library_panel = QFrame()
@@ -2022,7 +2241,7 @@ class KraiMainWindow(QMainWindow):
         queue_layout.addWidget(self.video_queue_list, 1)
         self._video_queue_panel = queue_panel
         lists_row.addWidget(queue_panel, 1)
-        lay.addLayout(lists_row, 2)
+        lay.addWidget(lists_container, 2)
         return page
 
     def _build_music_content_page(self) -> QWidget:
@@ -2878,16 +3097,35 @@ class KraiMainWindow(QMainWindow):
 
 
         self.iptv_tabs.currentChanged.connect(
-            lambda _index: (self._refresh_iptv_sources(), self._on_iptv_selection_changed())
+            lambda _index: (
+                self._refresh_iptv_sources(),
+                self._refresh_iptv_lists(),
+                self._on_iptv_selection_changed(),
+            )
         )
         layout.addWidget(self.iptv_tabs, 2)
 
         self.iptv_programme_lbl = QLabel("EPG: программа передач не загружена")
+        self.iptv_programme_lbl.setObjectName("IPTVCurrentProgramme")
         self.iptv_programme_lbl.setWordWrap(True)
+        self.iptv_programme_lbl.setStyleSheet(
+            "color:#F2F6FA; font-size:14px; font-weight:700; padding:4px 8px;"
+        )
         layout.addWidget(self.iptv_programme_lbl)
         self.iptv_next_programme_lbl = QLabel("Далее: —")
+        self.iptv_next_programme_lbl.setObjectName("IPTVNextProgramme")
         self.iptv_next_programme_lbl.setWordWrap(True)
+        self.iptv_next_programme_lbl.setStyleSheet(
+            "color:#CAD4DE; font-size:12px; padding:2px 8px;"
+        )
         layout.addWidget(self.iptv_next_programme_lbl)
+        self.iptv_programme_description_lbl = QLabel("Описание: не предоставлено источником.")
+        self.iptv_programme_description_lbl.setObjectName("IPTVProgrammeDescription")
+        self.iptv_programme_description_lbl.setWordWrap(True)
+        self.iptv_programme_description_lbl.setStyleSheet(
+            "color:#AEBBC6; font-size:11px; padding:2px 8px;"
+        )
+        layout.addWidget(self.iptv_programme_description_lbl)
         self.iptv_programme_progress = QProgressBar()
         self.iptv_programme_progress.setRange(0, 100)
         self.iptv_programme_progress.setValue(0)
@@ -2927,13 +3165,73 @@ class KraiMainWindow(QMainWindow):
         layout.addLayout(actions)
         self.iptv_status_lbl = QLabel("Добавьте M3U/M3U8. Наличие канала в каталоге не гарантирует воспроизведение.")
         self.iptv_status_lbl.setWordWrap(True)
-        self.iptv_status_lbl.setStyleSheet("color:#AEBBC6; font-size:10px;")
+        self.iptv_status_lbl.setStyleSheet("color:#D8E0E8; font-size:12px; padding:4px 6px;")
         layout.addWidget(self.iptv_status_lbl)
+        self._apply_iptv_accessibility_styles()
         self._refresh_iptv_lists()
         self._refresh_iptv_sources()
         return page
 
 
+
+    def _apply_iptv_accessibility_styles(self):
+        """High-contrast, scalable IPTV list/navigation styles in Premium Silver."""
+        list_names = (
+            "iptv_channel_list", "iptv_all_channels_list",
+            "iptv_search_results_list", "iptv_categories_list",
+            "iptv_favorites_list", "iptv_history_list",
+            "iptv_epg_list", "iptv_countries_list",
+            "iptv_sources_list", "iptv_source_channels_list",
+            "iptv_availability_list",
+        )
+        list_style = (
+            "QListWidget {"
+            " background:rgba(15,22,32,220); color:#E9F0F6;"
+            " border:1px solid rgba(180,198,215,.28); border-radius:8px;"
+            " font-size:12px; selection-background-color:rgba(91,145,190,.48);"
+            " selection-color:#FFFFFF; }"
+            "QListWidget::item { padding:7px 10px; min-height:28px;"
+            " border-bottom:1px solid rgba(180,198,215,.10); }"
+            "QListWidget::item:selected { background:rgba(88,144,191,.52);"
+            " color:#FFFFFF; border-left:3px solid #DCE7F1; }"
+        )
+        for name in list_names:
+            widget = getattr(self, name, None)
+            if widget is None:
+                continue
+            widget.setStyleSheet(list_style)
+            widget.setUniformItemSizes(True)
+            widget.setTextElideMode(Qt.TextElideMode.ElideRight)
+
+        self.iptv_tabs.setStyleSheet(
+            "QTabBar::tab { background:#202A36; color:#C2CDD8;"
+            " padding:8px 11px; min-height:30px; border:1px solid #354354; }"
+            "QTabBar::tab:selected { background:#3C5369; color:#FFFFFF;"
+            " border-bottom:3px solid #E1EAF2; font-weight:700; }"
+            "QTabBar::tab:!selected:hover { background:#2B3A4A; color:#F3F6F9; }"
+        )
+        for button in self._iptv_page.findChildren(QPushButton):
+            button.setMinimumHeight(max(34, button.minimumHeight()))
+            button.setStyleSheet(
+                "QPushButton { color:#F0F4F8; background:#34475A;"
+                " border:1px solid #657B91; border-radius:7px;"
+                " padding:6px 10px; font-size:12px; font-weight:600; }"
+                "QPushButton:hover { background:#46617A; border-color:#D7E2EC; }"
+                "QPushButton:pressed { background:#263747; }"
+                "QPushButton:disabled { color:#7E8B98; background:#252F39; border-color:#394754; }"
+            )
+        for widget in (
+            self.iptv_playlist_url, self.iptv_epg_url,
+            self.iptv_search_input, self.iptv_epg_search,
+            self.iptv_group_combo, self.iptv_country_combo,
+            self.iptv_language_combo,
+        ):
+            widget.setStyleSheet(
+                "QLineEdit, QComboBox { color:#F0F4F8; background:#17222E;"
+                " border:1px solid #647B91; border-radius:7px;"
+                " padding:7px 9px; font-size:12px; min-height:28px; }"
+                "QLineEdit:focus, QComboBox:focus { border:2px solid #C7D6E4; }"
+            )
 
     def _refresh_iptv_epg_display(self):
         channel = self._selected_iptv_channel() or self.iptv_current_channel or {}
@@ -2943,6 +3241,10 @@ class KraiMainWindow(QMainWindow):
                 "EPG: для выбранного канала нет однозначного сопоставления или программа не загружена."
             )
             self.iptv_next_programme_lbl.setText("Далее: —")
+            if hasattr(self, "iptv_programme_description_lbl"):
+                self.iptv_programme_description_lbl.setText(
+                    "Описание: программа передач или описание не предоставлены источником."
+                )
             self.iptv_programme_progress.setValue(0)
             self._refresh_iptv_epg_list()
             return
@@ -2963,6 +3265,11 @@ class KraiMainWindow(QMainWindow):
             start_label = display_time(current.start)
             stop_label = display_time(current.stop) if current.stop else "?"
             self.iptv_programme_lbl.setText(f"Сейчас: {current.title} · {start_label}–{stop_label}")
+            if hasattr(self, "iptv_programme_description_lbl"):
+                description = str(current.description or "").strip()
+                self.iptv_programme_description_lbl.setText(
+                    "Описание: " + (description if description else "не предоставлено источником.")
+                )
             if current.stop:
                 total = max(1.0, (current.stop - current.start).total_seconds())
                 elapsed = max(0.0, min(total, (now - current.start).total_seconds()))
@@ -2970,16 +3277,28 @@ class KraiMainWindow(QMainWindow):
             else:
                 self.iptv_programme_progress.setValue(0)
         else:
-            self.iptv_programme_lbl.setText("EPG: текущая передача не найдена.")
+            self.iptv_programme_lbl.setText("EPG: текущая передача не найдена для текущего времени канала.")
+            if hasattr(self, "iptv_programme_description_lbl"):
+                self.iptv_programme_description_lbl.setText("Описание: текущая передача отсутствует в XMLTV.")
             self.iptv_programme_progress.setValue(0)
         if future:
             next_item = future[0]
-            self.iptv_next_programme_lbl.setText(f"Далее: {display_time(next_item.start)} · {next_item.title}")
+            next_stop = display_time(next_item.stop) if next_item.stop else "?"
+            self.iptv_next_programme_lbl.setText(
+                f"Далее: {display_time(next_item.start)}–{next_stop} · {next_item.title}"
+            )
         else:
             self.iptv_next_programme_lbl.setText("Далее: программа не предоставлена источником.")
         self._refresh_iptv_epg_list()
 
     def _refresh_iptv_epg_list(self, *_args):
+        timer = getattr(self, "iptv_epg_filter_debounce", None)
+        if timer is not None:
+            timer.start()
+            return
+        self._refresh_iptv_epg_list_now()
+
+    def _refresh_iptv_epg_list_now(self):
         if not hasattr(self, "iptv_epg_list"):
             return
         self.iptv_epg_list.clear()
@@ -2987,26 +3306,47 @@ class KraiMainWindow(QMainWindow):
         channel_id = match_xmltv_channel_id(channel, self.iptv_epg_channels)
         query = self.iptv_epg_search.text().strip().casefold()
         mode = str(self.db.get_setting("iptv_epg_timezone", "local"))
-        if channel:
-            items = [
-                item for item in self.iptv_programmes
-                if channel_id and item.channel_id == channel_id
-            ]
-        else:
-            items = list(self.iptv_programmes)
-        if channel and not channel_id:
-            self.iptv_epg_list.addItem("Нет однозначного соответствия XMLTV для выбранного канала.")
-        for programme in sorted(items, key=lambda item: item.start):
+        if not channel_id:
+            if channel:
+                self.iptv_epg_list.addItem("Нет однозначного соответствия XMLTV для выбранного канала.")
+            elif not self.iptv_epg_channels:
+                self.iptv_epg_list.addItem("Программа передач не загружена. Добавьте URL XMLTV или откройте локальный файл.")
+            else:
+                self.iptv_epg_list.addItem("Выберите канал, чтобы показать его программу передач.")
+            return
+        # The XMLTV parser stores programmes sorted by channel/time. Filter only
+        # one channel and avoid sorting the provider's full schedule on each key.
+        items = [item for item in self.iptv_programmes if item.channel_id == channel_id]
+        visible = 0
+        self.iptv_epg_list.setUpdatesEnabled(False)
+        for programme in items:
             haystack = (programme.title + " " + programme.description + " " + programme.category).casefold()
             if query and query not in haystack:
                 continue
             start = programme.start.astimezone(timezone.utc) if mode == "utc" else programme.start.astimezone()
-            label = start.strftime("%Y-%m-%d %H:%M") + " · " + programme.title
+            stop = (
+                programme.stop.astimezone(timezone.utc) if mode == "utc"
+                else programme.stop.astimezone()
+            ) if programme.stop else None
+            label = start.strftime("%Y-%m-%d %H:%M")
+            if stop is not None:
+                label += "–" + stop.strftime("%H:%M")
+            label += " · " + programme.title
             if programme.category:
                 label += " · " + programme.category
             row = QListWidgetItem(label)
-            row.setToolTip(programme.description)
+            row.setToolTip(programme.description or "Описание не предоставлено источником.")
             self.iptv_epg_list.addItem(row)
+            visible += 1
+            if visible >= 500:
+                break
+        if visible == 0:
+            self.iptv_epg_list.addItem("Для выбранного канала в XMLTV нет передач, соответствующих фильтру.")
+        elif len(items) > visible:
+            self.iptv_epg_list.addItem(
+                f"Показано {visible} записей из {len(items)}. Уточните поиск для длинной программы."
+            )
+        self.iptv_epg_list.setUpdatesEnabled(True)
 
     def _on_iptv_epg_interval_changed(self, _index):
         minutes = int(self.iptv_epg_refresh_combo.currentData() or 0)
@@ -3330,6 +3670,8 @@ class KraiMainWindow(QMainWindow):
         return self.iptv_channel_list
 
     def _populate_iptv_channel_view(self, target, channels, selected_url=""):
+        target.setUpdatesEnabled(False)
+        target.blockSignals(True)
         target.clear()
         for channel in channels:
             status = str(channel.get("availability_status") or "Не проверен")
@@ -3339,10 +3681,21 @@ class KraiMainWindow(QMainWindow):
                 f"{channel.get('country') or '—'} · "
                 f"{channel.get('group') or 'Без категории'} · {status} · {rights}"
             )
+            item.setToolTip(
+                f"{channel.get('name') or 'Без названия'}\n"
+                f"Категория: {channel.get('group') or 'Без категории'}\n"
+                f"Источник: {channel.get('source') or '—'}\n"
+                f"Состояние: {status}\n{rights}"
+            )
             item.setData(Qt.UserRole, channel)
             target.addItem(item)
+            logo_url = str(channel.get("logo") or "")
+            if logo_url.startswith("https://"):
+                self._load_iptv_logo(item, logo_url)
             if str(channel.get("url") or "") == selected_url:
                 target.setCurrentItem(item)
+        target.blockSignals(False)
+        target.setUpdatesEnabled(True)
 
     def _select_iptv_category_item(self, item):
         category = str(item.data(Qt.UserRole) or "") if item is not None else ""
@@ -3359,10 +3712,22 @@ class KraiMainWindow(QMainWindow):
             self.iptv_tabs.setCurrentIndex(2)
 
     def _refresh_iptv_lists(self, *_args):
+        """Debounce expensive list rebuilds while a user types or changes filters."""
+        timer = getattr(self, "iptv_filter_debounce", None)
+        if timer is not None:
+            timer.start()
+            return
+        self._refresh_iptv_lists_now()
+
+    def _refresh_iptv_lists_now(self):
         if not hasattr(self, "iptv_channel_list"):
             return
         selected = self._selected_iptv_channel()
-        selected_url = str(selected.get("url") or "") if selected else ""
+        selected_url = (
+            str(selected.get("url") or "") if selected
+            else str(getattr(self, "iptv_selected_channel_url", "") or
+                     (self.iptv_current_channel or {}).get("url") or "")
+        )
         query = self.iptv_search_input.text().strip().casefold()
         old_group = self.iptv_group_combo.currentData()
         old_country = self.iptv_country_combo.currentData()
@@ -3388,7 +3753,8 @@ class KraiMainWindow(QMainWindow):
         unique_channels = []
         seen_urls = set()
         for channel in channels:
-            url_key = str(channel.get("url") or "").casefold()
+            # URL paths and query parameters can be case-sensitive.
+            url_key = stream_url_identity(str(channel.get("url") or ""))
             if not url_key or url_key in seen_urls:
                 continue
             seen_urls.add(url_key)
@@ -3444,90 +3810,139 @@ class KraiMainWindow(QMainWindow):
             if language and str(channel.get("language") or "").casefold() != language:
                 continue
             filtered.append(channel)
-        self.iptv_channel_list.clear()
-        for channel in filtered:
-            status = str(channel.get("availability_status") or "Не проверен")
-            rights = str(channel.get("rights_status") or "Права не подтверждены")
-            item = QListWidgetItem(f"{channel.get('name') or 'Без названия'} · {channel.get('country') or '—'} · {channel.get('group') or 'Без категории'} · {status} · {rights}")
-            item.setData(Qt.UserRole, channel)
-            if os.path.exists(self.logo_path):
-                item.setIcon(QIcon(self.logo_path))
-            self.iptv_channel_list.addItem(item)
-            logo_url = str(channel.get("logo") or "")
-            if logo_url.startswith("https://"):
-                self._load_iptv_logo(item, logo_url)
-            if channel.get("url") == selected_url:
-                self.iptv_channel_list.setCurrentItem(item)
-        self._populate_iptv_channel_view(
-            self.iptv_all_channels_list, channels, selected_url
-        )
-        self._populate_iptv_channel_view(
-            self.iptv_search_results_list, filtered, selected_url
-        )
-        self._populate_iptv_channel_view(
-            self.iptv_availability_list, channels, selected_url
-        )
-
-        category_counts = {}
-        country_counts = {}
-        for channel in channels:
-            category_values = set(channel.get("categories") or [])
-            category_values.add(str(channel.get("group") or "Без категории"))
-            for category in category_values:
-                category = str(category or "").strip()
-                if category:
-                    category_counts[category] = category_counts.get(category, 0) + 1
-            country_value = str(channel.get("country") or "").upper()
-            if country_value:
-                country_counts[country_value] = country_counts.get(country_value, 0) + 1
-
-        self.iptv_categories_list.clear()
-        for category, count in sorted(category_counts.items(), key=lambda pair: pair[0].casefold()):
-            category_item = QListWidgetItem(f"{category} · {count}")
-            category_item.setData(Qt.UserRole, category)
-            self.iptv_categories_list.addItem(category_item)
-
-        self.iptv_countries_list.clear()
-        for country_value, count in sorted(country_counts.items(), key=lambda pair: pair[0].casefold()):
-            country_item = QListWidgetItem(f"{country_value} · {count}")
-            country_item.setData(Qt.UserRole, country_value)
-            self.iptv_countries_list.addItem(country_item)
-
-        favorite_urls = set(self.iptv_library.favorites())
-        self.iptv_favorites_list.clear()
-        for channel in channels:
-            if channel.get("url") in favorite_urls:
+        active_tab = self.iptv_tabs.currentIndex()
+        if active_tab == 0:
+            self.iptv_channel_list.setUpdatesEnabled(False)
+            self.iptv_channel_list.blockSignals(True)
+            self.iptv_channel_list.clear()
+            for channel in filtered:
+                status = str(channel.get("availability_status") or "Не проверен")
+                rights = str(channel.get("rights_status") or "Права не подтверждены")
+                item = QListWidgetItem(
+                    f"{channel.get('name') or 'Без названия'} · "
+                    f"{channel.get('country') or '—'} · "
+                    f"{channel.get('group') or 'Без категории'} · {status} · {rights}"
+                )
+                item.setToolTip(
+                    f"{channel.get('name') or 'Без названия'}\n"
+                    f"Категория: {channel.get('group') or 'Без категории'}\n"
+                    f"Источник: {channel.get('source') or '—'}\n"
+                    f"Состояние: {status}\n{rights}"
+                )
+                item.setData(Qt.UserRole, channel)
+                if os.path.exists(self.logo_path):
+                    item.setIcon(QIcon(self.logo_path))
+                self.iptv_channel_list.addItem(item)
+                logo_url = str(channel.get("logo") or "")
+                if logo_url.startswith("https://"):
+                    self._load_iptv_logo(item, logo_url)
+                if channel.get("url") == selected_url:
+                    self.iptv_channel_list.setCurrentItem(item)
+            self.iptv_channel_list.blockSignals(False)
+            self.iptv_channel_list.setUpdatesEnabled(True)
+        elif active_tab == 1:
+            self._populate_iptv_channel_view(self.iptv_all_channels_list, channels, selected_url)
+        elif active_tab == 2:
+            self._populate_iptv_channel_view(self.iptv_search_results_list, filtered, selected_url)
+        elif active_tab == 3:
+            category_counts = {}
+            for channel in channels:
+                for category in set(channel.get("categories") or []) | {str(channel.get("group") or "Без категории")}:
+                    category = str(category or "").strip()
+                    if category:
+                        category_counts[category] = category_counts.get(category, 0) + 1
+                if str(channel.get("country") or "").upper() not in ("", "RU", "RUS", "RUSSIA", "РОССИЯ"):
+                    category_counts["Другие страны"] = category_counts.get("Другие страны", 0) + 1
+            self.iptv_categories_list.clear()
+            self.iptv_categories_list.setUpdatesEnabled(False)
+            for category, count in sorted(category_counts.items(), key=lambda pair: pair[0].casefold()):
+                item = QListWidgetItem(f"{category} · {count}")
+                item.setData(Qt.UserRole, category)
+                self.iptv_categories_list.addItem(item)
+            self.iptv_categories_list.setUpdatesEnabled(True)
+        elif active_tab == 4:
+            favorite_urls = set(self.iptv_library.favorites())
+            self.iptv_favorites_list.clear()
+            self.iptv_favorites_list.setUpdatesEnabled(False)
+            for channel in channels:
+                if channel.get("url") in favorite_urls:
+                    item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
+                    item.setData(Qt.UserRole, channel)
+                    self.iptv_favorites_list.addItem(item)
+            self.iptv_favorites_list.setUpdatesEnabled(True)
+        elif active_tab == 5:
+            self.iptv_history_list.clear()
+            self.iptv_history_list.setUpdatesEnabled(False)
+            known = {str(c.get("url")): c for c in channels}
+            for entry in self.iptv_library.history():
+                channel = dict(known.get(str(entry.get("url")), entry))
                 item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
                 item.setData(Qt.UserRole, channel)
-                self.iptv_favorites_list.addItem(item)
-        self.iptv_history_list.clear()
-        known = {str(c.get("url")): c for c in channels}
-        for entry in self.iptv_library.history():
-            channel = dict(known.get(str(entry.get("url")), entry))
-            item = QListWidgetItem(str(channel.get("name") or channel.get("url")))
-            item.setData(Qt.UserRole, channel)
-            self.iptv_history_list.addItem(item)
+                self.iptv_history_list.addItem(item)
+            self.iptv_history_list.setUpdatesEnabled(True)
+        elif active_tab == 7:
+            country_counts = {}
+            for channel in channels:
+                country_value = str(channel.get("country") or "").upper()
+                if country_value:
+                    country_counts[country_value] = country_counts.get(country_value, 0) + 1
+            self.iptv_countries_list.clear()
+            self.iptv_countries_list.setUpdatesEnabled(False)
+            for country_value, count in sorted(country_counts.items(), key=lambda pair: pair[0].casefold()):
+                item = QListWidgetItem(f"{country_value} · {count}")
+                item.setData(Qt.UserRole, country_value)
+                self.iptv_countries_list.addItem(item)
+            self.iptv_countries_list.setUpdatesEnabled(True)
+        elif active_tab == 10:
+            self._populate_iptv_channel_view(self.iptv_availability_list, channels, selected_url)
+
         self.iptv_status_lbl.setText(f"Каналов: {len(channels)} · по фильтру: {len(filtered)}. Поток ещё не проверен.")
         self._on_iptv_selection_changed()
 
 
     def _load_iptv_logo(self, item, url):
+        """Load each HTTPS channel logo once; list rebuilds reuse the cache."""
         if not url.startswith("https://"):
             return
+        cached = self.iptv_logo_cache.get(url)
+        if cached is not None:
+            item.setIcon(cached)
+            return
+        if url in self.iptv_logo_pending:
+            return
         try:
-            reply = self._online_artwork_manager.get(QNetworkRequest(QUrl(url)))
-            self.iptv_artwork_replies[reply] = item
+            request = QNetworkRequest(QUrl(url))
+            request.setTransferTimeout(5000)
+            reply = self._online_artwork_manager.get(request)
+            self.iptv_artwork_replies[reply] = url
+            self.iptv_logo_pending.add(url)
             reply.finished.connect(lambda current=reply: self._finish_iptv_logo(current))
         except Exception:
             logger.debug("Could not request IPTV channel logo", exc_info=True)
 
     def _finish_iptv_logo(self, reply):
-        item = self.iptv_artwork_replies.pop(reply, None)
+        url = self.iptv_artwork_replies.pop(reply, "")
+        if url:
+            self.iptv_logo_pending.discard(url)
         try:
             payload = bytes(reply.readAll())
             pixmap = QPixmap()
-            if item is not None and item.listWidget() is not None and pixmap.loadFromData(payload):
-                item.setIcon(QIcon(pixmap.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+            if url and pixmap.loadFromData(payload):
+                icon = QIcon(pixmap.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.iptv_logo_cache[url] = icon
+                for widget_name in (
+                    "iptv_channel_list", "iptv_all_channels_list",
+                    "iptv_search_results_list", "iptv_favorites_list",
+                    "iptv_history_list", "iptv_availability_list",
+                ):
+                    widget = getattr(self, widget_name, None)
+                    if widget is None:
+                        continue
+                    for row_index in range(widget.count()):
+                        item = widget.item(row_index)
+                        data = item.data(Qt.UserRole)
+                        if isinstance(data, dict) and str(data.get("logo") or "") == url:
+                            item.setIcon(icon)
         except (RuntimeError, TypeError, ValueError):
             logger.debug("Could not apply IPTV logo", exc_info=True)
         finally:
@@ -3540,11 +3955,17 @@ class KraiMainWindow(QMainWindow):
 
     def _on_iptv_selection_changed(self):
         channel = self._selected_iptv_channel()
+        if channel and channel.get("url"):
+            self.iptv_selected_channel_url = str(channel.get("url"))
         self.iptv_play_button.setEnabled(bool(channel and channel.get("url")))
         self.iptv_favorite_button.setEnabled(bool(channel))
         if not channel:
             self.iptv_programme_lbl.setText("EPG: выберите канал")
             self.iptv_next_programme_lbl.setText("Далее: —")
+            if hasattr(self, "iptv_programme_description_lbl"):
+                self.iptv_programme_description_lbl.setText(
+                    "Описание: выберите канал, чтобы показать описание передачи."
+                )
             self.iptv_programme_progress.setValue(0)
             self._refresh_iptv_epg_list()
             return
@@ -3565,7 +3986,13 @@ class KraiMainWindow(QMainWindow):
             self.iptv_reconnect_generation += 1
             self.iptv_reconnect_attempt = 0
         if not channel or not channel.get("url"):
-            self.iptv_status_lbl.setText("Выберите канал с HTTP/HTTPS потоком.")
+            self.iptv_status_lbl.setText("Выберите IPTV-канал.")
+            return
+        stream_scheme = str(channel.get("url") or "").partition(":")[0].casefold()
+        if stream_scheme not in ALLOWED_STREAM_SCHEMES:
+            self.iptv_status_lbl.setText(
+                "Неподдерживаемый протокол. Разрешены HTTP(S), RTSP(S), RTMP(S), RTP, UDP, MMS и SRT."
+            )
             return
         if not channel.get("rights_confirmed_by_user", False):
             answer = QMessageBox.question(
@@ -3631,7 +4058,12 @@ class KraiMainWindow(QMainWindow):
     def load_iptv_playlist_url(self):
         url = self.iptv_playlist_url.text().strip()
         if url:
-            self._start_iptv_import("playlist", url)
+            kind = (
+                "russian_catalog"
+                if stream_url_identity(url) == stream_url_identity(RUSSIAN_CATALOG_URL)
+                else "playlist"
+            )
+            self._start_iptv_import(kind, url)
         else:
             self.iptv_status_lbl.setText("Укажите URL M3U/M3U8.")
 
@@ -3646,18 +4078,64 @@ class KraiMainWindow(QMainWindow):
             self.iptv_status_lbl.setText("Укажите URL XMLTV.")
 
     def _start_iptv_import(self, kind, url, source_id=""):
-        if self.iptv_import_worker is not None and self.iptv_import_worker.isRunning():
-            self.iptv_status_lbl.setText("Предыдущая загрузка IPTV/EPG ещё выполняется.")
+        if getattr(self, "_shutdown_requested", False):
             return
+        request = (str(kind), str(url or ""), str(source_id or ""))
+        current = getattr(self, "iptv_import_worker", None)
+        if current is not None and current.isRunning():
+            # Latest user request wins. Cancel the previous HTTP read before
+            # starting a replacement; never leave an invisible request queue.
+            self.iptv_import_generation += 1
+            self.iptv_queued_import = request
+            current.cancel()
+            self.iptv_status_lbl.setText(
+                "Отменяем предыдущую загрузку и запускаем последний запрос…"
+            )
+            return
+        self._launch_iptv_import(*request)
+
+    def _launch_iptv_import(self, kind, url, source_id=""):
+        if getattr(self, "_shutdown_requested", False):
+            return
+        self.iptv_import_generation += 1
+        generation = self.iptv_import_generation
         self.iptv_pending_source_id = str(source_id or "")
         self.iptv_pending_source_url = str(url or "")
-        self.iptv_status_lbl.setText("Загружаем источник в фоновом потоке…")
+        self.iptv_status_lbl.setText("Загружаем источник в фоне…")
         worker = IPTVImportWorker(kind, url, self)
-        worker.completed.connect(self._on_iptv_import_completed)
-        worker.finished.connect(lambda: setattr(self, "iptv_import_worker", None))
-        worker.finished.connect(self._load_next_iptv_source)
+        worker._iptv_import_generation = generation
+        # Connect to QObject-bound receivers. Qt then applies AutoConnection's
+        # queued delivery into the GUI thread instead of running a contextless
+        # lambda from the worker thread.
+        worker.completed.connect(self._on_iptv_import_worker_completed)
+        worker.finished.connect(self._on_iptv_import_worker_finished)
         self.iptv_import_worker = worker
         worker.start()
+
+    def _on_iptv_import_worker_completed(self, kind, result, error):
+        worker = self.sender()
+        generation = getattr(worker, "_iptv_import_generation", self.iptv_import_generation)
+        if self._shutdown_requested or generation != self.iptv_import_generation:
+            return
+        self._on_iptv_import_completed(kind, result, error)
+
+    def _on_iptv_import_worker_finished(self):
+        worker = self.sender()
+        if worker is None:
+            return
+        generation = getattr(worker, "_iptv_import_generation", self.iptv_import_generation)
+        if self.iptv_import_worker is worker:
+            self.iptv_import_worker = None
+        worker.deleteLater()
+        if self._shutdown_requested:
+            return
+        queued = self.iptv_queued_import
+        if queued is not None:
+            self.iptv_queued_import = None
+            QTimer.singleShot(0, lambda request=queued: self._launch_iptv_import(*request))
+            return
+        if generation == self.iptv_import_generation:
+            QTimer.singleShot(0, self._load_next_iptv_source)
 
     def _on_iptv_import_completed(self, kind, result, error):
         if error:
@@ -3669,7 +4147,7 @@ class KraiMainWindow(QMainWindow):
             source_url = str(getattr(self, "iptv_pending_source_url", "") or "")
             source = next((item for item in self.iptv_library.sources()
                            if (source_id and str(item.get("id")) == source_id)
-                           or (source_url and str(item.get("url") or "").casefold() == source_url.casefold())), None)
+                           or (source_url and stream_url_identity(str(item.get("url") or "")) == stream_url_identity(source_url))), None)
             if source is None and source_url:
                 source_name = "Российский каталог IPTV-org" if kind == "russian_catalog" else source_url
                 try:
@@ -3745,21 +4223,113 @@ class KraiMainWindow(QMainWindow):
         self.iptv_library.replace_channels(updated)
 
     def _start_iptv_audio_probe(self):
-        self._stop_iptv_audio_probe()
+        """Start/reuse WASAPI loopback capture without blocking the GUI thread."""
+        if getattr(self, "_shutdown_requested", False):
+            return
         self.iptv_audio_probe_generation += 1
         generation = self.iptv_audio_probe_generation
         self.iptv_audio_probe_error = False
         self.iptv_audio_probe_samples = 0
         self.iptv_audio_probe_peak = 0.0
+        self._iptv_audio_probe_wanted = True
         if self.iptv_current_channel:
             self.iptv_current_channel["audio_loopback_status"] = "pending"
+
+        worker = self.iptv_audio_monitor
+        if worker is not None:
+            try:
+                running = worker.isRunning()
+                stopping = worker.isInterruptionRequested() if running else True
+            except RuntimeError:
+                running = False
+                stopping = True
+                self.iptv_audio_monitor = None
+
+            if worker is not None and running and not stopping:
+                # The WASAPI source is system-wide. A healthy existing capture
+                # can serve the newly selected IPTV channel; do not create a
+                # second recorder or interrupt this one.
+                QTimer.singleShot(
+                    6000,
+                    lambda token=generation: self._finish_iptv_audio_probe(token),
+                )
+                return
+
+            if worker is not None:
+                # The previous capture is stopping, or its finished signal is
+                # queued. Retain its QThread and start exactly one replacement
+                # from the finished callback.
+                self._iptv_audio_probe_restart = True
+                if running:
+                    worker.stop_capture()
+                return
+
+        self._launch_iptv_audio_probe_worker(generation)
+
+    def _launch_iptv_audio_probe_worker(self, generation):
+        if (
+            generation != self.iptv_audio_probe_generation
+            or not self._iptv_audio_probe_wanted
+            or getattr(self, "_shutdown_requested", False)
+        ):
+            return
         worker = AudioSpectrumWorker(self)
-        worker.spectrum_ready.connect(self._on_iptv_audio_spectrum)
-        worker.capture_error.connect(self._on_iptv_audio_probe_error)
-        worker.finished.connect(lambda current=worker: current.deleteLater())
+        worker.spectrum_ready.connect(
+            lambda values, current=worker:
+                self._on_iptv_audio_spectrum_from_worker(current, values)
+        )
+        worker.capture_error.connect(
+            lambda message, current=worker:
+                self._on_iptv_audio_probe_error_from_worker(current, message)
+        )
+        worker.finished.connect(self._on_iptv_audio_probe_worker_finished)
         self.iptv_audio_monitor = worker
+        self._iptv_audio_probe_restart = False
         worker.start()
-        QTimer.singleShot(6000, lambda token=generation: self._finish_iptv_audio_probe(token))
+        QTimer.singleShot(
+            6000,
+            lambda token=generation: self._finish_iptv_audio_probe(token),
+        )
+
+    def _on_iptv_audio_probe_worker_finished(self):
+        worker = self.sender()
+        if worker is None:
+            return
+        if self.iptv_audio_monitor is worker:
+            self.iptv_audio_monitor = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+        restart_requested = self._iptv_audio_probe_restart
+        self._iptv_audio_probe_restart = False
+        if (
+            restart_requested
+            and self._iptv_audio_probe_wanted
+            and not getattr(self, "_shutdown_requested", False)
+        ):
+            self._launch_iptv_audio_probe_worker(self.iptv_audio_probe_generation)
+
+    def _on_iptv_audio_spectrum_from_worker(self, worker, values):
+        if worker is not self.iptv_audio_monitor:
+            return
+        try:
+            if worker.isInterruptionRequested():
+                return
+        except RuntimeError:
+            return
+        self._on_iptv_audio_spectrum(values)
+
+    def _on_iptv_audio_probe_error_from_worker(self, worker, message):
+        if worker is not self.iptv_audio_monitor:
+            return
+        try:
+            if worker.isInterruptionRequested():
+                return
+        except RuntimeError:
+            return
+        self._on_iptv_audio_probe_error(message)
 
     def _on_iptv_audio_spectrum(self, values):
         try:
@@ -3780,11 +4350,17 @@ class KraiMainWindow(QMainWindow):
     def _finish_iptv_audio_probe(self, generation=None):
         if generation is not None and generation != self.iptv_audio_probe_generation:
             return
+        self._iptv_audio_probe_wanted = False
+        self._iptv_audio_probe_restart = False
         worker = self.iptv_audio_monitor
-        self.iptv_audio_monitor = None
-        if worker is not None and worker.isRunning():
-            worker.stop_capture()
-            worker.wait(1500)
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    # Stop asynchronously. The QThread remains referenced and
+                    # is tracked by the application close barrier until finished.
+                    worker.stop_capture()
+            except RuntimeError:
+                self.iptv_audio_monitor = None
         channel = self.iptv_current_channel
         if not channel:
             return
@@ -3796,11 +4372,17 @@ class KraiMainWindow(QMainWindow):
 
     def _stop_iptv_audio_probe(self):
         self.iptv_audio_probe_generation += 1
+        self._iptv_audio_probe_wanted = False
+        self._iptv_audio_probe_restart = False
         worker = self.iptv_audio_monitor
-        self.iptv_audio_monitor = None
-        if worker is not None and worker.isRunning():
-            worker.stop_capture()
-            worker.wait(1500)
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.stop_capture()
+                    # Do not call wait() here: this method is reached from GUI
+                    # channel/state handlers. The finished callback owns cleanup.
+            except RuntimeError:
+                self.iptv_audio_monitor = None
 
     def _update_iptv_acceptance_status(self, channel):
         frame = bool(channel.get("video_frame_confirmed"))
@@ -4000,6 +4582,12 @@ class KraiMainWindow(QMainWindow):
             return
         page = self._iptv_page
         surface = self.iptv_video_surface
+        # Select the IPTV page before recording descendant visibility. QWidget.isVisible()
+        # is false for every child when an ancestor page is hidden; isHidden() records
+        # only explicit child visibility and prevents an empty page on restore.
+        self.pages.setCurrentWidget(page)
+        self._current_page_key = "iptv"
+        self._log_fullscreen_geometry_snapshot("iptv-enter-before", surface, page)
         self._iptv_fullscreen_saved = {
             "maximized": self.isMaximized(),
             "right_margins": self._right_col_layout.getContentsMargins(),
@@ -4014,12 +4602,12 @@ class KraiMainWindow(QMainWindow):
         chrome = [self.sidebar, self.page_header_lbl, self.scan_status_lbl,
                   self.search_input, self.sort_combo, self.transport_bar]
         for widget in chrome:
-            self._iptv_fullscreen_saved["chrome"].append((widget, widget.isVisible()))
+            self._iptv_fullscreen_saved["chrome"].append((widget, _fullscreen_widget_visible(widget)))
             widget.hide()
         for widget in page.findChildren(QWidget):
             if widget is surface:
                 continue
-            self._iptv_fullscreen_saved["page_widgets"].append((widget, widget.isVisible()))
+            self._iptv_fullscreen_saved["page_widgets"].append((widget, _fullscreen_widget_visible(widget)))
             widget.hide()
         self._right_col_layout.setContentsMargins(0, 0, 0, 0)
         self._right_col_layout.setSpacing(0)
@@ -4027,13 +4615,11 @@ class KraiMainWindow(QMainWindow):
         self._iptv_page_layout.setSpacing(0)
         surface.setMinimumSize(0, 0)
         surface.setMaximumSize(16777215, 16777215)
-        self.pages.setCurrentWidget(page)
-        self._current_page_key = "iptv"
         self._iptv_fullscreen = True
         self.showFullScreen()
         surface.show()
         surface.raise_()
-        self._bind_iptv_video_output()
+        self._schedule_iptv_fullscreen_layout_sync(force=True)
         window = FullscreenWindow(
             self.exit_fullscreen, self.handle_media_key,
             parent=self, transparent_overlay=True,
@@ -4082,10 +4668,15 @@ class KraiMainWindow(QMainWindow):
         window.start_mouse_tracking()
         self.raise_()
         self.activateWindow()
+        self._log_fullscreen_geometry_snapshot("iptv-enter-after", surface, page)
 
     def exit_iptv_fullscreen(self):
         if not self._iptv_fullscreen:
             return
+        surface = self.iptv_video_surface
+        self._log_fullscreen_geometry_snapshot(
+            "iptv-exit-before", surface, self._iptv_page
+        )
         self._iptv_fullscreen = False
         window = getattr(self, "_iptv_fullscreen_window", None)
         if window is not None:
@@ -4116,9 +4707,56 @@ class KraiMainWindow(QMainWindow):
             self.showNormal()
         self._iptv_fullscreen_saved = None
         surface.show()
-        QTimer.singleShot(0, self._bind_iptv_video_output)
+        self._schedule_iptv_fullscreen_layout_sync(force=True)
         self.raise_()
         self.activateWindow()
+        self._log_fullscreen_geometry_snapshot(
+            "iptv-exit-queued", surface, self._iptv_page
+        )
+
+    def _schedule_iptv_fullscreen_layout_sync(self, force=False):
+        """Reflow IPTV after the native window-state transition, then bind LibVLC."""
+        self._iptv_layout_sync_generation = int(
+            getattr(self, "_iptv_layout_sync_generation", 0)
+        ) + 1
+        self._iptv_layout_sync_pending = True
+        generation = self._iptv_layout_sync_generation
+        QTimer.singleShot(
+            0,
+            lambda token=generation, rebind=bool(force):
+                self._sync_iptv_fullscreen_layout(token, force=rebind),
+        )
+        return generation
+
+    def _sync_iptv_fullscreen_layout(self, generation=None, force=False):
+        if (
+            generation is not None
+            and generation != getattr(self, "_iptv_layout_sync_generation", 0)
+        ):
+            return False
+        self._iptv_layout_sync_pending = False
+        if getattr(self, "_shutdown_requested", False) or self._current_page_key != "iptv":
+            return False
+        page = self._iptv_page
+        surface = self.iptv_video_surface
+        for owner in (
+            self.centralWidget(), self.main_content,
+            getattr(self, "_right_col_layout", None), self.pages, page,
+        ):
+            layout = owner if hasattr(owner, "activate") else (
+                owner.layout() if owner is not None else None
+            )
+            if layout is not None:
+                layout.activate()
+        surface.updateGeometry()
+        if not surface.isVisible():
+            surface.show()
+        surface.raise_()
+        bound = self._bind_iptv_video_output(force=force)
+        self._log_fullscreen_geometry_snapshot(
+            "iptv-layout-settled", surface, page
+        )
+        return bool(bound)
 
     def _step_iptv_channel(self, direction):
         enabled_ids = {str(item.get("id")) for item in self.iptv_library.sources() if item.get("enabled", True)}
@@ -4983,6 +5621,8 @@ class KraiMainWindow(QMainWindow):
 
         self.vol_slider = StableVolumeSlider(Qt.Horizontal)
         self.vol_slider.setRange(0, 100)
+        self.vol_slider.setSingleStep(2)
+        self.vol_slider.setPageStep(2)
         self.vol_slider.setMinimumWidth(64)
         self.vol_slider.setMaximumWidth(110)
         self.vol_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -5135,6 +5775,7 @@ class KraiMainWindow(QMainWindow):
             ("particles", "✧  Particles"),
             ("pulse", "●  Bass Pulse"),
             ("minimal", "／  Minimal"),
+            ("fire", "✦  Fire / Flame"),
         )
         for style_name, label in choices:
             action = menu.addAction(label)
@@ -5327,6 +5968,8 @@ class KraiMainWindow(QMainWindow):
 
         self.visualizer_fullscreen_vol_slider = StableVolumeSlider(Qt.Horizontal)
         self.visualizer_fullscreen_vol_slider.setRange(0, 100)
+        self.visualizer_fullscreen_vol_slider.setSingleStep(2)
+        self.visualizer_fullscreen_vol_slider.setPageStep(2)
         self.visualizer_fullscreen_vol_slider.setFixedWidth(150)
         _style_chrome_volume_slider(self.visualizer_fullscreen_vol_slider)
         self.visualizer_fullscreen_vol_slider.valueChanged.connect(self.on_volume_changed)
@@ -5485,6 +6128,8 @@ class KraiMainWindow(QMainWindow):
 
         self.fullscreen_vol_slider = StableVolumeSlider(Qt.Horizontal)
         self.fullscreen_vol_slider.setRange(0, 100)
+        self.fullscreen_vol_slider.setSingleStep(2)
+        self.fullscreen_vol_slider.setPageStep(2)
         self.fullscreen_vol_slider.setFixedWidth(126)
         _style_chrome_volume_slider(self.fullscreen_vol_slider)
         self.fullscreen_vol_slider.valueChanged.connect(self.on_volume_changed)
@@ -5731,19 +6376,35 @@ class KraiMainWindow(QMainWindow):
         self.setStyleSheet(scaled_qss)
 
     def _init_windows_volume_sync(self):
-        """Mirror the Windows master volume so keyboard volume keys stay in sync."""
+        """Synchronize the UI/LibVLC mute with Windows master volume when available."""
         self._windows_volume = None
-        self._volume_sync_timer = QTimer(self)
-        self._volume_sync_timer.setInterval(180)
-        self._volume_sync_timer.timeout.connect(self._poll_windows_volume)
+        self._last_windows_volume = None
+        self._last_windows_muted = None
+        self._windows_engine_unity_set = False
+        self._volume_sync_timer = None
         try:
             self._windows_volume = WindowsMasterVolume()
-            self._volume_sync_timer.start()
-        except Exception:
+        except Exception as exc:
+            logger.info("Windows master volume endpoint unavailable; using LibVLC gain: %s", exc)
             self._windows_volume = None
+            return
 
-    def _set_volume_widgets(self, value):
-        value = max(0, min(100, int(value)))
+        self._volume_sync_timer = QTimer(self)
+        self._volume_sync_timer.setInterval(350)
+        self._volume_sync_timer.timeout.connect(self._poll_windows_volume)
+        self._volume_sync_timer.start()
+        self._poll_windows_volume()
+
+    def _set_volume_widgets(self, value, *, snap=True):
+        if snap:
+            value = _normalize_volume_percent(value)
+        else:
+            try:
+                value = max(0, min(100, int(value)))
+            except (TypeError, ValueError):
+                value = DEFAULT_VOLUME
+        self._volume_percent = value
+        self._volume_percent = value
         for slider_name in (
             "vol_slider", "fullscreen_vol_slider",
             "visualizer_fullscreen_vol_slider",
@@ -5751,8 +6412,10 @@ class KraiMainWindow(QMainWindow):
             slider = getattr(self, slider_name, None)
             if slider is not None and slider.value() != value:
                 slider.blockSignals(True)
-                slider.setValue(value)
-                slider.blockSignals(False)
+                try:
+                    slider.setValue(value)
+                finally:
+                    slider.blockSignals(False)
         for label_name in (
             "vol_lbl", "fullscreen_vol_lbl",
             "visualizer_fullscreen_vol_lbl",
@@ -5761,51 +6424,107 @@ class KraiMainWindow(QMainWindow):
             if label is not None:
                 label.setText(f"{value}%")
 
-    def _fallback_to_software_volume(self):
-        """Disable a failed Windows endpoint and restore the persisted safe level."""
+    def _apply_volume_percent(self, value, *, show_osd=False):
+        """Apply one 2%-step level to Windows master volume or the LibVLC fallback."""
+        value = _normalize_volume_percent(value)
+        endpoint = getattr(self, "_windows_volume", None)
+        if endpoint is not None:
+            try:
+                endpoint.refresh_endpoint()
+                endpoint.set_percent(value)
+                if endpoint.get_muted():
+                    endpoint.set_muted(False)
+                self._last_windows_volume = endpoint.get_percent()
+                self._last_windows_muted = False
+                # Avoid two cascaded gain stages (e.g. 50% x 50% = 25%).
+                # In sync mode Windows owns the gain; LibVLC remains at unity.
+                if not getattr(self, "_windows_engine_unity_set", False):
+                    self.engine.set_volume(100)
+                    self._windows_engine_unity_set = True
+                if self.engine.is_muted():
+                    self.engine.set_mute(False)
+                    self._sync_mute_buttons(False)
+                self._set_volume_widgets(self._last_windows_volume, snap=False)
+                persisted = self._last_windows_volume
+            except Exception as exc:
+                logger.warning("Windows volume write failed; falling back to LibVLC gain: %s", exc)
+                persisted = KraiMainWindow._fallback_to_software_volume(self, value)
+        else:
+            self.engine.set_volume(value)
+            if value > 0 and self.engine.is_muted():
+                self.engine.set_mute(False)
+                self._sync_mute_buttons(False)
+            self._set_volume_widgets(value)
+            persisted = value
+
+        self.db.set_setting("volume", str(persisted))
+        if show_osd:
+            show_osd_callback = getattr(self, "_show_fullscreen_volume_osd", None)
+            if callable(show_osd_callback):
+                show_osd_callback()
+        return persisted
+
+    def _fallback_to_software_volume(self, value=None):
+        """Disable a failed Windows endpoint and retain a safe LibVLC software gain."""
+        timer = getattr(self, "_volume_sync_timer", None)
+        if timer is not None:
+            timer.stop()
+        endpoint = getattr(self, "_windows_volume", None)
         self._windows_volume = None
-        if getattr(self, "_volume_sync_timer", None) is not None:
-            self._volume_sync_timer.stop()
+        close_endpoint = getattr(endpoint, "close", None)
+        if callable(close_endpoint):
+            try:
+                close_endpoint()
+            except Exception:
+                logger.exception("Could not release the Windows master-volume endpoint")
+        self._last_windows_volume = None
+        self._last_windows_muted = None
+        self._windows_engine_unity_set = False
+        if value is None:
+            try:
+                value = self.db.get_setting("volume", str(DEFAULT_VOLUME))
+            except Exception:
+                value = DEFAULT_VOLUME
+        # Preserve a previously saved odd integer during fallback. User changes
+        # still move on the 2% grid; this avoids unexpectedly changing old settings.
         try:
-            value = int(self.db.get_setting("volume", str(DEFAULT_VOLUME)))
+            value = max(0, min(100, int(float(value))))
         except (TypeError, ValueError):
             value = DEFAULT_VOLUME
-        value = max(0, min(100, value))
-        self._set_volume_widgets(value)
         self.engine.set_volume(value)
+        self._set_volume_widgets(value, snap=False)
         self.db.set_setting("volume", str(value))
-        self._last_windows_volume = None
         return value
 
     def _poll_windows_volume(self):
-        if self._windows_volume is None:
-            return
+        """Mirror changes made through Windows settings/media keys into LibVLC UI."""
+        endpoint = getattr(self, "_windows_volume", None)
+        if endpoint is None:
+            return None
         try:
-            self._windows_volume.refresh_endpoint()
-            value = self._windows_volume.get_percent()
-            muted = self._windows_volume.get_muted()
-        except Exception:
-            # Do not silently leave the UI pretending that system volume sync
-            # is healthy. Fall back to the last persisted KRAI volume instead
-            # of forcing LibVLC to 100%.
-            self._fallback_to_software_volume()
-            return
-        if self.vol_slider.value() != value:
-            self._set_volume_widgets(value)
-            self.engine.set_volume(100)
-            self.db.set_setting("volume", str(value))
-        # Windows hardware mute keys and Quick Settings are authoritative in
-        # endpoint mode. Mirror external mute changes into LibVLC/UI without
-        # changing the master level or applying a second attenuation stage.
-        if self.engine.is_muted() != muted:
+            endpoint.refresh_endpoint()
+            value = max(0, min(100, int(endpoint.get_percent())))
+            muted = bool(endpoint.get_muted())
+        except Exception as exc:
+            logger.warning("Windows volume poll failed; using persisted LibVLC volume: %s", exc)
+            return KraiMainWindow._fallback_to_software_volume(self)
+
+        if value != getattr(self, "_last_windows_volume", None):
+            self._last_windows_volume = value
+            self._set_volume_widgets(value, snap=False)
+            try:
+                self.db.set_setting("volume", str(value))
+            except Exception:
+                logger.exception("Could not persist Windows master volume")
+        if muted != getattr(self, "_last_windows_muted", None):
+            self._last_windows_muted = muted
             self.engine.set_mute(muted)
             self._sync_mute_buttons(muted)
-        previous = getattr(self, "_last_windows_volume", None)
-        if previous is not None and value != previous:
-            self._last_windows_volume = value
-            self._show_fullscreen_volume_osd()
-        elif previous is None:
-            self._last_windows_volume = value
+        # When Windows owns output gain, keep the application mixer at unity.
+        if not getattr(self, "_windows_engine_unity_set", False):
+            self.engine.set_volume(100)
+            self._windows_engine_unity_set = True
+        return value
 
     def _restore_saved_settings(self):
         saved_scale = self.db.get_setting("ui_scale", "1.00")
@@ -5813,29 +6532,32 @@ class KraiMainWindow(QMainWindow):
         if scale_index >= 0:
             self.scale_combo.setCurrentIndex(scale_index)
         self.apply_ui_scale()
-        if self._windows_volume is not None:
+        endpoint = getattr(self, "_windows_volume", None)
+        if endpoint is not None:
             try:
-                vol = self._windows_volume.get_percent()
-            except Exception:
-                vol = self._fallback_to_software_volume()
-            else:
-                self._set_volume_widgets(vol)
-                self.engine.set_volume(100)
-                try:
-                    self.engine.set_mute(self._windows_volume.get_muted())
-                except Exception:
-                    self._fallback_to_software_volume()
+                endpoint.refresh_endpoint()
+                vol = max(0, min(100, int(endpoint.get_percent())))
+                muted = bool(endpoint.get_muted())
                 self._last_windows_volume = vol
+                self._last_windows_muted = muted
+                self._set_volume_widgets(vol, snap=False)
+                self.engine.set_volume(100)
+                self._windows_engine_unity_set = True
+                self.engine.set_mute(muted)
+                self._sync_mute_buttons(muted)
+                self.db.set_setting("volume", str(vol))
+            except Exception:
+                KraiMainWindow._fallback_to_software_volume(self)
         else:
             try:
-                stored_volume = int(self.db.get_setting("volume", str(DEFAULT_VOLUME)))
-            except (TypeError, ValueError):
+                stored_volume = self.db.get_setting("volume", str(DEFAULT_VOLUME))
+            except Exception:
                 stored_volume = DEFAULT_VOLUME
-            vol = max(0, min(100, stored_volume))
+            vol = _normalize_volume_percent(stored_volume)
             self._set_volume_widgets(vol)
             self.engine.set_volume(vol)
             self.db.set_setting("volume", str(vol))
-        self._sync_mute_buttons(self.engine.is_muted())
+            self._sync_mute_buttons(self.engine.is_muted())
         bands = json.loads(self.db.get_setting("eq_bands", "[0,0,0,0,0,0,0,0,0,0]"))
         preamp = max(-20.0, min(20.0, float(self.db.get_setting("eq_preamp", "0.0"))))
         saved_preset = self.db.get_setting("eq_preset", "Flat")
@@ -6178,10 +6900,18 @@ class KraiMainWindow(QMainWindow):
                 QTimer.singleShot(0, self._bind_iptv_output_to_video_page)
             else:
                 self._schedule_video_page_layout_sync()
+            restored_info = getattr(self.engine, "current_media_info", {}) or {}
+            if restored_info.get("media_type") == "video":
+                # Refresh the windowed clock from LibVLC immediately on return.
+                position_handler = getattr(self, "on_engine_position_changed", None)
+                get_position = getattr(self.engine, "get_position_ms", None)
+                get_duration = getattr(self.engine, "get_duration_ms", None)
+                if callable(position_handler) and callable(get_position) and callable(get_duration):
+                    position_handler(get_position(), get_duration())
         elif key == "iptv":
             QTimer.singleShot(0, self._bind_iptv_video_output)
 
-    def _bind_iptv_video_output(self):
+    def _bind_iptv_video_output(self, force=True):
         if self._current_page_key != "iptv":
             return False
         if (getattr(self.engine, "current_media_info", {}) or {}).get("provider") != "IPTV":
@@ -6189,7 +6919,9 @@ class KraiMainWindow(QMainWindow):
         try:
             self.iptv_video_surface.setAttribute(Qt.WA_NativeWindow, True)
             self.iptv_video_surface.show()
-            return self.engine.set_video_output(int(self.iptv_video_surface.winId()), force=True)
+            return self.engine.set_video_output(
+                int(self.iptv_video_surface.winId()), force=bool(force)
+            )
         except Exception:
             logger.exception("Could not bind LibVLC to IPTV video surface")
             return False
@@ -6354,10 +7086,13 @@ class KraiMainWindow(QMainWindow):
             if active:
                 active_row = row
 
-            # This background belongs only to the actual playing file.
-            # Mouse selection and hover are painted separately by QListWidget.
+            # The delegate removes the selected/hover state for this row and
+            # renders this background across the full item rectangle.
             row.setData(PlayingTrackIndicatorDelegate.PLAYING_ROLE, active)
-            row.setBackground(QColor("#344B5C") if active else QColor(0, 0, 0, 0))
+            row.setBackground(
+                PlayingTrackIndicatorDelegate.PLAYING_BACKGROUND
+                if active else QColor(0, 0, 0, 0)
+            )
             row.setForeground(QColor("#FFFFFF") if active else QColor("#D7DEE8"))
             font = row.font()
             font.setBold(active)
@@ -7020,6 +7755,10 @@ class KraiMainWindow(QMainWindow):
 
         media_info = getattr(self.engine, "current_media_info", {}) or {}
         is_video = media_info.get("media_type") == "video"
+        is_video_page = is_video or (
+            getattr(self, "_current_page_key", "") == "video"
+            and not media_info.get("media_type")
+        )
         if not self._is_seeking and dur_ms > 0:
             value = max(0, min(1000, int((cur_ms / dur_ms) * 1000)))
             self.seek_slider.setValue(value)
@@ -7032,7 +7771,10 @@ class KraiMainWindow(QMainWindow):
         video_seek = getattr(self, "video_seek_slider", None)
         if video_seek is not None:
             video_seek.setEnabled(is_video and dur_ms > 0)
-        if is_video:
+        if is_video_page:
+            # The windowed Video-page clock is updated from this LibVLC
+            # position signal even while page/media metadata is transient.
+            # Seek remains disabled unless LibVLC identifies a video stream.
             self._update_video_seek_labels(cur_ms, dur_ms)
 
         self.cur_time_lbl.setText(
@@ -7440,82 +8182,69 @@ class KraiMainWindow(QMainWindow):
             self.engine.stop()
             return None
         if command == "mute":
-            self.toggle_mute()
-            self._show_fullscreen_volume_osd()
-            return self.vol_slider.value()
-        value = max(0, min(100, self.vol_slider.value() + int(command)))
-        if value > 0:
-            should_unmute = self.engine.is_muted()
-            if self._windows_volume is not None:
-                try:
-                    self._windows_volume.refresh_endpoint()
-                    should_unmute = should_unmute or self._windows_volume.get_muted()
-                except Exception:
-                    self._fallback_to_software_volume()
-            if should_unmute:
-                if self._windows_volume is not None:
-                    try:
-                        self._windows_volume.set_muted(False)
-                    except Exception:
-                        self._fallback_to_software_volume()
-                self.engine.set_mute(False)
-                self._sync_mute_buttons(False)
-        self.vol_slider.setValue(value)
-        self._show_fullscreen_volume_osd()
-        return self.vol_slider.value()
+            KraiMainWindow.toggle_mute(self)
+            show_osd_callback = getattr(self, "_show_fullscreen_volume_osd", None)
+            if callable(show_osd_callback):
+                show_osd_callback()
+            slider = getattr(self, "vol_slider", None)
+            return slider.value() if slider is not None else getattr(self, "_volume_percent", DEFAULT_VOLUME)
+        slider = getattr(self, "vol_slider", None)
+        current_value = (
+            slider.value()
+            if slider is not None
+            else getattr(self, "_volume_percent", DEFAULT_VOLUME)
+        )
+        return KraiMainWindow._apply_volume_percent(
+            self,
+            int(current_value) + int(command),
+            show_osd=True,
+        )
 
     def _show_fullscreen_volume_osd(self):
         window = getattr(self, "_fullscreen_window", None)
         if not window and getattr(self, "_visualizer_fullscreen", False):
             window = getattr(self, "_visualizer_fullscreen_window", None)
         if window:
+            slider = getattr(self, "vol_slider", None)
+            value = (
+                slider.value() if slider is not None
+                else getattr(self, "_volume_percent", DEFAULT_VOLUME)
+            )
             window.show_volume_indicator(
-                self.vol_slider.value(),
+                value,
                 muted=self.engine.is_muted(),
             )
 
     def on_volume_changed(self, val: int):
-        val = max(0, min(100, int(val)))
-        if self._windows_volume is not None:
-            try:
-                self._windows_volume.refresh_endpoint()
-                self._windows_volume.set_percent(val)
-                if val > 0 and self._windows_volume.get_muted():
-                    self._windows_volume.set_muted(False)
-                    self.engine.set_mute(False)
-                    self._sync_mute_buttons(False)
-                self.engine.set_volume(100)
-                actual = self._windows_volume.get_percent()
-                self._set_volume_widgets(actual)
-                self._last_windows_volume = actual
-                self.db.set_setting("volume", str(actual))
-            except Exception:
-                self._windows_volume = None
-                if self._volume_sync_timer.isActive():
-                    self._volume_sync_timer.stop()
-                self.engine.set_volume(val)
-                self._set_volume_widgets(val)
-                self.db.set_setting("volume", str(val))
-        else:
-            self.engine.set_volume(val)
-            self._set_volume_widgets(val)
-            self.db.set_setting("volume", str(val))
+        return KraiMainWindow._apply_volume_percent(
+            self,
+            val,
+            show_osd=bool(
+                getattr(self, "_is_fullscreen", False)
+                or getattr(self, "_visualizer_fullscreen", False)
+            ),
+        )
 
     def toggle_mute(self):
-        if self._windows_volume is not None:
+        endpoint = getattr(self, "_windows_volume", None)
+        if endpoint is not None:
             try:
-                self._windows_volume.refresh_endpoint()
-                muted = not self._windows_volume.get_muted()
-                self._windows_volume.set_muted(muted)
-                self.engine.set_mute(muted)
-                self._sync_mute_buttons(muted)
-                return
-            except Exception:
-                self._fallback_to_software_volume()
-
-        muted = not self.engine.is_muted()
+                endpoint.refresh_endpoint()
+                muted = not bool(endpoint.get_muted())
+                endpoint.set_muted(muted)
+                self._last_windows_muted = muted
+            except Exception as exc:
+                logger.warning("Windows mute update failed; using LibVLC mute: %s", exc)
+                KraiMainWindow._fallback_to_software_volume(self)
+                endpoint = None
+        if endpoint is None:
+            muted = not self.engine.is_muted()
         self.engine.set_mute(muted)
         self._sync_mute_buttons(muted)
+        show_osd_callback = getattr(self, "_show_fullscreen_volume_osd", None)
+        if callable(show_osd_callback):
+            show_osd_callback()
+        return muted
 
     def toggle_shuffle(self):
         self.shuffle_enabled = not self.shuffle_enabled
@@ -7816,6 +8545,9 @@ class KraiMainWindow(QMainWindow):
         # HWND floating above its former parent and make fullscreen look like
         # a detached picture. Fullscreen the existing player window instead.
         self._window_was_maximized = self.isMaximized()
+        self._log_fullscreen_geometry_snapshot(
+            "video-enter-before", self.video_surface, self._video_page
+        )
         self._video_fullscreen_saved = {
             "right_margins": self._right_col_layout.getContentsMargins(),
             "right_spacing": self._right_col_layout.spacing(),
@@ -7823,6 +8555,7 @@ class KraiMainWindow(QMainWindow):
             "page_spacing": self._video_page_layout.spacing(),
             "surface_minimum_size": self.video_surface.minimumSize(),
             "surface_maximum_size": self.video_surface.maximumSize(),
+            "lists_container_visible": _fullscreen_widget_visible(self._video_lists_container),
             "layout_stretch": None,
             "widgets": [],
         }
@@ -7835,12 +8568,10 @@ class KraiMainWindow(QMainWindow):
             self.transport_bar,
             self.video_seek_panel,
             self._video_tools_panel,
-            self._video_library_panel,
-            self._video_queue_panel,
         ]
         for widget in chrome:
             self._video_fullscreen_saved["widgets"].append(
-                (widget, widget.isVisible())
+                (widget, _fullscreen_widget_visible(widget))
             )
             widget.hide()
 
@@ -7848,14 +8579,13 @@ class KraiMainWindow(QMainWindow):
         self._right_col_layout.setSpacing(0)
         self._video_page_layout.setContentsMargins(0, 0, 0, 0)
         self._video_page_layout.setSpacing(0)
-        # The list panels below the video are hidden in fullscreen, but their
-        # nested layout remains in the QVBoxLayout. A non-zero stretch on that
-        # now-empty layout reserves a blank/grey band at the bottom of the
-        # monitor. Give all available vertical space to VideoSurface instead.
+        # Remove the complete library/queue row from layout geometry
+        # negotiation. Hiding only its children preserves stale row size hints
+        # and can leave a large blank strip below the video on Windows.
         self._video_fullscreen_saved["layout_stretch"] = (
             _set_fullscreen_video_layout_stretch(
                 self._video_page_layout, self.video_surface,
-                self._video_lists_layout, True,
+                self._video_lists_container, True,
             )
         )
         # Remove stale windowed minimum constraints from the native child surface.
@@ -7863,6 +8593,7 @@ class KraiMainWindow(QMainWindow):
         # is created and the original size constraints are restored on exit.
         self.video_surface.setMinimumSize(0, 0)
         self.video_surface.setMaximumSize(16777215, 16777215)
+        self._video_lists_container.hide()
         self.pages.setCurrentIndex(0)
         self._current_page_key = "video"
         self._is_fullscreen = True
@@ -7876,7 +8607,10 @@ class KraiMainWindow(QMainWindow):
             self.pages,
             self._video_page,
         ):
-            layout = layout_owner.layout() if layout_owner is not None else None
+            layout = (
+                layout_owner if hasattr(layout_owner, "activate")
+                else (layout_owner.layout() if layout_owner is not None else None)
+            )
             if layout is not None:
                 layout.activate()
         self._right_col_layout.activate()
@@ -7914,6 +8648,9 @@ class KraiMainWindow(QMainWindow):
         self._fullscreen_window.raise_()
         self._fullscreen_window._position_controls_overlay()
         self._fullscreen_window.start_mouse_tracking()
+        self._log_fullscreen_geometry_snapshot(
+            "video-enter-after", self.video_surface, self._video_page
+        )
         # The native WM_SIZE/Qt resize events are the synchronization source.
         # Queue one coalesced geometry audit after showFullScreen() dispatch;
         # subsequent VideoSurface resize events repeat it only when geometry changes.
@@ -7922,6 +8659,128 @@ class KraiMainWindow(QMainWindow):
         # because VLC may own keyboard focus while its native surface is active.
         self._fullscreen_escape = None
         self._fullscreen_space = None
+
+    def _log_fullscreen_geometry_snapshot(self, phase, surface, page):
+        """Log Qt geometry/layout, native HWNDs and monitor DPI for fullscreen transitions."""
+        def widget_state(widget):
+            if widget is None:
+                return None
+            try:
+                parent = widget.parentWidget()
+                handle = int(widget.internalWinId() or 0)
+                return {
+                    "class": widget.metaObject().className(),
+                    "name": widget.objectName(),
+                    "geometry": widget.geometry().getRect(),
+                    "frame_geometry": widget.frameGeometry().getRect(),
+                    "contents": widget.contentsRect().getRect(),
+                    "minimum": widget.minimumSize().toTuple(),
+                    "maximum": widget.maximumSize().toTuple(),
+                    "visible": widget.isVisible(),
+                    "explicitly_hidden": widget.isHidden(),
+                    "parent": parent.objectName() if parent else None,
+                    "parent_geometry": parent.geometry().getRect() if parent else None,
+                    "hwnd": hex(handle) if handle else None,
+                }
+            except (RuntimeError, TypeError, ValueError, AttributeError):
+                return {"deleted_or_unavailable": True}
+
+        def layout_state(layout):
+            if layout is None:
+                return None
+            rows = []
+            try:
+                for index in range(layout.count()):
+                    item = layout.itemAt(index)
+                    widget = item.widget()
+                    child_layout = item.layout()
+                    target = widget if widget is not None else child_layout
+                    rows.append({
+                        "index": index,
+                        "stretch": layout.stretch(index),
+                        "type": "widget" if widget is not None else "layout",
+                        "name": (
+                            widget.objectName() if widget is not None
+                            else type(child_layout).__name__ if child_layout is not None
+                            else "spacer"
+                        ),
+                        "geometry": target.geometry().getRect() if target is not None else None,
+                        "minimum": target.minimumSize().toTuple() if target is not None else None,
+                        "visible": widget.isVisible() if widget is not None else None,
+                        "explicitly_hidden": widget.isHidden() if widget is not None else None,
+                    })
+                return {
+                    "geometry": layout.geometry().getRect(),
+                    "minimum": layout.minimumSize().toTuple(),
+                    "margins": layout.getContentsMargins(),
+                    "spacing": layout.spacing(),
+                    "items": rows,
+                }
+            except (RuntimeError, TypeError, ValueError, AttributeError):
+                return {"unavailable": True}
+
+        try:
+            window = self.window()
+            engine = getattr(self, "engine", None)
+            player = getattr(engine, "player", None)
+            screen = surface.screen() if surface is not None else None
+            parent_chain = []
+            parent = surface.parentWidget() if surface is not None else None
+            while parent is not None and len(parent_chain) < 10:
+                parent_chain.append(widget_state(parent))
+                parent = parent.parentWidget()
+            overlay = (
+                getattr(self, "_iptv_fullscreen_window", None)
+                or getattr(self, "_fullscreen_window", None)
+            )
+            try:
+                has_vout = bool(player.has_vout()) if player is not None else None
+            except Exception:
+                has_vout = None
+            bound_handle = int(getattr(engine, "video_widget_id", 0) or 0)
+            snapshot = {
+                "phase": str(phase),
+                "fullscreen_flags": {
+                    "video": bool(getattr(self, "_is_fullscreen", False)),
+                    "iptv": bool(getattr(self, "_iptv_fullscreen", False)),
+                    "main_window_fullscreen": bool(self.isFullScreen()),
+                    "maximized": bool(self.isMaximized()),
+                },
+                "window": widget_state(window),
+                "central_widget": widget_state(self.centralWidget()),
+                "main_content": widget_state(getattr(self, "main_content", None)),
+                "pages": widget_state(getattr(self, "pages", None)),
+                "page": widget_state(page),
+                "surface": widget_state(surface),
+                "surface_parent_chain": parent_chain,
+                "video_lists_container": widget_state(getattr(self, "_video_lists_container", None)),
+                "layouts": {
+                    "right": layout_state(getattr(self, "_right_col_layout", None)),
+                    "video_page": layout_state(getattr(self, "_video_page_layout", None)),
+                    "iptv_page": layout_state(getattr(self, "_iptv_page_layout", None)),
+                },
+                "fullscreen_overlay": widget_state(overlay),
+                "fullscreen_controls": widget_state(
+                    getattr(self, "_iptv_fullscreen_controls", None)
+                    or getattr(self, "_fullscreen_controls", None)
+                ),
+                "libvlc": {
+                    "path": getattr(engine, "current_path", None),
+                    "hwnd": hex(bound_handle) if bound_handle else None,
+                    "has_vout": has_vout,
+                },
+                "screen": {
+                    "name": screen.name(),
+                    "geometry": screen.geometry().getRect(),
+                    "available_geometry": screen.availableGeometry().getRect(),
+                    "dpr": screen.devicePixelRatio(),
+                    "logical_dpi": screen.logicalDotsPerInch(),
+                    "physical_dpi": screen.physicalDotsPerInch(),
+                } if screen is not None else None,
+            }
+            logger.info("Fullscreen geometry snapshot: %s", snapshot)
+        except (RuntimeError, TypeError, ValueError, AttributeError):
+            logger.exception("Could not record fullscreen geometry snapshot (%s)", phase)
 
     def _bind_fullscreen_video_output(self):
         """Audit the final Qt layout geometry and bind only a newly-created HWND.
@@ -8014,6 +8873,9 @@ class KraiMainWindow(QMainWindow):
         if not self._is_fullscreen:
             return
 
+        self._log_fullscreen_geometry_snapshot(
+            "video-exit-before", self.video_surface, self._video_page
+        )
         logger.info(
             "Video fullscreen exit requested: main_hwnd=%s surface_hwnd=%s "
             "surface_geometry=%s libvlc_hwnd=%s current_path=%r",
@@ -8051,7 +8913,7 @@ class KraiMainWindow(QMainWindow):
         self._video_page_layout.setSpacing(saved.get("page_spacing", 6))
         _set_fullscreen_video_layout_stretch(
             self._video_page_layout, self.video_surface,
-            self._video_lists_layout, False,
+            self._video_lists_container, False,
             saved=saved.get("layout_stretch"),
         )
         if self.video_surface:
@@ -8063,12 +8925,16 @@ class KraiMainWindow(QMainWindow):
                 self.video_surface.setMaximumSize(maximum)
         for widget, was_visible in saved.get("widgets", []):
             widget.setVisible(bool(was_visible))
+        self._video_lists_container.setVisible(
+            bool(saved.get("lists_container_visible", True))
+        )
 
         # No setParent(), winId() or LibVLC set_hwnd() round-trip is needed:
         # the playback target has remained the same native window throughout.
         self.video_surface.show()
-        self._video_page_layout.activate()
         self.video_surface.raise_()
+        # Restore the native window state before reactivating layouts. showNormal()
+        # can apply normalGeometry asynchronously on Windows.
         if getattr(self, "_window_was_maximized", False):
             self.showMaximized()
         else:
@@ -8079,6 +8945,9 @@ class KraiMainWindow(QMainWindow):
         # Restore the windowed layout and force a fresh bind after Qt completes
         # the post-fullscreen geometry transition.
         self._schedule_video_page_layout_sync()
+        self._log_fullscreen_geometry_snapshot(
+            "video-exit-queued", self.video_surface, self._video_page
+        )
 
     def toggle_visualizer_fullscreen(self):
         if getattr(self, "_visualizer_fullscreen", False):
@@ -9041,9 +9910,11 @@ class KraiMainWindow(QMainWindow):
                 *tuple(getattr(self, "radio_click_workers", ())),
                 getattr(self, "discovery_worker", None),
                 getattr(self, "scanner", None),
-                # Audio loopback is a QThread too. Keep the owner alive until the
-                # capture worker exits, without waiting during normal playback.
+                getattr(self, "iptv_import_worker", None),
+                # Both the main visualizer and IPTV acceptance probe own WASAPI
+                # QThreads. Keep the window alive until each worker emits finished.
                 getattr(getattr(self, "engine", None), "_spectrum_worker", None),
+                getattr(self, "iptv_audio_monitor", None),
             )
             if worker is not None and worker.isRunning()
         ]
@@ -9056,12 +9927,14 @@ class KraiMainWindow(QMainWindow):
 
         if not self._shutdown_requested:
             self._shutdown_requested = True
+            self._iptv_audio_probe_wanted = False
+            self._iptv_audio_probe_restart = False
             self._pending_folder_scans.clear()
             self.setEnabled(False)
             for worker in active:
                 # The online worker checks interruption between providers;
                 # the scanner checks its cancellation flag while walking files.
-                if worker is self.scanner:
+                if worker is self.scanner or worker is getattr(self, "iptv_import_worker", None):
                     worker.cancel()
                 else:
                     worker.requestInterruption()
@@ -9078,6 +9951,20 @@ class KraiMainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event):
+        # Stop periodic COM polling before waiting for background workers or
+        # releasing LibVLC. Re-entering closeEvent after worker shutdown is safe.
+        volume_timer = getattr(self, "_volume_sync_timer", None)
+        if volume_timer is not None:
+            volume_timer.stop()
+        volume_endpoint = getattr(self, "_windows_volume", None)
+        self._windows_volume = None
+        close_volume_endpoint = getattr(volume_endpoint, "close", None)
+        if callable(close_volume_endpoint):
+            try:
+                close_volume_endpoint()
+            except Exception:
+                logger.exception("Could not release Windows master volume endpoint")
+
         if self._request_background_worker_shutdown():
             event.ignore()
             return

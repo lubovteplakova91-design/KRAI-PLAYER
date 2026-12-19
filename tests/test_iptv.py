@@ -37,8 +37,17 @@ https://host.example/a/index.m3u8
     assert channels[0].url == "https://host.example/a/index.m3u8"
 
 
-@pytest.mark.parametrize("url", ["file:///etc/passwd", "rtsp://example/live", "javascript:alert(1)"])
-def test_parse_m3u_rejects_non_http_streams(url):
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///etc/passwd",
+        "smb://media.example/share/channel",
+        "ftp://media.example/live",
+        "javascript:alert(1)",
+        "rtsp://user:password@media.example/live",
+    ],
+)
+def test_parse_m3u_rejects_unsafe_or_credentialed_streams(url):
     assert parse_m3u(f"#EXTM3U\n#EXTINF:-1,Unsafe\n{url}\n") == []
 
 
@@ -188,14 +197,24 @@ def test_fetch_text_decompresses_bounded_gzip_payload(monkeypatch):
 
     class FakeResponse:
         headers = {"Content-Encoding": "gzip"}
+        def __init__(self):
+            self.offset = 0
+
         def __enter__(self):
             return self
+
         def __exit__(self, *_args):
             return False
+
         def geturl(self):
             return "https://guide.example/guide.xml.gz"
+
         def read(self, size=-1):
-            return payload[:size]
+            if size < 0:
+                size = len(payload) - self.offset
+            chunk = payload[self.offset:self.offset + size]
+            self.offset += len(chunk)
+            return chunk
 
     monkeypatch.setattr(iptv, "urlopen", lambda *_args, **_kwargs: FakeResponse())
     assert iptv.fetch_text("https://guide.example/guide.xml.gz", max_bytes=1024) == "<tv><channel id='x'/></tv>"
@@ -336,3 +355,39 @@ def test_identical_playlist_refresh_preserves_rights_and_live_verification():
     assert saved_channel["playing_duration_seconds"] == 18.4
     assert library.favorites() == [channel["url"]]
     assert library.history()[0]["url"] == channel["url"]
+
+
+def test_xmltv_matching_uses_alternative_tvg_ids_and_source_tvg_name():
+    from krai_player.core.iptv import match_xmltv_channel_id
+
+    epg_channels = {
+        "provider.news": {
+            "id": "provider.news",
+            "name": "International News",
+            "names": ["International News", "News HD"],
+        }
+    }
+    by_alternative_id = IPTVChannel(
+        "Локальное название", "https://stream.example/news",
+        tvg_id="unknown.id|provider.news",
+    )
+    by_tvg_name = IPTVChannel(
+        "Канал 7", "https://stream.example/news",
+        tvg_id="not.present", tvg_name="News HD",
+    )
+    assert match_xmltv_channel_id(by_alternative_id, epg_channels) == "provider.news"
+    assert match_xmltv_channel_id(by_tvg_name, epg_channels) == "provider.news"
+
+
+def test_xmltv_matching_does_not_guess_ambiguous_tvg_name():
+    from krai_player.core.iptv import match_xmltv_channel_id
+
+    epg_channels = {
+        "news.one": {"id": "news.one", "name": "News HD", "names": ["News HD"]},
+        "news.two": {"id": "news.two", "name": "News HD", "names": ["News HD"]},
+    }
+    channel = IPTVChannel(
+        "Другое название", "https://stream.example/news",
+        tvg_id="missing", tvg_name="News HD",
+    )
+    assert match_xmltv_channel_id(channel, epg_channels) == ""

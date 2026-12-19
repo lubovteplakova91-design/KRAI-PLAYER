@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Iterable
-from urllib.parse import parse_qsl, urljoin, urlparse
+from urllib.parse import parse_qsl, urljoin, urlparse, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 import json
 import csv
@@ -19,6 +19,8 @@ import hashlib
 import gzip
 import io
 import re
+import socket
+import time
 import unicodedata
 import xml.etree.ElementTree as ET
 
@@ -28,11 +30,21 @@ MAX_XMLTV_BYTES = 15 * 1024 * 1024
 MAX_CHANNELS = 10000
 MAX_PROGRAMMES = 100000
 _ALLOWED_SCHEMES = {"http", "https"}
+# Network protocols supported by the bundled LibVLC input modules. Local file
+# URLs, SMB shares and arbitrary URI schemes are intentionally excluded.
+ALLOWED_STREAM_SCHEMES = frozenset({
+    "http", "https", "rtsp", "rtsps", "rtmp", "rtmps",
+    "rtp", "udp", "mms", "mmsh", "mmsu", "srt",
+})
 _ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
 
 
 class IPTVError(ValueError):
     """Invalid or unsupported IPTV input."""
+
+
+class IPTVCancelled(IPTVError):
+    """A network/file import was cancelled before it could be committed."""
 
 
 @dataclass(frozen=True)
@@ -46,6 +58,8 @@ class IPTVChannel:
     language: str = ""
     source: str = ""
     availability_status: str = "Не проверен"
+    # Keep the source tvg-name distinct from the user-facing EXTINF title.
+    tvg_name: str = ""
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -99,9 +113,66 @@ def _safe_http_url(value: str, *, base_url: str = "") -> str:
     return url
 
 
+def _safe_stream_url(value: str, *, base_url: str = "") -> str:
+    """Validate a remote VLC stream URL without allowing local-file or credential URLs."""
+    url = urljoin(base_url, str(value or "").strip()) if base_url else str(value or "").strip()
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.casefold()
+    if scheme not in ALLOWED_STREAM_SCHEMES or not parsed.netloc or not parsed.hostname:
+        raise IPTVError(
+            "Плейлист содержит неподдерживаемый URL потока. "
+            "Разрешены HTTP(S), RTSP(S), RTMP(S), RTP, UDP, MMS и SRT."
+        )
+    if parsed.username or parsed.password:
+        raise IPTVError("URL потока со встроенным логином или паролем не принимается.")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise IPTVError("В URL потока указан некорректный порт.") from exc
+    return url
+
+
+def stream_url_identity(value: str) -> str:
+    """Normalize case-insensitive URL parts but preserve case-sensitive paths/queries."""
+    raw = str(value or "").strip()
+    parsed = urlsplit(raw)
+    scheme = parsed.scheme.casefold()
+    host = parsed.hostname
+    if scheme not in ALLOWED_STREAM_SCHEMES or not host:
+        return raw.casefold()
+    try:
+        port = parsed.port
+    except ValueError:
+        return raw.casefold()
+    normalized_host = host.casefold()
+    if ":" in normalized_host and not normalized_host.startswith("["):
+        normalized_host = f"[{normalized_host}]"
+    default_ports = {
+        "http": 80, "https": 443, "rtsp": 554, "rtsps": 322,
+        "rtmp": 1935, "rtmps": 443,
+    }
+    default_port = default_ports.get(scheme)
+    if port is not None and default_port is not None and port != default_port:
+        normalized_host += f":{port}"
+    elif port is not None and default_port is None:
+        normalized_host += f":{port}"
+    return urlunsplit((scheme, normalized_host, parsed.path, parsed.query, ""))
+
+
 def _parse_extinf(line: str) -> tuple[dict, str]:
     body = line[len("#EXTINF:"):].strip()
-    comma = body.find(",")
+    # A comma inside a quoted attribute is not the title separator.
+    quote = ""
+    comma = -1
+    for index, char in enumerate(body):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in ('"', "'"):
+            quote = char
+        elif char == ",":
+            comma = index
+            break
     if comma < 0:
         attrs_text, title = body, ""
     else:
@@ -139,14 +210,16 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
         if pending is None:
             continue
         try:
-            url = _safe_http_url(line, base_url=source)
-            if _is_tokenized_or_xtream_url(url):
-                pending = None
-                continue
+            url = _safe_stream_url(line, base_url=source)
+            # Signed/query-token and operator-supplied Xtream-style URLs are valid
+            # playlist entries. The user owns the playlist and the UI separately
+            # requires an explicit rights attestation before starting a channel.
+            # URL userinfo (user:password@host) remains rejected by _safe_http_url.
         except IPTVError:
             pending = None
             continue
-        key = url.casefold()
+        # URL paths and query values can be case-sensitive.
+        key = url
         if key in seen:
             pending = None
             continue
@@ -177,6 +250,7 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
             language=str(attrs.get("tvg-language") or inferred_language)[:80],
             source=source,
             availability_status="Не проверен",
+            tvg_name=str(attrs.get("tvg-name") or "")[:300],
         ))
         pending = None
         if len(channels) >= MAX_CHANNELS:
@@ -184,23 +258,135 @@ def parse_m3u(text: str, source: str = "") -> list[IPTVChannel]:
     return channels
 
 
-def fetch_text(url: str, *, max_bytes: int, timeout: float = 12.0) -> str:
-    """Download a bounded UTF-8 document, including XMLTV gzip files."""
+def fetch_text(
+    url: str, *, max_bytes: int, timeout: float = 12.0,
+    fallback_encoding: str | None = None,
+    cancel_event=None,
+    response_callback=None,
+    total_timeout: float | None = None,
+    read_timeout: float = 2.0,
+) -> str:
+    """Download a bounded UTF-8 document with cancellation and a hard total deadline.
+
+    Reads are performed in small chunks with an inactivity timeout and a total
+    deadline, so a peer that trickles a few bytes forever cannot keep an import
+    alive indefinitely. response_callback lets the owning QThread close an
+    active response when the user cancels or the application shuts down.
+    """
     safe_url = _safe_http_url(url)
     request = Request(safe_url, headers={
         "User-Agent": "KRAI-PLAYER/1.0",
         "Accept": "application/x-mpegURL, application/xml, text/plain, */*",
         "Accept-Encoding": "gzip",
     })
+    if cancel_event is not None and cancel_event.is_set():
+        raise IPTVCancelled("Загрузка источника отменена.")
+
+    operation_timeout = (
+        max(float(timeout), min(30.0, float(timeout) * 2.0))
+        if total_timeout is None else max(0.1, float(total_timeout))
+    )
+    deadline = time.monotonic() + operation_timeout
+    response = None
+    payload_buffer = bytearray()
+    compressed = False
     try:
-        with urlopen(request, timeout=timeout) as response:
-            _safe_http_url(response.geturl())
-            compressed = response.headers.get("Content-Encoding", "").casefold() == "gzip" or urlparse(safe_url).path.casefold().endswith(".gz")
-            payload = response.read(max_bytes + 1)
+        response = urlopen(request, timeout=max(0.1, float(timeout)))
+        if response_callback is not None:
+            response_callback(response)
+        _safe_http_url(response.geturl())
+        compressed = (
+            response.headers.get("Content-Encoding", "").casefold() == "gzip"
+            or urlparse(safe_url).path.casefold().endswith(".gz")
+        )
+        try:
+            expected_length = int(response.headers.get("Content-Length") or -1)
+        except (TypeError, ValueError):
+            expected_length = -1
+
+        raw = getattr(getattr(response, "fp", None), "raw", None)
+        sock = getattr(raw, "_sock", None)
+        idle_timeout = max(0.1, min(float(read_timeout), float(timeout)))
+        read_chunk = getattr(response, "read1", None)
+        if not callable(read_chunk):
+            read_chunk = response.read
+
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise IPTVCancelled("Загрузка источника отменена.")
+            # http.client closes response.fp as soon as Content-Length bytes have
+            # been consumed. On Windows the underlying socket then becomes an
+            # invalid SOCKET handle; never settimeout() on it again.
+            try:
+                if callable(getattr(response, "isclosed", None)) and response.isclosed():
+                    break
+            except Exception:
+                pass
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise IPTVError(
+                    f"Истекло общее время ожидания источника ({operation_timeout:.1f} с)."
+                )
+            if sock is not None:
+                try:
+                    if callable(getattr(sock, "fileno", None)) and sock.fileno() < 0:
+                        if callable(getattr(response, "isclosed", None)) and response.isclosed():
+                            break
+                        raise OSError("HTTP response socket is closed before the response body ended.")
+                    sock.settimeout(max(0.1, min(idle_timeout, remaining)))
+                except OSError as exc:
+                    if callable(getattr(response, "isclosed", None)) and response.isclosed():
+                        break
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise IPTVCancelled("Загрузка источника отменена.") from exc
+                    raise IPTVError(f"Соединение с источником закрыто: {exc}") from exc
+            try:
+                chunk = read_chunk(min(65536, max_bytes + 1 - len(payload_buffer)))
+            except (TimeoutError, socket.timeout) as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise IPTVCancelled("Загрузка источника отменена.") from exc
+                if time.monotonic() >= deadline:
+                    raise IPTVError(
+                        f"Истекло общее время ожидания источника ({operation_timeout:.1f} с)."
+                    ) from exc
+                raise IPTVError(
+                    f"Источник не передавал данные более {idle_timeout:.1f} с."
+                ) from exc
+            if not chunk:
+                break
+            payload_buffer.extend(chunk)
+            if len(payload_buffer) > max_bytes:
+                raise IPTVError(
+                    f"Источник превышает лимит {max_bytes // (1024 * 1024)} МБ."
+                )
+        if expected_length >= 0 and len(payload_buffer) != expected_length:
+            raise IPTVError(
+                "Источник передал неполные данные: "
+                f"получено {len(payload_buffer)} из {expected_length} байт."
+            )
+    except IPTVCancelled:
+        raise
+    except IPTVError:
+        raise
     except Exception as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise IPTVCancelled("Загрузка источника отменена.") from exc
         raise IPTVError(f"Не удалось загрузить источник: {exc}") from exc
-    if len(payload) > max_bytes:
-        raise IPTVError(f"Источник превышает лимит {max_bytes // (1024 * 1024)} МБ.")
+    finally:
+        if response_callback is not None:
+            try:
+                response_callback(None)
+            except Exception:
+                pass
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise IPTVCancelled("Загрузка источника отменена.")
+    payload = bytes(payload_buffer)
     if compressed:
         try:
             with gzip.GzipFile(fileobj=io.BytesIO(payload)) as archive:
@@ -208,19 +394,40 @@ def fetch_text(url: str, *, max_bytes: int, timeout: float = 12.0) -> str:
         except (OSError, EOFError) as exc:
             raise IPTVError(f"Не удалось распаковать gzip-источник: {exc}") from exc
         if len(payload) > max_bytes:
-            raise IPTVError(f"Распакованный источник превышает лимит {max_bytes // (1024 * 1024)} МБ.")
+            raise IPTVError(
+                f"Распакованный источник превышает лимит {max_bytes // (1024 * 1024)} МБ."
+            )
+    if cancel_event is not None and cancel_event.is_set():
+        raise IPTVCancelled("Загрузка источника отменена.")
     try:
         return payload.decode("utf-8-sig")
     except UnicodeDecodeError:
+        if fallback_encoding:
+            try:
+                return payload.decode(fallback_encoding)
+            except (LookupError, UnicodeDecodeError):
+                pass
         return payload.decode("utf-8", errors="replace")
 
 
-def load_m3u_url(url: str, timeout: float = 12.0) -> list[IPTVChannel]:
+def load_m3u_url(
+    url: str, timeout: float = 12.0, *,
+    cancel_event=None, response_callback=None,
+) -> list[IPTVChannel]:
     safe_url = _safe_http_url(url)
-    return parse_m3u(fetch_text(safe_url, max_bytes=MAX_PLAYLIST_BYTES, timeout=timeout), source=safe_url)
+    content = fetch_text(
+        safe_url, max_bytes=MAX_PLAYLIST_BYTES, timeout=timeout,
+        fallback_encoding="cp1251", cancel_event=cancel_event,
+        response_callback=response_callback,
+    )
+    if cancel_event is not None and cancel_event.is_set():
+        raise IPTVCancelled("Загрузка плейлиста отменена.")
+    return parse_m3u(content, source=safe_url)
 
 
-def load_m3u_file(path: str | Path) -> list[IPTVChannel]:
+def load_m3u_file(path: str | Path, *, cancel_event=None) -> list[IPTVChannel]:
+    if cancel_event is not None and cancel_event.is_set():
+        raise IPTVCancelled("Загрузка плейлиста отменена.")
     file_path = Path(path)
     try:
         with file_path.open("rb") as handle:
@@ -233,6 +440,8 @@ def load_m3u_file(path: str | Path) -> list[IPTVChannel]:
         content = payload.decode("utf-8-sig")
     except UnicodeDecodeError:
         content = payload.decode("cp1251", errors="replace")
+    if cancel_event is not None and cancel_event.is_set():
+        raise IPTVCancelled("Загрузка плейлиста отменена.")
     return parse_m3u(content, source=file_path.resolve().as_uri())
 
 
@@ -299,7 +508,9 @@ def parse_xmltv(text: str) -> tuple[dict[str, dict], list[EPGProgramme]]:
     return channels, programmes
 
 
-def load_xmltv_file(path: str) -> tuple[dict[str, dict], list[EPGProgramme]]:
+def load_xmltv_file(path: str, *, cancel_event=None) -> tuple[dict[str, dict], list[EPGProgramme]]:
+    if cancel_event is not None and cancel_event.is_set():
+        raise IPTVCancelled("Загрузка XMLTV отменена.")
     file_path = Path(path).expanduser()
     if not file_path.is_file():
         raise IPTVError("XMLTV-файл не найден.")
@@ -317,11 +528,20 @@ def load_xmltv_file(path: str) -> tuple[dict[str, dict], list[EPGProgramme]]:
         content = payload.decode("utf-8-sig", errors="replace")
     except OSError as exc:
         raise IPTVError(f"Не удалось прочитать XMLTV-файл: {exc}") from exc
+    if cancel_event is not None and cancel_event.is_set():
+        raise IPTVCancelled("Загрузка XMLTV отменена.")
     return parse_xmltv(content)
 
 
-def load_xmltv_url(url: str, timeout: float = 12.0) -> tuple[dict[str, dict], list[EPGProgramme]]:
-    return parse_xmltv(fetch_text(url, max_bytes=MAX_XMLTV_BYTES, timeout=timeout))
+def load_xmltv_url(
+    url: str, timeout: float = 12.0, *,
+    cancel_event=None, response_callback=None,
+) -> tuple[dict[str, dict], list[EPGProgramme]]:
+    content = fetch_text(
+        url, max_bytes=MAX_XMLTV_BYTES, timeout=timeout,
+        cancel_event=cancel_event, response_callback=response_callback,
+    )
+    return parse_xmltv(content)
 
 
 def _normalize_epg_channel_name(value: str) -> str:
@@ -338,20 +558,32 @@ def match_xmltv_channel_id(channel: IPTVChannel | dict, epg_channels: dict[str, 
     else:
         values = dict(channel or {})
     raw_id = str(values.get("tvg_id") or "").strip()
-    candidates = [raw_id]
-    if "@" in raw_id:
-        candidates.append(raw_id.split("@", 1)[0])
+    candidates = []
+    for alias in re.split(r"[|;]", raw_id):
+        alias = alias.strip()
+        if not alias:
+            continue
+        candidates.append(alias)
+        if "@" in alias:
+            candidates.append(alias.split("@", 1)[0])
     for candidate in candidates:
-        if candidate and candidate in epg_channels:
+        if candidate in epg_channels:
             return candidate
 
-    name = _normalize_epg_channel_name(values.get("name") or "")
-    if not name:
+    # Prefer the source tvg-name alias, then the displayed EXTINF title.
+    # Only a unique exact normalized match is safe; ambiguous names are not guessed.
+    lookup_names = {
+        normalized for normalized in (
+            _normalize_epg_channel_name(values.get("tvg_name") or ""),
+            _normalize_epg_channel_name(values.get("name") or ""),
+        ) if normalized
+    }
+    if not lookup_names:
         return ""
     matches = set()
     for channel_id, record in epg_channels.items():
         names = record.get("names") or [record.get("name") or ""]
-        if any(_normalize_epg_channel_name(value) == name for value in names):
+        if any(_normalize_epg_channel_name(value) in lookup_names for value in names):
             matches.add(str(channel_id))
     return next(iter(matches)) if len(matches) == 1 else ""
 
@@ -367,6 +599,12 @@ def current_programme(programmes: Iterable[EPGProgramme], channel_id: str, now: 
 
 
 RUSSIAN_CATALOG_URL = "https://iptv-org.github.io/iptv/countries/ru.m3u"
+RUSSIAN_FEDERAL_CHANNEL_IDS = frozenset({
+    "ChannelOne.ru", "Russia1.ru", "Russia24.ru", "RussiaK.ru",
+    "NTV.ru", "Match.ru", "Mir.ru", "Mir24.ru", "OTR.ru",
+    "RENTV.ru", "RTRPlaneta.ru", "Spas.ru", "STS.ru", "TNT.ru",
+    "Zvezda.ru",
+})
 RUSSIAN_LANGUAGE_CATALOG_URL = "https://iptv-org.github.io/iptv/languages/rus.m3u"
 IPTV_ORG_CHANNEL_DATABASE_URL = "https://raw.githubusercontent.com/iptv-org/database/master/data/channels.csv"
 
@@ -398,43 +636,105 @@ def parse_channel_metadata(csv_text: str, country: str = "RU") -> dict[str, dict
 
 def enrich_channel_metadata(channels: Iterable[IPTVChannel | dict], metadata: dict[str, dict]) -> list[dict]:
     labels = {
-        "news": "Новости", "movies": "Кино", "sports": "Спорт",
-        "music": "Музыка", "entertainment": "Развлекательные",
-        "kids": "Детские", "documentary": "Документальные",
-        "education": "Познавательные", "general": "Общие",
-        "animation": "Анимация", "culture": "Культура",
-        "lifestyle": "Стиль жизни", "auto": "Авто",
+        "news": "Новости",
+        "movies": "Фильмы и сериалы",
+        "series": "Фильмы и сериалы",
+        "sports": "Спортивные",
+        "music": "Музыкальные",
+        "entertainment": "Развлекательные",
+        "family": "Развлекательные",
+        "kids": "Детские",
+        "documentary": "Познавательные",
+        "education": "Познавательные",
+        "science": "Познавательные",
+        "culture": "Познавательные",
+        "travel": "Познавательные",
+        "general": "Общие",
+        "animation": "Детские",
+        "lifestyle": "Познавательные",
+        "auto": "Познавательные",
+        "legislative": "Общественно-политические",
+        "business": "Общественно-политические",
+        "religious": "Религиозные",
+        "weather": "Познавательные",
+        "outdoor": "Познавательные",
     }
     output = []
     for value in channels:
         item = value.as_dict() if isinstance(value, IPTVChannel) else dict(value)
-        channel_id = str(item.get("tvg_id") or "").split("@", 1)[0]
+        channel_id = str(item.get("tvg_id") or "").split("@", 1)[0].strip()
         record = metadata.get(channel_id, {})
-        categories = list(record.get("categories") or [])
+        raw_categories = list(record.get("categories") or [])
+        categories = []
+        for raw_category in raw_categories:
+            label = labels.get(
+                str(raw_category).casefold(),
+                str(raw_category).replace("_", " ").replace("-", " ").title(),
+            )
+            if label and label not in categories:
+                categories.append(label)
+
+        # Attach the federal category only to real IDs already present in the
+        # imported M3U. This creates no channels and invents no stream URLs.
+        country_value = str(item.get("country") or record.get("country") or "").upper()
+        if channel_id in RUSSIAN_FEDERAL_CHANNEL_IDS:
+            if "Россия — федеральные" not in categories:
+                categories.insert(0, "Россия — федеральные")
+            country_value = country_value or "RU"
+        elif country_value and country_value not in {"RU", "RUS", "RUSSIA", "РОССИЯ"}:
+            if "Другие страны" not in categories:
+                categories.insert(0, "Другие страны")
+
         if categories and item.get("group") in ("", "Без категории"):
-            item["group"] = labels.get(categories[0], categories[0].replace("_", " ").title())
-        item["categories"] = [labels.get(x, x.replace("_", " ").title()) for x in categories]
+            fallback_group = next(
+                (category for category in categories
+                 if category not in {"Россия — федеральные", "Другие страны"}),
+                categories[0],
+            )
+            item["group"] = fallback_group
+        item["categories"] = categories
         if record.get("website"):
             item["official_website"] = record["website"]
         if record.get("owners"):
             item["channel_owners"] = record["owners"]
-        item["country"] = item.get("country") or record.get("country", "")
+        item["country"] = country_value or item.get("country") or record.get("country", "")
         item["availability_status"] = item.get("availability_status") or "Не проверен"
         item["rights_confirmed_by_user"] = bool(item.get("rights_confirmed_by_user", False))
-        item["rights_status"] = "Пользователь подтвердил права" if item["rights_confirmed_by_user"] else "Права не подтверждены"
+        item["rights_status"] = (
+            "Пользователь подтвердил права"
+            if item["rights_confirmed_by_user"] else "Права не подтверждены"
+        )
         output.append(item)
     return output
 
+def load_russian_catalog(
+    timeout: float = 15.0, *, cancel_event=None, response_callback=None,
+) -> list[dict]:
+    """Load the public RU catalogue and enrich imported entries with metadata.
 
-def load_russian_catalog(timeout: float = 15.0) -> list[dict]:
-    """Load the public RU playlist and enrich it with channel metadata.
-
-    The iptv-org repository is a community catalogue. Its software/data license
-    does not grant retransmission rights for each broadcaster's stream.
+    The public repository is a discovery catalogue, not a grant of retransmission
+    rights. Metadata is best-effort: a temporary CSV failure must not discard an
+    M3U that was downloaded successfully.
     """
-    channels = load_m3u_url(RUSSIAN_CATALOG_URL, timeout=timeout)
-    metadata_text = fetch_text(IPTV_ORG_CHANNEL_DATABASE_URL, max_bytes=15 * 1024 * 1024, timeout=timeout)
-    metadata = parse_channel_metadata(metadata_text, country="RU")
+    channels = load_m3u_url(
+        RUSSIAN_CATALOG_URL, timeout=timeout,
+        cancel_event=cancel_event, response_callback=response_callback,
+    )
+    if cancel_event is not None and cancel_event.is_set():
+        raise IPTVCancelled("Загрузка каталога отменена.")
+    try:
+        metadata_text = fetch_text(
+            IPTV_ORG_CHANNEL_DATABASE_URL,
+            max_bytes=15 * 1024 * 1024,
+            timeout=timeout,
+            cancel_event=cancel_event,
+            response_callback=response_callback,
+        )
+        metadata = parse_channel_metadata(metadata_text, country="RU")
+    except IPTVCancelled:
+        raise
+    except IPTVError:
+        metadata = {}
     return enrich_channel_metadata(channels, metadata)
 
 
@@ -460,7 +760,18 @@ class IPTVLibrary:
         else:
             safe_url = _safe_http_url(url)
         values = self.sources()
-        if any(str(item.get("url") or "").casefold() == safe_url.casefold() for item in values):
+        source_key = (
+            safe_url.casefold() if kind == "local"
+            else stream_url_identity(safe_url)
+        )
+        if any(
+            (
+                str(item.get("url") or "").casefold()
+                if item.get("kind") == "local"
+                else stream_url_identity(str(item.get("url") or ""))
+            ) == source_key
+            for item in values
+        ):
             raise IPTVError("Этот IPTV-источник уже добавлен.")
         source = {
             "id": hashlib.sha256(safe_url.encode("utf-8")).hexdigest()[:16],
@@ -496,7 +807,7 @@ class IPTVLibrary:
             if str(item.get("source_id") or "") == source_id
         ]
         previous_by_url = {
-            str(item.get("url") or "").casefold(): item
+            stream_url_identity(str(item.get("url") or "")): item
             for item in previous if item.get("url")
         }
         incoming = []
@@ -508,7 +819,7 @@ class IPTVLibrary:
 
         previous_urls = set(previous_by_url)
         incoming_urls = {
-            str(item.get("url") or "").casefold()
+            stream_url_identity(str(item.get("url") or ""))
             for item in incoming if item.get("url")
         }
         playlist_changed = previous_urls != incoming_urls
@@ -523,7 +834,7 @@ class IPTVLibrary:
             "playback_duration_confirmed", "playing_duration_seconds",
         )
         for item in incoming:
-            url_key = str(item.get("url") or "").casefold()
+            url_key = stream_url_identity(str(item.get("url") or ""))
             old = previous_by_url.get(url_key)
             if old is not None:
                 for key in preserved_fields:

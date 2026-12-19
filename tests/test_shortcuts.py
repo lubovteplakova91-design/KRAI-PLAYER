@@ -98,8 +98,8 @@ def test_repeated_media_keydown_and_windows_volume_commands_are_not_intercepted(
     monkeypatch.setattr(main_window, "_read_native_message", lambda _pointer: repeated)
     assert main_window._native_media_volume_command(1) is None
 
-    # APPCOMMAND_VOLUME_UP / DOWN / MUTE (8..10) stay with Windows Core Audio.
-    for app_command in (8, 9, 10):
+    # APPCOMMAND_VOLUME_MUTE / DOWN / UP are routed to KRAI's one LibVLC gain stage.
+    for app_command, expected in ((8, "mute"), (9, -2), (10, 2)):
         message = SimpleNamespace(
             message=0x0319, wParam=0, lParam=app_command << 16
         )
@@ -108,7 +108,7 @@ def test_repeated_media_keydown_and_windows_volume_commands_are_not_intercepted(
             "_read_native_message",
             lambda _pointer, item=message: item,
         )
-        assert main_window._native_media_volume_command(1) is None
+        assert main_window._native_media_volume_command(1) == expected
 
 
 def test_handle_media_keys_dispatch_to_the_existing_player_queue():
