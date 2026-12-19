@@ -124,6 +124,10 @@ def test_vlc_runtime_paths_are_registered_before_python_vlc_import(tmp_path, mon
             self.closed = True
 
     cookie = Cookie()
+    # _configure_vlc_runtime mutates process environment intentionally; arrange
+    # for pytest to restore every variable after this isolated loader test.
+    for key in ("PATH", "PYTHON_VLC_MODULE_PATH", "PYTHON_VLC_LIB_PATH", "VLC_PLUGIN_PATH"):
+        monkeypatch.setenv(key, iptv_live_audit.os.environ.get(key, ""))
     monkeypatch.setattr(
         iptv_live_audit.os, "add_dll_directory",
         lambda directory: cookie, raising=False,
