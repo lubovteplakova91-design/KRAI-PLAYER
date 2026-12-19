@@ -5924,6 +5924,7 @@ class KraiMainWindow(QMainWindow):
         self._windows_volume = None
         self._last_windows_volume = None
         self._last_windows_muted = None
+        self._windows_engine_unity_set = False
         self._volume_sync_timer = None
         try:
             self._windows_volume = WindowsMasterVolume()
@@ -5981,7 +5982,9 @@ class KraiMainWindow(QMainWindow):
                 self._last_windows_muted = False
                 # Avoid two cascaded gain stages (e.g. 50% x 50% = 25%).
                 # In sync mode Windows owns the gain; LibVLC remains at unity.
-                self.engine.set_volume(100)
+                if not getattr(self, "_windows_engine_unity_set", True):
+                    self.engine.set_volume(100)
+                    self._windows_engine_unity_set = True
                 if self.engine.is_muted():
                     self.engine.set_mute(False)
                     self._sync_mute_buttons(False)
@@ -6013,6 +6016,7 @@ class KraiMainWindow(QMainWindow):
         self._windows_volume = None
         self._last_windows_volume = None
         self._last_windows_muted = None
+        self._windows_engine_unity_set = False
         if value is None:
             try:
                 value = self.db.get_setting("volume", str(DEFAULT_VOLUME))
@@ -6054,7 +6058,9 @@ class KraiMainWindow(QMainWindow):
             self.engine.set_mute(muted)
             self._sync_mute_buttons(muted)
         # When Windows owns output gain, keep the application mixer at unity.
-        self.engine.set_volume(100)
+        if not getattr(self, "_windows_engine_unity_set", True):
+            self.engine.set_volume(100)
+            self._windows_engine_unity_set = True
         return value
 
     def _restore_saved_settings(self):
@@ -6073,6 +6079,7 @@ class KraiMainWindow(QMainWindow):
                 self._last_windows_muted = muted
                 self._set_volume_widgets(vol, snap=False)
                 self.engine.set_volume(100)
+                self._windows_engine_unity_set = True
                 self.engine.set_mute(muted)
                 self._sync_mute_buttons(muted)
                 self.db.set_setting("volume", str(vol))
