@@ -114,7 +114,7 @@ jobs:
           # a different Python installation without PySide6 or other requirements.
           $buildPython = Join-Path $PWD ".build_tools/Python311/python.exe"
           if (!(Test-Path $buildPython)) { throw "The isolated build Python is missing." }
-          & $buildPython -c "import PySide6, vlc, soundcard, numpy; print('IPTV audit runtime dependencies verified')"
+          & $buildPython -c "import PySide6, soundcard, numpy; print('IPTV audit Python dependencies verified; LibVLC is loaded from the installed VLC directory only when authorized streams are selected')"
           if ($LASTEXITCODE -ne 0) { throw "IPTV audit runtime dependencies are incomplete." }
           & $buildPython tools/iptv_live_audit.py --output release/iptv-live-audit.jsonl --vlc-dir (Join-Path $installDir "vlc")
           $iptvAuditExitCode = $LASTEXITCODE
