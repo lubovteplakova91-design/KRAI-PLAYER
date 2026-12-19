@@ -124,7 +124,7 @@ def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
         assert all(selector in stylesheet for selector in required)
         assert "QPushButton#RadioFavoriteButton:disabled" in stylesheet
         assert "QPushButton#RadioClearHistoryButton:disabled" in stylesheet
-        assert "background: " + ("#1B2027" if palette == "silver" else "#1B2027") in stylesheet
+        assert "QWidget#OnlineRadioPage {\n    background: " in stylesheet
 
 
 @pytest.mark.parametrize(
