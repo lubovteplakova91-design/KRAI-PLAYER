@@ -250,6 +250,12 @@ QPushButton#RadioClearHistoryButton:disabled {
     border: 1px solid rgba(220,230,238,0.22);
     border-top: 1px solid rgba(255,255,255,0.24);
 }
+QPushButton#RadioPlayButton[playing="true"]:disabled {
+    background: #AEBBC6;
+    color: #151B21;
+    border: 1px solid #E5EBF0;
+    border-top: 1px solid #FFFFFF;
+}
 """
 # Keep the old symbol as a compatibility alias for existing imports.
 BLACK_NEON_QSS = PREMIUM_SILVER_QSS

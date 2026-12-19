@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QListWidgetItem
 
 from krai_player.ui.main_window import KraiMainWindow, _radio_station_row_text
 from krai_player.ui.theme import PALETTE_OPTIONS, build_theme_qss
@@ -109,6 +109,7 @@ def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
         "QLabel#RadioStatusLabel",
         "QLabel#RadioDetailsLabel",
         "QPushButton#RadioPlayButton:disabled",
+        "QPushButton#RadioPlayButton[playing=\"true\"]:disabled",
         "QLineEdit#RadioNameSearch",
     )
     for _label, palette in PALETTE_OPTIONS:
@@ -174,6 +175,24 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
         assert host.radio_history_list.wordWrap()
         assert host.radio_results_list.horizontalScrollBarPolicy() == Qt.ScrollBarAlwaysOff
         assert host.radio_search_input.palette().color(QPalette.PlaceholderText) == QColor("#BFC9D1")
+
+        station = {
+            "station_uuid": "00000000-0000-4000-8000-000000000001",
+            "title": "North Sea Jazz",
+            "stream_url": "https://radio.example/live",
+            "source_url": "https://radio.example",
+        }
+        station_item = QListWidgetItem("North Sea Jazz")
+        station_item.setData(Qt.UserRole, station)
+        host.radio_results_list.addItem(station_item)
+        host.radio_results_list.setCurrentItem(station_item)
+        host.current_radio_station = station
+        host._set_radio_playing_state(True)
+        assert host.radio_play_button.text() == "В эфире"
+        assert not host.radio_play_button.isEnabled()
+        host._set_radio_playing_state(False)
+        assert host.radio_play_button.text() == "Слушать"
+        assert host.radio_play_button.isEnabled()
 
         icon_buttons = (
             host.radio_check_button,
