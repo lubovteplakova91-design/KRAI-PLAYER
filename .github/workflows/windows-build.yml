@@ -6,11 +6,11 @@ name: Windows build
 # The stable release branch remains serialized.
 concurrency:
   group: krai-windows-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' || github.ref == 'refs/heads/audit-visualizer-nonblocking-20261218-v3' || github.ref == 'refs/heads/fix/iptv-m3u-metadata-20261218' }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' || github.ref == 'refs/heads/audit-visualizer-nonblocking-20261218-v3' || github.ref == 'refs/heads/fix/iptv-m3u-metadata-20261218' || github.ref == 'refs/heads/fix/radio-premium-silver-ui-20261220' }}
 
 on:
   push:
-    branches: ["krai-release-20261216", "audit-repair-20261217", "online-music-acceptance-20261217", "feature/iptv-phase1-20261217", "audit-visualizer-nonblocking-20261218-v3", "fix/iptv-m3u-metadata-20261218"]
+    branches: ["krai-release-20261216", "audit-repair-20261217", "online-music-acceptance-20261217", "feature/iptv-phase1-20261217", "audit-visualizer-nonblocking-20261218-v3", "fix/iptv-m3u-metadata-20261218", "fix/radio-premium-silver-ui-20261220"]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -168,7 +168,7 @@ jobs:
           }
           Write-Host "Installer install, application launch, VLC runtime and uninstall checks passed."
       - name: Upload offline installer
-        if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/krai-release-20261216' || github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' || github.ref == 'refs/heads/audit-visualizer-nonblocking-20261218-v3' || github.ref == 'refs/heads/fix/iptv-m3u-metadata-20261218')))
+        if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/krai-release-20261216' || github.ref == 'refs/heads/audit-repair-20261217' || github.ref == 'refs/heads/online-music-acceptance-20261217' || github.ref == 'refs/heads/feature/iptv-phase1-20261217' || github.ref == 'refs/heads/audit-visualizer-nonblocking-20261218-v3' || github.ref == 'refs/heads/fix/iptv-m3u-metadata-20261218' || github.ref == 'refs/heads/fix/radio-premium-silver-ui-20261220')))
         uses: actions/upload-artifact@v4
         with:
           name: KRAI-PLAYER-windows-x64-installer
