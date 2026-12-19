@@ -418,20 +418,32 @@ def match_xmltv_channel_id(channel: IPTVChannel | dict, epg_channels: dict[str, 
     else:
         values = dict(channel or {})
     raw_id = str(values.get("tvg_id") or "").strip()
-    candidates = [raw_id]
-    if "@" in raw_id:
-        candidates.append(raw_id.split("@", 1)[0])
+    candidates = []
+    for alias in re.split(r"[|;]", raw_id):
+        alias = alias.strip()
+        if not alias:
+            continue
+        candidates.append(alias)
+        if "@" in alias:
+            candidates.append(alias.split("@", 1)[0])
     for candidate in candidates:
-        if candidate and candidate in epg_channels:
+        if candidate in epg_channels:
             return candidate
 
-    name = _normalize_epg_channel_name(values.get("name") or "")
-    if not name:
+    # Prefer the source tvg-name alias, then the displayed EXTINF title.
+    # Only a unique exact normalized match is safe; ambiguous names are not guessed.
+    lookup_names = {
+        normalized for normalized in (
+            _normalize_epg_channel_name(values.get("tvg_name") or ""),
+            _normalize_epg_channel_name(values.get("name") or ""),
+        ) if normalized
+    }
+    if not lookup_names:
         return ""
     matches = set()
     for channel_id, record in epg_channels.items():
         names = record.get("names") or [record.get("name") or ""]
-        if any(_normalize_epg_channel_name(value) == name for value in names):
+        if any(_normalize_epg_channel_name(value) in lookup_names for value in names):
             matches.add(str(channel_id))
     return next(iter(matches)) if len(matches) == 1 else ""
 
