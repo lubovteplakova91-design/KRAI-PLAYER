@@ -3565,8 +3565,12 @@ class KraiMainWindow(QMainWindow):
             self.iptv_reconnect_generation += 1
             self.iptv_reconnect_attempt = 0
         if not channel or not channel.get("url"):
+            self.iptv_status_lbl.setText("Выберите IPTV-канал.")
+            return
+        stream_scheme = str(channel.get("url") or "").partition(":")[0].casefold()
+        if stream_scheme not in ALLOWED_STREAM_SCHEMES:
             self.iptv_status_lbl.setText(
-                "Выберите канал с сетевым потоком VLC (HTTP(S), RTSP(S), RTMP(S), RTP, UDP, MMS или SRT)."
+                "Неподдерживаемый протокол. Разрешены HTTP(S), RTSP(S), RTMP(S), RTP, UDP, MMS и SRT."
             )
             return
         if not channel.get("rights_confirmed_by_user", False):
