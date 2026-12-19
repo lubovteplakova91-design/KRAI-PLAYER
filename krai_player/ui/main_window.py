@@ -37,7 +37,7 @@ from ..core.radio_browser import RadioBrowserProvider
 from ..core.radio_library import RadioLibrary
 from ..core.iptv import (
     IPTVLibrary, parse_xmltv, load_m3u_file, current_programme,
-    match_xmltv_channel_id, stream_url_identity,
+    match_xmltv_channel_id, stream_url_identity, ALLOWED_STREAM_SCHEMES,
 )
 from ..core.audio_visualizer import AudioSpectrumWorker
 from ..core.music_taxonomy import GENRE_TREE, MOOD_TAGS, add_custom_genre, genre_names, genre_tags
@@ -3565,7 +3565,9 @@ class KraiMainWindow(QMainWindow):
             self.iptv_reconnect_generation += 1
             self.iptv_reconnect_attempt = 0
         if not channel or not channel.get("url"):
-            self.iptv_status_lbl.setText("Выберите канал с HTTP/HTTPS потоком.")
+            self.iptv_status_lbl.setText(
+                "Выберите канал с сетевым потоком VLC (HTTP(S), RTSP(S), RTMP(S), RTP, UDP, MMS или SRT)."
+            )
             return
         if not channel.get("rights_confirmed_by_user", False):
             answer = QMessageBox.question(
