@@ -2892,11 +2892,23 @@ class KraiMainWindow(QMainWindow):
         self.radio_open_button.setEnabled(False)
         self.radio_open_button.clicked.connect(self.open_selected_radio_homepage)
 
+        self.radio_stop_button = QPushButton("Стоп")
+        self.radio_stop_button.setObjectName("RadioStopButton")
+        self.radio_stop_button.setProperty("class", "NeonSecondary")
+        self.radio_stop_button.setIcon(make_premium_icon("stop"))
+        self.radio_stop_button.setIconSize(QSize(18, 18))
+        self.radio_stop_button.setToolTip("Остановить текущую радиостанцию")
+        self.radio_stop_button.setEnabled(False)
+        self.radio_stop_button.clicked.connect(
+            lambda: self.handle_media_key("stop")
+        )
+
         for button in (
             self.radio_play_button,
             self.radio_favorite_button,
             self.radio_remove_favorite_button,
             self.radio_open_button,
+            self.radio_stop_button,
         ):
             button.setMinimumHeight(40)
             button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -5065,6 +5077,7 @@ class KraiMainWindow(QMainWindow):
         self.radio_play_button.style().unpolish(self.radio_play_button)
         self.radio_play_button.style().polish(self.radio_play_button)
         self.radio_play_button.setEnabled(playable and not is_current_playing)
+        self.radio_stop_button.setEnabled(is_current_playing)
         homepage = str((station or {}).get("source_url") or "")
         self.radio_open_button.setEnabled(homepage.startswith(("http://", "https://")))
         is_favorite = bool(station_uuid and self.radio_library.is_favorite(station_uuid))

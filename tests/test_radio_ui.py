@@ -71,6 +71,9 @@ class _RadioPageHarness:
     def clear_radio_history(self):
         pass
 
+    def handle_media_key(self, command):
+        self.last_media_command = command
+
 
 def _luminance(value: str) -> float:
     channels = [int(value[index:index + 2], 16) / 255.0 for index in (1, 3, 5)]
@@ -140,6 +143,7 @@ def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
         "QLabel#RadioStatusLabel",
         "QLabel#RadioDetailsLabel",
         "QPushButton#RadioPlayButton:disabled",
+        "QPushButton#RadioStopButton:disabled",
         "QPushButton#RadioPlayButton[playing=\"true\"]:disabled",
         "QPushButton:hover",
         "QPushButton:pressed",
@@ -157,7 +161,7 @@ def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
 
 @pytest.mark.parametrize(
     "icon_name",
-    ("search", "play", "favorite", "favorite-active", "trash", "open", "refresh"),
+    ("search", "play", "stop", "favorite", "favorite-active", "trash", "open", "refresh"),
 )
 def test_radio_action_icons_render_non_empty_pixels(qapp, icon_name):
     icon = make_premium_icon(icon_name)
@@ -254,7 +258,10 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
             qapp.processEvents()
             assert page.grab().save(str(screenshot_root / f"radio-selected-{width}.png"))
         host._set_radio_playing_state(True)
+        assert host.radio_stop_button.isEnabled()
         host.radio_now_playing_lbl.setText("Сейчас играет: North Sea Jazz")
+        host.radio_stop_button.click()
+        assert host.last_media_command == "stop"
         host.radio_status_lbl.setText("В эфире: North Sea Jazz")
         qapp.processEvents()
         if screenshot_root is not None:
@@ -262,6 +269,7 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
         assert host.radio_play_button.text() == "В эфире"
         assert not host.radio_play_button.isEnabled()
         host._set_radio_playing_state(False)
+        assert not host.radio_stop_button.isEnabled()
         assert host.radio_play_button.text() == "Слушать"
         assert host.radio_play_button.isEnabled()
 
@@ -273,6 +281,7 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
             host.radio_remove_favorite_button,
             host.radio_open_button,
             host.radio_clear_history_button,
+            host.radio_stop_button,
         )
         for button in icon_buttons:
             assert not button.icon().isNull()
@@ -284,6 +293,7 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
             host.radio_play_button,
             host.radio_favorite_button,
             host.radio_open_button,
+            host.radio_stop_button,
         )
         for button in visible_buttons:
             assert button.isVisible()
@@ -295,6 +305,7 @@ def test_actual_radio_page_builds_visible_non_overlapping_controls_at_responsive
             host.radio_favorite_button,
             host.radio_remove_favorite_button,
             host.radio_open_button,
+            host.radio_stop_button,
         )
         visible_actions = [button for button in action_buttons if button.isVisible()]
         for index, first in enumerate(visible_actions):

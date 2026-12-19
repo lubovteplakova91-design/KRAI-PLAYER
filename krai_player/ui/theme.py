@@ -244,8 +244,8 @@ QLabel#RadioDetailsLabel {
 }
 QPushButton#RadioPlayButton, QPushButton#RadioFavoriteButton,
 QPushButton#RadioRemoveFavoriteButton, QPushButton#RadioOpenButton,
-QPushButton#RadioCheckButton, QPushButton#RadioSearchButton,
-QPushButton#RadioClearHistoryButton {
+QPushButton#RadioStopButton, QPushButton#RadioCheckButton,
+QPushButton#RadioSearchButton, QPushButton#RadioClearHistoryButton {
     min-height: 22px;
     padding: 8px 12px;
     font-size: 13px;
@@ -253,8 +253,8 @@ QPushButton#RadioClearHistoryButton {
 }
 QPushButton#RadioPlayButton:disabled, QPushButton#RadioFavoriteButton:disabled,
 QPushButton#RadioRemoveFavoriteButton:disabled, QPushButton#RadioOpenButton:disabled,
-QPushButton#RadioCheckButton:disabled, QPushButton#RadioSearchButton:disabled,
-QPushButton#RadioClearHistoryButton:disabled {
+QPushButton#RadioStopButton:disabled, QPushButton#RadioCheckButton:disabled,
+QPushButton#RadioSearchButton:disabled, QPushButton#RadioClearHistoryButton:disabled {
     background: rgba(45,54,63,0.92);
     color: #C5CFD8;
     border: 1px solid rgba(220,230,238,0.22);

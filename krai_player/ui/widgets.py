@@ -26,6 +26,10 @@ def make_premium_icon(name: str, color: str = "#EAF0F5", size: int = 24) -> QIco
     if name == "search":
         painter.drawEllipse(QRectF(3.8, 3.8, 12.2, 12.2))
         painter.drawLine(QPointF(13.2, 13.2), QPointF(20.3, 20.3))
+    elif name == "stop":
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(ink)
+        painter.drawRoundedRect(QRectF(6.0, 6.0, 12.0, 12.0), 1.8, 1.8)
     elif name == "play":
         path = QPainterPath()
         path.moveTo(7.0, 4.5)
