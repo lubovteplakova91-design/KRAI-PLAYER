@@ -198,6 +198,11 @@ QListWidget#RadioHistoryList::item:selected {
     color: #151B21;
     border: 1px solid #E5EBF0;
 }
+QWidget#OnlineRadioPage {
+    background: #1B2027;
+    border: 1px solid rgba(218,230,240,0.18);
+    border-radius: 14px;
+}
 QLabel#RadioPageTitle {
     color: #F5F8FA;
     font-size: 20px;

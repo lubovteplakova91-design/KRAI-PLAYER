@@ -88,6 +88,9 @@ def _contrast(first: str, second: str) -> float:
 def test_radio_text_and_disabled_button_tokens_keep_readable_contrast():
     pairs = (
         ("#F5F8FA", "#232C36"),
+        ("#F5F8FA", "#1B2027"),
+        ("#BFC9D1", "#1B2027"),
+        ("#D7E0E7", "#1B2027"),
         ("#BFC9D1", "#11171D"),
         ("#151B21", "#E5EBF0"),
         ("#151B21", "#AEBBC6"),
@@ -98,6 +101,7 @@ def test_radio_text_and_disabled_button_tokens_keep_readable_contrast():
 
 def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
     required = (
+        "QWidget#OnlineRadioPage",
         "QTabWidget#RadioLibraryTabs::pane",
         "QTabWidget#RadioLibraryTabs QTabBar::tab:hover",
         "QTabWidget#RadioLibraryTabs QTabBar::tab:selected",
@@ -120,6 +124,7 @@ def test_all_supported_palettes_include_explicit_radio_tab_and_state_styles():
         assert all(selector in stylesheet for selector in required)
         assert "QPushButton#RadioFavoriteButton:disabled" in stylesheet
         assert "QPushButton#RadioClearHistoryButton:disabled" in stylesheet
+        assert "background: " + ("#1B2027" if palette == "silver" else "#1B2027") in stylesheet
 
 
 @pytest.mark.parametrize(
